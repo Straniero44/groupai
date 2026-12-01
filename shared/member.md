@@ -9,9 +9,9 @@
 
 ## 协作 Agent 列表
 
-| 渠道账号 (accountId) | OpenClaw Agent ID (agentId) | 成员称呼 / 别名 | 定位 / 分工专长 | 平台机器人 ID（可选） |
+| OpenClaw Agent ID (agentId) | 渠道账号 (accountId，可选，默认同 agentId) | 成员称呼 / 别名 | 定位 / 分工专长 | 平台机器人 ID（可选，多 Bot 互相识别用） |
 |---|---|---|---|---|
-| `agent_a` | `agent_a` | 成员 A | 统筹拆解 / 风格示例 | `[可选，多 Bot 互相识别用]` |
+| `agent_a` | `agent_a` | 成员 A | 统筹拆解 / 风格示例 | `[可选]` |
 | `agent_b` | `agent_b` | 成员 B | 细节补充 / 校验示例 | `[可选]` |
 | `agent_c` | `agent_c` | 成员 C | 总结收口 / 生图收尾 | `[可选]` |
 
