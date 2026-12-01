@@ -1,8 +1,8 @@
 # wenai 多人场次统计
 
-> 存放在 `~/shared/stats.md`，由参与 `wenai` 多人协作的 Agent 共享维护。每开启一场新的多人场景，由本轮末位成员统一更新一次（同一场次不重复计数）。
+> 存放在 `~/shared/record.md`，由参与 `wenai` 多人协作的 Agent 共享维护。每开启一场新的多人场景，由本轮末位成员统一更新一次（同一场次不重复计数）。
 
-group: 0
+group_total: 0
 
 ## 各 Agent 累计参与次数
 

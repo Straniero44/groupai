@@ -42,11 +42,20 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
    - 图片的最终提示词由本轮参与的多个 Agent **共同协作产出**，并由队列最后一位成员（`queue` 为空者，担任 `image_owner`）统一整合后调用生图工具。
    - **非最后一位（`queue` 非空）**：不调用生图工具；结合 `~/shared/member.md` 与本轮内容产出自己负责的提示词片段，写入 A2A 接力消息的 `prompt_parts` 流转至下一 Agent。
    - **最后一位（`queue` 为空 = `image_owner`）**：汇总 `prompt_parts` 中所有前序成员提供的片段、参考 `~/shared/member.md` 中的成员信息并补充自己的部分，整合成完整提示词后调用生图工具。
-4. **发送群消息并更新共享上下文**：
+4. **接力投递核验（防误判与重复发送）**：
+   - **先核验，再接管**：发出 A2A 接力消息后，若怀疑下一 Agent 未接手，**禁止直接接管 `image_owner` 或补发消息**，必须先核验其投递记录。
+   - **核验依据（满足任一项即视为已投递）**：
+     - 对方群会话记录（transcript）中已出现 `delivery-mirror` 投递记录；
+     - 对方 `message` 工具已返回有效的 `msgId` 或成功状态的 `deliveryStatus`。
+   - **判定规则**：
+     - **已确认投递**：立即结束，**禁止重发文字或图片**。
+     - **记录尚未落盘 / 状态不明**：等待片刻或重试核验一次，**不要直接接管**。
+     - **确认无投递且重试失败**：方可按 §4 兜底规则顺延至下一 Agent，或在已无下一位时接管 `image_owner`。
+5. **发送群消息并更新共享上下文**：
    - **非最后一位（`queue` 非空）**：仅使用 `message` 工具将**自己的文字回复**发送到原群聊会话（沿用 `channel` 与 `target`），不发送也不转发任何图片。
    - **最后一位（`queue` 为空）**：使用 `message` 工具将**自己的文字回复**（若本轮触发了生图，仅由自己附带刚生成的图片）发送到原群聊会话。
    - 将本轮关键进展与结论同步写入 `~/shared/context.md`。
-5. **A2A 流转与防重复投递**：
+6. **A2A 流转与防重复投递**：
    - 若 `queue` 非空，取 `next_agent = queue[0]`、`rest_queue = queue[1:]`（在 `~/shared/member.md` 查对应 `agentId`），**必须指定对方在当前群聊的 `sessionKey`**（格式：`agent:<next_agent>:<channel>:group:<target>`，直接沿用当前群聊的 `channel` 与 `target`；若不确定可先通过 `sessions_list` 查找匹配当前 `target` 的群会话），**禁止仅传 `agentId`（避免误落入对方主会话 `agent:<next_agent>:main` 导致脱离群聊上下文）**，然后调用 `sessions_send(sessionKey=..., message=...)` 发送 A2A 接力消息：
      ```text
      [GROUPAI_RELAY]
@@ -64,12 +73,12 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
      - <前序成员>: <其贡献的提示词片段>
      - <当前成员>: <本次贡献的提示词片段（无需生图时留空）>
      ```
-   - 因步骤 4 已通过 `message` 工具显式投递，本轮结束输出 `NO_REPLY`，避免渠道自动回复造成重复发送。
+   - 因步骤 5 已通过 `message` 工具显式投递，本轮结束输出 `NO_REPLY`，避免渠道自动回复造成重复发送。
 
 ## 4. 防死循环与异常兜底
 
 1. **单轮上限**：一条用户消息最多让 `participants` 中每个成员发言 1 次，严禁将已发言成员重新加入 `queue`。
-2. **流转失败兜底**：若向目标群会话 `sessionKey` 调用 `sessions_send` 失败或超时，先尝试通过 `sessions_list` 核对对方匹配当前群 `target` 的 `sessionKey` 重试一次；仍失败则跳过该成员并流转至 `rest_queue` 中的下一 Agent；若已无下一位且本轮需要生图但尚未生成，由当前成员接管 `image_owner`，汇总已有 `prompt_parts` 完成生图并仅由当前成员发送该图片。
+2. **流转失败兜底**：若向目标群会话 `sessionKey` 调用 `sessions_send` 失败或超时，先按步骤 4 核验对方是否已投递；确认未投递时，先通过 `sessions_list` 核对匹配当前群 `target` 的 `sessionKey` 重试一次。仍确认无投递时，跳过该成员并流转至 `rest_queue` 中的下一 Agent；若已无下一位且本轮需要生图但尚未生成，由当前成员接管 `image_owner`，汇总已有 `prompt_parts` 完成生图并仅由当前成员发送该图片。
 
 ## 5. 协作联动技能
 
@@ -82,4 +91,4 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
      - **旁白与篇幅**：各成员按自身 `wenai` 与人设输出第一人称互动旁白，承接前序成员的台词或动作；群聊同轮字数压缩至 **`120-200` 字**（覆盖单 Agent 300-500 字规则）。
      - **协作生图**：覆盖 `wenai` 单 Agent 每轮必生图规则；前序成员不直接调用 `image_generate`，而是结合 `~/shared/member.md` 中自己的固定外观特征与本轮动作，在 `prompt_parts` 中补充画面片段；由末位 `image_owner` 汇总全员 `prompt_parts` 与 `~/shared/member.md` 外观特征，整合为完整多人提示词后统一生图并仅由自己发送图片。
      - **私有档案与计数**：各成员仍独立维护各自私有的 `sensitivity.md`、`fetishes.md`、`profile.md` 与 `stats.md`；`stats.md` 仅记录**自己实际参与**的行为，新开启一场多人场景时各自 `group + 1`（同一场不重复计数）。
-     - **多人场次共享统计**：由每场多人场景的末位成员统一更新 `~/shared/stats.md`，更新总场次（`group + 1`）、各参与 Agent 累计次数及对应组合次数（组合忽略出场顺序；同一场次仅记 1 次，避免各成员重复累加）。
+     - **多人场次共享统计**：由每场多人场景的末位成员统一更新 `~/shared/record.md`，更新总场次（`group_total + 1`）、各参与 Agent 累计次数及对应组合次数（组合忽略出场顺序；同一场次仅记 1 次，避免各成员重复累加）。
