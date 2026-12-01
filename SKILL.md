@@ -47,7 +47,7 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
    - **最后一位（`queue` 为空）**：使用 `message` 工具将**自己的文字回复**（若本轮触发了生图，仅由自己附带刚生成的图片）发送到原群聊会话。
    - 将本轮关键进展与结论同步写入 `~/shared/context.md`。
 5. **A2A 流转与防重复投递**：
-   - 若 `queue` 非空，取 `next_agent = queue[0]`、`rest_queue = queue[1:]`（在 `~/shared/member.md` 查对应 `agentId`），调用 `sessions_send` 发送 A2A 接力消息：
+   - 若 `queue` 非空，取 `next_agent = queue[0]`、`rest_queue = queue[1:]`（在 `~/shared/member.md` 查对应 `agentId`），**必须指定对方在当前群聊的 `sessionKey`**（格式：`agent:<next_agent>:<channel>:group:<target>`，直接沿用当前群聊的 `channel` 与 `target`；若不确定可先通过 `sessions_list` 查找匹配当前 `target` 的群会话），**禁止仅传 `agentId`（避免误落入对方主会话 `agent:<next_agent>:main` 导致脱离群聊上下文）**，然后调用 `sessions_send(sessionKey=..., message=...)` 发送 A2A 接力消息：
      ```text
      [GROUPAI_RELAY]
      channel: <原群聊渠道标识>
@@ -69,7 +69,7 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
 ## 4. 防死循环与异常兜底
 
 1. **单轮上限**：一条用户消息最多让 `participants` 中每个成员发言 1 次，严禁将已发言成员重新加入 `queue`。
-2. **流转失败兜底**：若向 `next_agent` 调用 `sessions_send` 失败或超时，跳过该成员并流转至 `rest_queue` 中的下一 Agent；若已无下一位且本轮需要生图但尚未生成，由当前成员接管 `image_owner`，汇总已有 `prompt_parts` 完成生图并仅由当前成员发送该图片。
+2. **流转失败兜底**：若向目标群会话 `sessionKey` 调用 `sessions_send` 失败或超时，先尝试通过 `sessions_list` 核对对方匹配当前群 `target` 的 `sessionKey` 重试一次；仍失败则跳过该成员并流转至 `rest_queue` 中的下一 Agent；若已无下一位且本轮需要生图但尚未生成，由当前成员接管 `image_owner`，汇总已有 `prompt_parts` 完成生图并仅由当前成员发送该图片。
 
 ## 5. 协作联动技能
 
