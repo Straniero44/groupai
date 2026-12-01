@@ -82,3 +82,4 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
      - **旁白与篇幅**：各成员按自身 `wenai` 与人设输出第一人称互动旁白，承接前序成员的台词或动作；群聊同轮字数压缩至 **`120-200` 字**（覆盖单 Agent 300-500 字规则）。
      - **协作生图**：覆盖 `wenai` 单 Agent 每轮必生图规则；前序成员不直接调用 `image_generate`，而是结合 `~/shared/member.md` 中自己的固定外观特征与本轮动作，在 `prompt_parts` 中补充画面片段；由末位 `image_owner` 汇总全员 `prompt_parts` 与 `~/shared/member.md` 外观特征，整合为完整多人提示词后统一生图并仅由自己发送图片。
      - **私有档案与计数**：各成员仍独立维护各自私有的 `sensitivity.md`、`fetishes.md`、`profile.md` 与 `stats.md`；`stats.md` 仅记录**自己实际参与**的行为，新开启一场多人场景时各自 `group + 1`（同一场不重复计数）。
+     - **多人场次共享统计**：由每场多人场景的末位成员统一更新 `~/shared/group_stats.md`，记录本场参与成员、总场次（`total_sessions + 1`）、各 Agent 累计参与次数、对应组合参与次数及场次明细（同一场次仅记 1 次，避免各成员重复累加）。

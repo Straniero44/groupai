@@ -18,7 +18,8 @@ groupai/
 ├── SKILL.md              # 全局协作协议（放置于 ~/.openclaw/skills/groupai/）
 └── shared/               # 共享数据模板（复制到 ~/shared/ 使用）
     ├── member.md         # 授权用户、协作 Agent 列表与可选特征表
-    └── context.md        # 动态群聊共享上下文（由各 Agent 协作更新）
+    ├── context.md        # 动态群聊共享上下文（由各 Agent 协作更新）
+    └── group_stats.md    # 多人场次统计（参与成员、各 Agent 及组合参与次数）
 ```
 
 ## 🚀 快速开始
@@ -42,6 +43,7 @@ cp SKILL.md ~/.openclaw/skills/groupai/SKILL.md
 mkdir -p ~/shared
 cp shared/member.md ~/shared/member.md
 cp shared/context.md ~/shared/context.md
+cp shared/group_stats.md ~/shared/group_stats.md
 ```
 
 ### 3. 开启 OpenClaw A2A 权限
