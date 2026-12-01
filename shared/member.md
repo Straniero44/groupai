@@ -1,4 +1,4 @@
-# groupai 成员清单（Member）
+# groupai 成员清单
 
 > 所有参与群聊协作的 Agent 共享此文件。使用前请将下方占位符替换为你的实际账号、Agent ID 与成员信息。
 
@@ -9,11 +9,11 @@
 
 ## 协作 Agent 列表
 
-| OpenClaw Agent ID (agentId) | 渠道账号 (accountId，可选，默认同 agentId) | 成员称呼 / 别名 | 定位 / 分工专长 | 平台机器人 ID（可选，多 Bot 互相识别用） |
+| OpenClaw Agent ID (agentId) | 渠道账号 (accountId，可选，默认同 agentId) | 成员称呼 / 别名 | 定位 / 分工专长（可选，有具体分工时用） | 平台机器人 ID（可选，多 Bot 互相识别用） |
 |---|---|---|---|---|
-| `agent_a` | `agent_a` | 成员 A | 统筹拆解 / 风格示例 | `[可选]` |
-| `agent_b` | `agent_b` | 成员 B | 细节补充 / 校验示例 | `[可选]` |
-| `agent_c` | `agent_c` | 成员 C | 总结收口 / 生图收尾 | `[可选]` |
+| `agent_a` | `agent_a` | 成员 A | `[可选]` | `[可选]` |
+| `agent_b` | `agent_b` | 成员 B | `[可选]` | `[可选]` |
+| `agent_c` | `agent_c` | 成员 C | `[可选]` | `[可选]` |
 
 ## 成员特征参考（协作生图可选）
 
