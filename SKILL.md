@@ -45,7 +45,7 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
 4. **接力投递核验（防误判与重复发送）**：
    - **先核验，再接管**：发出 A2A 接力消息后，若怀疑下一 Agent 未接手，**禁止直接接管 `image_owner` 或补发消息**，必须先核验其投递记录。
    - **核验依据（满足任一项即视为已投递）**：
-     - 对方群会话记录（transcript）中已出现 `delivery-mirror` 投递记录；
+     - 对方群会话记录（transcript）中已出现 `delivery-mirror` 投递记录。
      - 对方 `message` 工具已返回有效的 `msgId` 或成功状态的 `deliveryStatus`。
    - **判定规则**：
      - **已确认投递**：立即结束，**禁止重发文字或图片**。
