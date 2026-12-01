@@ -1,4 +1,4 @@
-# groupai 共享上下文（Context）
+# groupai 共享上下文
 
 > 每次群聊多 Agent 协作后自动更新，用于跨 Agent 共享最近群聊上下文与协作状态。
 
