@@ -19,7 +19,7 @@ groupai/
 └── shared/               # 共享数据模板（复制到 ~/shared/ 使用）
     ├── member.md         # 授权用户、协作 Agent 列表与可选特征表
     ├── context.md        # 动态群聊共享上下文（由各 Agent 协作更新）
-    └── record.md    # 多人场次统计（参与成员、各 Agent 及组合参与次数）
+    └── record.md         # 多人场次统计（参与成员、各 Agent 及组合参与次数）
 ```
 
 ## 🚀 快速开始
@@ -71,9 +71,9 @@ cp shared/record.md ~/shared/record.md
 ```text
 群聊消息 (@A @B @C ...)
    │
-   ├─► A（首位）：读 member.md / context.md → 拆解 task_plan → 回复群聊 → A2A 流转至 B
+   ├─► A（首位）：读 member.md / context.md → 拆解 task_plan → 回复群聊 → 写 context.md → A2A 流转至 B 群会话（并核验投递）
    ├─► B（非首位，入站时 NO_REPLY 静默）
-   │      └─► 收到 A 的 [GROUPAI_RELAY] → 承接补充 → 贡献 prompt_parts → 回复群聊 → A2A 流转至 C
+   │      └─► 收到 A 的 [GROUPAI_RELAY] → 承接补充 / 贡献 prompt_parts → 回复群聊 → 写 context.md → A2A 流转至 C 群会话（并核验投递）
    └─► C（末位 = image_owner，入站时 NO_REPLY 静默）
           └─► 收到 B 的 [GROUPAI_RELAY] → 收口回复 + 汇总 prompt_parts 生图 → 发送群聊 → 更新 context.md
 ```
