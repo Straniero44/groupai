@@ -69,9 +69,9 @@ cp shared/context.md ~/shared/context.md
 ```text
 群聊消息 (@A @B @C ...)
    │
-   ├─► A（首位）：读 member.md / context.md → 拆解 task_plan → 回复群聊 → A2A 流转至 B
+   ├─► A（首位）：读 member.md / context.md → 拆解 task_plan → 回复群聊 → 写 context.md → A2A 流转至 B 群会话（并核验投递）
    ├─► B（非首位，入站时 NO_REPLY 静默）
-   │      └─► 收到 A 的 [GROUPAI_RELAY] → 承接补充 → 贡献 prompt_parts → 回复群聊 → A2A 流转至 C
+   │      └─► 收到 A 的 [GROUPAI_RELAY] → 承接补充 / 贡献 prompt_parts → 回复群聊 → 写 context.md → A2A 流转至 C 群会话（并核验投递）
    └─► C（末位 = image_owner，入站时 NO_REPLY 静默）
           └─► 收到 B 的 [GROUPAI_RELAY] → 收口回复 + 汇总 prompt_parts 生图 → 发送群聊 → 更新 context.md
 ```
