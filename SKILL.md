@@ -42,7 +42,7 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
    - 图片的最终提示词由本轮参与的多个 Agent **共同协作产出**，并由队列最后一位成员（`queue` 为空者，担任 `image_owner`）统一整合后调用生图工具。
    - **非最后一位（`queue` 非空）**：不调用生图工具；结合 `~/shared/member.md` 与本轮内容产出自己负责的提示词片段，写入 A2A 接力消息的 `prompt_parts` 流转至下一 Agent。
    - **最后一位（`queue` 为空 = `image_owner`）**：汇总 `prompt_parts` 中所有前序成员提供的片段、参考 `~/shared/member.md` 中的成员信息并补充自己的部分，整合成完整提示词后调用生图工具。
-4. **发送群消息并更新共享上下文**：
+4. **发送群消息并更新共享上下文**（注意：`message` 工具指定的 `target` **严格区分大小写**，必须原样保留入站消息或 `[GROUPAI_RELAY]` 中的原始大小写，禁止使用被转为小写的 `sessionKey` 片段替代）：
    - **非最后一位（`queue` 非空）**：仅使用 `message` 工具将**自己的文字回复**发送到原群聊会话（沿用 `channel` 与 `target`），不发送也不转发任何图片；接力投递前将关键进展与结论同步写入 `~/shared/context.md`。
    - **最后一位（`queue` 为空）**：使用 `message` 工具将**自己的文字回复**（若本轮触发了生图，仅由自己附带刚生成的图片）发送到原群聊会话；将本轮关键进展与结论同步写入 `~/shared/context.md`。
 5. **A2A 流转与防重复投递**：
@@ -50,7 +50,7 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
      ```text
      [GROUPAI_RELAY]
      channel: <原群聊渠道标识>
-     target: <原群聊会话 ID>
+     target: <原群聊会话 ID（严格保持原始大小写）>
      participants: <本轮完整参与者列表，逗号分隔>
      queue: <rest_queue，逗号分隔；为空时写 NONE>
      user_msg: <原始用户消息>
