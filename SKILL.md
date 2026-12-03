@@ -44,7 +44,7 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
    - **最后一位（`queue` 为空 = `image_owner`）**：汇总 `prompt_parts` 中所有前序成员提供的片段、参考 `~/shared/member.md` 中的成员信息并补充自己的部分，整合成完整提示词后调用生图工具。
 4. **发送群消息并更新共享上下文**：
    - **非最后一位（`queue` 非空）**：仅使用 `message` 工具将**自己的文字回复**发送到原群聊会话（沿用 `channel` 与 `target`），不发送也不转发任何图片；接力投递前将关键进展与结论同步写入 `~/shared/context.md`。
-   - **最后一位（`queue` 为空）**：使用 `message` 工具将**自己的文字回复**（若本轮触发了生图，仅由自己附带刚生成的图片）发送到原群聊会话；将本轮关键进展与结论同步写入 `~/shared/context.md`。
+   - **最后一位（`queue` 为空）**：使用 `message` 工具将**自己的文字回复**发送到原群聊会话；若本轮触发了生图，**文字回复与图片必须分开发送**，仅由自己再单独调用 `message` 工具发送**纯图片（禁止附带任何可见文字）**；将本轮关键进展与结论同步写入 `~/shared/context.md`。
 5. **A2A 流转与防重复投递**：
    - 若 `queue` 非空，取 `next_agent = queue[0]`、`rest_queue = queue[1:]`（在 `~/shared/member.md` 查对应 `agentId`），**必须指定对方在当前群聊的 `sessionKey`**（格式：`agent:<next_agent>:<channel>:group:<target>`，直接沿用当前群聊的 `channel` 与 `target`；若不确定可先通过 `sessions_list` 查找匹配当前 `target` 的群会话），**禁止仅传 `agentId`（避免误落入对方主会话 `agent:<next_agent>:main` 导致脱离群聊上下文）**，然后调用 `sessions_send(sessionKey=..., message=...)` 发送 A2A 接力消息：
      ```text
