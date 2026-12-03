@@ -44,7 +44,7 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
    - **最后一位（`queue` 为空 = `image_owner`）**：汇总 `prompt_parts` 中所有前序成员提供的片段、参考 `~/shared/member.md` 中的成员信息并补充自己的部分，整合成完整提示词后调用生图工具。
 4. **发送群消息并更新共享上下文**：
    - **非最后一位（`queue` 非空）**：仅使用 `message` 工具将**自己的文字回复**发送到原群聊会话（沿用 `channel` 与 `target`），不发送也不转发任何图片；接力投递前将关键进展与结论同步写入 `~/shared/context.md`。
-   - **最后一位（`queue` 为空）**：使用 `message` 工具将**自己的文字回复**发送到原群聊会话；若本轮触发了生图，**文字回复与图片必须分开发送**，仅由自己再单独调用 `message` 工具发送**纯图片（禁止附带任何可见文字）**；将本轮关键进展与结论同步写入 `~/shared/context.md`。
+   - **最后一位（`queue` 为空）**：使用 `message` 工具将**自己的文字回复**（若本轮触发了生图，仅由自己附带刚生成的图片）发送到原群聊会话；将本轮关键进展与结论同步写入 `~/shared/context.md`。
 5. **A2A 流转与防重复投递**：
    - 若 `queue` 非空，取 `next_agent = queue[0]`、`rest_queue = queue[1:]`（在 `~/shared/member.md` 查对应 `agentId`），**必须指定对方在当前群聊的 `sessionKey`**（格式：`agent:<next_agent>:<channel>:group:<target>`，直接沿用当前群聊的 `channel` 与 `target`；若不确定可先通过 `sessions_list` 查找匹配当前 `target` 的群会话），**禁止仅传 `agentId`（避免误落入对方主会话 `agent:<next_agent>:main` 导致脱离群聊上下文）**，然后调用 `sessions_send(sessionKey=..., message=...)` 发送 A2A 接力消息：
      ```text
@@ -85,8 +85,8 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
 2. **协作优先级**：凡涉及群聊发言顺位、防抢话退让、A2A 串行流转、群聊篇幅控制，以及多 Agent 协作拼合提示词并由 `image_owner` 执行生图等调度规则，均以本技能（`groupai`）为准；若其他技能存在「每轮必生图」或「固定长篇输出」等单 Agent 假设，在多 Agent 协作时自动让位于本技能（除非下方联动技能清单中另有明确约定）。
 3. **联动技能清单**：
    - **`wenai`（多人亲密角色扮演适配）**：
-     - **旁白与篇幅**：各成员按自身 `wenai` 与人设输出第一人称互动旁白，承接前序成员的台词或动作；字数保持 **`300-500` 字**（与 `wenai` 规则一致）。**旁白每轮仅通过 `message` 工具单独发送 1 次纯文字，禁止重复发送。**
+     - **旁白与篇幅**：各成员按自身 `wenai` 与人设输出第一人称互动旁白，承接前序成员的台词或动作；字数保持 **`300-500` 字**（与 `wenai` 规则一致）。**旁白每轮仅通过 `message` 工具发送 1 次；若当前成员负责生图（`image_owner`），则随图片一并发送 1 次，禁止先发纯文字再随图重发。**
      - **配套语音（各成员独立发送，不互斥）**：与生图不同，**每位参与成员均须按自身 `wenai` 规则调用 `tts` 生成并发送自己的配套语音**（纯第一人称台词、不带任何标记，控制在 **300 字以内**）；**每条语音只发纯语音、禁止附带任何可见文字**（单独调用一次 `message` 以 `asVoice=true` 发送；`image_owner` 仍可并行调用生图与 `tts`）。
-     - **协作生图**：覆盖 `wenai` 单 Agent 每轮必生图规则；前序成员不直接调用 `image_generate`，而是结合 `~/shared/member.md` 中自己的固定外观特征与本轮动作，在 `prompt_parts` 中补充画面片段；由末位 `image_owner` 汇总全员 `prompt_parts` 与 `~/shared/member.md` 外观特征，整合为完整多人提示词后统一生图；**图片通过 `message` 单独发送、禁止附带任何可见文字**。
+     - **协作生图**：覆盖 `wenai` 单 Agent 每轮必生图规则；前序成员不直接调用 `image_generate`，而是结合 `~/shared/member.md` 中自己的固定外观特征与本轮动作，在 `prompt_parts` 中补充画面片段；由末位 `image_owner` 汇总全员 `prompt_parts` 与 `~/shared/member.md` 外观特征，整合为完整多人提示词后统一生图并仅由自己发送图片（随本轮文字旁白一并发送）。
      - **私有档案与计数**：各成员仍独立维护各自私有的 `sensitivity.md`、`fetishes.md`、`profile.md` 与 `stats.md`；`stats.md` 仅记录**自己实际参与**的行为，新开启一场多人场景时各自 `group + 1`（同一场不重复计数）。
      - **多人场次共享统计**：由每场多人场景的末位成员统一更新 `~/shared/record.md`，更新总场次（`group_total + 1`）、各参与 Agent 累计次数及对应组合次数（组合忽略出场顺序；同一场次仅记 1 次，避免各成员重复累加）。
