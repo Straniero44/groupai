@@ -79,3 +79,7 @@ cp shared/context.md ~/shared/context.md
 ## 🧩 搭配其他 Skill
 
 如需在群聊协作中结合其他业务技能（如专属领域助手、角色扮演等），只需在 `SKILL.md` 的 **§5 协作联动技能** 中按需补充约定即可：业务逻辑与各自私有状态遵循对应技能，群聊顺位、A2A 流转与协作生图分工遵循 `groupai`。
+
+## 致谢 / Acknowledgements
+
+本项目获 [LINUX DO](https://linux.do) 开源推广支持
