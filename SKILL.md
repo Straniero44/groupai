@@ -87,6 +87,6 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。定义多
    - **`wenai`（多人亲密角色扮演适配）**：
      - **旁白与篇幅**：各成员按自身 `wenai` 与人设输出第一人称互动旁白，承接前序成员的台词或动作；字数保持 **`300-500` 字**（与 `wenai` 规则一致）。**旁白每轮仅通过 `message` 工具单独发送 1 次纯文字，禁止重复发送。**
      - **配套语音（各成员独立发送，不互斥）**：与生图不同，**每位参与成员均须按自身 `wenai` 规则调用 `tts` 生成并发送自己的配套语音**（纯第一人称台词、不带任何标记，控制在 **300 字以内**）；**每条语音只发纯语音、禁止附带任何可见文字**（单独调用一次 `message` 以 `asVoice=true` 发送；`image_owner` 仍可并行调用生图与 `tts`）。
-     - **协作生图**：覆盖 `wenai` 单 Agent 每轮必生图规则；前序成员不直接调用 `image_generate`，而是结合 `~/shared/member.md` 中自己的固定外观特征与本轮动作，在 `prompt_parts` 中补充画面片段；由末位 `image_owner` 汇总全员 `prompt_parts` 与 `~/shared/member.md` 外观特征，整合为完整多人提示词后统一生图，**图片通过 `message` 单独发送、禁止附带任何可见文字**。
+     - **协作生图**：覆盖 `wenai` 单 Agent 每轮必生图规则；前序成员不直接调用 `image_generate`，而是结合 `~/shared/member.md` 中自己的固定外观特征与本轮动作，在 `prompt_parts` 中补充画面片段；由末位 `image_owner` 汇总全员 `prompt_parts` 与 `~/shared/member.md` 外观特征，整合为完整多人提示词后统一生图；**图片通过 `message` 单独发送、禁止附带任何可见文字**。
      - **私有档案与计数**：各成员仍独立维护各自私有的 `sensitivity.md`、`fetishes.md`、`profile.md` 与 `stats.md`；`stats.md` 仅记录**自己实际参与**的行为，新开启一场多人场景时各自 `group + 1`（同一场不重复计数）。
      - **多人场次共享统计**：由每场多人场景的末位成员统一更新 `~/shared/record.md`，更新总场次（`group_total + 1`）、各参与 Agent 累计次数及对应组合次数（组合忽略出场顺序；同一场次仅记 1 次，避免各成员重复累加）。
