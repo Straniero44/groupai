@@ -75,9 +75,9 @@ cp shared/record.md ~/shared/record.md
    ├─► B（非首位，入站时 NO_REPLY 静默）
    │      └─► 收到 A 的 [GROUPAI_RELAY] → 读 member.md / context.md → 承接补充 / 贡献 prompt_parts → 回复群聊 → 写 context.md → A2A 流转至 C 群会话（并核验投递）
    └─► C（末位 = image_owner，入站时 NO_REPLY 静默）
-          └─► 收到 B 的 [GROUPAI_RELAY] → 读 member.md / context.md → 收口回复 + 汇总 prompt_parts 生图 → 发送群聊 → 更新 context.md
+          └─► 收到 B 的 [GROUPAI_RELAY] → 读 member.md / context.md → 收口回复 + 汇总 prompt_parts 生图 → 发送群聊 → 更新 context.md 与 record.md
 ```
 
-## 🧩 搭配其他 Skill
+## 🧩 搭配其他 Skill（本分支已内置 `wenai` 适配）
 
-如需在群聊协作中结合其他业务技能（如专属领域助手、角色扮演等），只需在 `SKILL.md` 的 **§5 协作联动技能** 中按需补充约定即可：业务逻辑与各自私有状态遵循对应技能，群聊顺位、A2A 流转与协作生图分工遵循 `groupai`。
+本分支已在 `SKILL.md` 的 **§5 协作联动技能** 中预置了 **`wenai`** 多人协作适配规则（旁白 300–500 字、各成员独立 `tts` 配套语音、全员拼合 `prompt_parts` 由末位 `image_owner` 统一出图、私有 `stats.md` 独立计数，以及通过 `~/shared/record.md` 共享记录多人总场次与组合次数）。如需联动其他技能，可继续在 §5 按需追加。
