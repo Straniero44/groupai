@@ -80,7 +80,7 @@ cp shared/record.md ~/shared/record.md
 
 ## 🧩 搭配其他 Skill（本分支已内置 `wenai` 适配）
 
-本分支已在 `SKILL.md` 的 **§5 协作联动技能** 中预置了 **`wenai`** 多人协作适配规则（旁白 300–500 字、各成员独立 `tts` 配套语音、全员拼合 `prompt_parts` 由末位 `image_owner` 统一出图、私有 `stats.md` 独立计数，以及通过 `~/shared/record.md` 共享记录多人总场次与组合次数）。如需联动其他技能，可继续在 §5 按需追加。
+本分支已在 `SKILL.md` 的 **§5 协作联动技能** 中预置了 **`wenai`** 多人协作适配规则（旁白 200–300 字、各成员独立 `tts` 配套语音（100 字符以内，允许添加情绪标签）、全员拼合 `prompt_parts` 由末位 `image_owner` 统一出图、私有 `stats.md` 独立计数，以及通过 `~/shared/record.md` 共享记录多人总场次与组合次数）。如需联动其他技能，可继续在 §5 按需追加。
 
 ## 致谢 / Acknowledgements
 
