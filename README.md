@@ -95,7 +95,7 @@ openclaw plugins enable groupai-guard
       "groupai-guard": {
         "enabled": true,
         "hooks": {
-          "allowConversationAccess": true     // 允许只读 llm_input（解析平台提及数组）与 agent_end（末位完成后释放轮次锁），不做提示词注入
+          "allowConversationAccess": true     // 允许只读 llm_input（解析平台提及数组）与 agent_end（末位完成后释放轮次锁）
         },
         "config": {
           "sharedDir": "~/shared",
