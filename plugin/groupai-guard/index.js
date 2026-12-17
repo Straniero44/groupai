@@ -1,0 +1,731 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const DEFAULT_CONFIG = {
+  sharedDir: "~/shared",
+  autoFixTarget: true,
+  strictTargetWhenUnknown: true,
+  enforceQueueAndImageOwner: true,
+  enforceGroupSessionKey: true,
+  turnTtlSec: 600,
+  imageToolNames: ["image_generate", "generate_image", "text_to_image", "imagen", "draw_image"],
+};
+
+function expandHome(p) {
+  if (!p || typeof p !== "string") return path.join(os.homedir(), "shared");
+  if (p === "~") return os.homedir();
+  if (p.startsWith("~/") || p.startsWith("~\\")) {
+    return path.join(os.homedir(), p.slice(2));
+  }
+  return p;
+}
+
+function readPluginConfig(api) {
+  const raw =
+    (api && (api.pluginConfig || api.config?.plugins?.entries?.["groupai-guard"]?.config)) || {};
+  return {
+    ...DEFAULT_CONFIG,
+    ...raw,
+    imageToolNames: Array.isArray(raw.imageToolNames) && raw.imageToolNames.length > 0
+      ? raw.imageToolNames.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+      : DEFAULT_CONFIG.imageToolNames,
+  };
+}
+
+/**
+ * Parse agent:<agentId>:<channel>:group:<target> (also handles topic/thread suffixes).
+ */
+export function parseGroupSessionKey(sessionKey) {
+  if (!sessionKey || typeof sessionKey !== "string") return null;
+  const parts = sessionKey.trim().split(":");
+  // Expected: ["agent", agentId, channel, "group", target, ...]
+  if (parts.length < 5 || parts[0] !== "agent") return null;
+  const groupIdx = parts.indexOf("group", 2);
+  if (groupIdx < 3 || groupIdx + 1 >= parts.length) return null;
+  const agentId = parts[1];
+  const channel = parts[groupIdx - 1];
+  const target = parts.slice(groupIdx + 1).join(":");
+  if (!agentId || !channel || !target) return null;
+  return { agentId, channel, target, groupKey: `${channel.toLowerCase()}:${target.toLowerCase()}` };
+}
+
+/**
+ * Parse ~/shared/member.md collaborative agent table.
+ * Returns [{ agentId, accountId, tokens: [...aliases/ids] }] in table order.
+ */
+export function parseMembersMarkdown(mdText) {
+  const members = [];
+  if (!mdText || typeof mdText !== "string") return members;
+  const lines = mdText.split(/\r?\n/);
+  let inAgentSection = false;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (/^##\s+/.test(line)) {
+      inAgentSection = /协作\s*Agent|Agent\s*列表|Members/i.test(line);
+      continue;
+    }
+    if (!inAgentSection || !line.startsWith("|")) continue;
+    const cells = line
+      .slice(1, line.endsWith("|") ? -1 : undefined)
+      .split("|")
+      .map((c) => c.trim());
+    if (cells.length < 3) continue;
+    // Skip header & separator rows
+    if (/^-+$/.test(cells[0].replace(/[:\s]/g, ""))) continue;
+    if (/agentId|OpenClaw/i.test(cells[0])) continue;
+
+    const cleanCell = (s) =>
+      (s || "")
+        .replace(/`/g, "")
+        .replace(/^\[可选\]$/i, "")
+        .trim();
+
+    const agentId = cleanCell(cells[0]);
+    if (!agentId) continue;
+    const accountId = cleanCell(cells[1]) || agentId;
+    const aliasCell = cleanCell(cells[2]);
+    const botIdCell = cleanCell(cells[4] || "");
+
+    const tokens = new Set([agentId]);
+    if (accountId) tokens.add(accountId);
+    for (const part of aliasCell.split(/[/,，、\s]+/)) {
+      const t = part.trim();
+      if (t && t.length >= 1) tokens.add(t);
+    }
+    for (const part of botIdCell.split(/[/,，、\s]+/)) {
+      const t = part.trim();
+      if (t && t.length >= 2) tokens.add(t);
+    }
+
+    members.push({
+      agentId,
+      accountId,
+      tokens: Array.from(tokens).filter(Boolean),
+    });
+  }
+  return members;
+}
+
+/**
+ * Deterministic left-to-right participant extraction matching SKILL.md §1.2.
+ */
+export function extractParticipantsFromText(text, members, explicitMentions = []) {
+  if (!Array.isArray(members) || members.length === 0) return [];
+  const body = String(text || "");
+  const bodyLow = body.toLowerCase();
+
+  // Build mention set from platform metadata if available
+  const metaMentionLow = new Set(
+    (Array.isArray(explicitMentions) ? explicitMentions : [])
+      .map((m) => (typeof m === "string" ? m : m?.id || m?.agentId || m?.name || ""))
+      .map((s) => String(s).trim().toLowerCase())
+      .filter(Boolean)
+  );
+
+  const hits = [];
+  for (let idx = 0; idx < members.length; idx++) {
+    const mem = members[idx];
+    let firstPos = Infinity;
+    let matchedMeta = false;
+
+    for (const tok of mem.tokens) {
+      const tLow = tok.toLowerCase();
+      if (metaMentionLow.has(tLow)) matchedMeta = true;
+      // Check @token first, then plain token occurrence
+      const atPos = bodyLow.indexOf("@" + tLow);
+      if (atPos >= 0 && atPos < firstPos) firstPos = atPos;
+      const plainPos = bodyLow.indexOf(tLow);
+      if (plainPos >= 0 && plainPos < firstPos) firstPos = plainPos;
+    }
+
+    if (firstPos < Infinity || matchedMeta) {
+      hits.push({ agentId: mem.agentId, firstPos, tableIdx: idx });
+    }
+  }
+
+  hits.sort((a, b) => a.firstPos - b.firstPos || a.tableIdx - b.tableIdx);
+  return hits.map((h) => h.agentId);
+}
+
+/**
+ * Parse [GROUPAI_RELAY] structured header fields.
+ */
+export function parseRelayMessage(msgText) {
+  if (!msgText || typeof msgText !== "string") return null;
+  const trimmed = msgText.trim();
+  if (!trimmed.startsWith("[GROUPAI_RELAY]")) return null;
+
+  const getField = (key) => {
+    const rx = new RegExp(`^${key}\\s*:\\s*(.+)$`, "im");
+    const m = trimmed.match(rx);
+    return m ? m[1].trim() : "";
+  };
+
+  const splitList = (raw) => {
+    if (!raw || /^NONE$/i.test(raw)) return [];
+    return raw
+      .split(/[,，]+/)
+      .map((s) => s.trim())
+      .filter((s) => s && !/^NONE$/i.test(s));
+  };
+
+  return {
+    channel: getField("channel"),
+    target: getField("target"),
+    participants: splitList(getField("participants")),
+    queue: splitList(getField("queue")),
+  };
+}
+
+function makeGroupKey(channel, target) {
+  if (!channel || !target) return "";
+  return `${String(channel).trim().toLowerCase()}:${String(target).trim().toLowerCase()}`;
+}
+
+export default function register(api) {
+  const cfg = readPluginConfig(api);
+  const sharedDir = expandHome(cfg.sharedDir);
+  const memberFilePath = path.join(sharedDir, "member.md");
+  const stateFilePath = path.join(sharedDir, ".groupai_guard_state.json");
+  const imageToolSet = new Set(cfg.imageToolNames);
+
+  const log = {
+    info: (m) => api?.logger?.info?.(`[groupai-guard] ${m}`),
+    warn: (m) => api?.logger?.warn?.(`[groupai-guard] ${m}`),
+  };
+
+  let cachedMembers = [];
+  let cachedMemberMtime = 0;
+
+  function loadMembers() {
+    try {
+      const stat = fs.statSync(memberFilePath);
+      if (stat.mtimeMs !== cachedMemberMtime) {
+        cachedMembers = parseMembersMarkdown(fs.readFileSync(memberFilePath, "utf8"));
+        cachedMemberMtime = stat.mtimeMs;
+      }
+    } catch {
+      // member.md not created yet -> degrade gracefully
+    }
+    return cachedMembers;
+  }
+
+  function resolveAgentId(token, members) {
+    const low = String(token || "").trim().toLowerCase();
+    if (!low) return "";
+    for (const m of members) {
+      if (m.agentId.toLowerCase() === low || m.accountId.toLowerCase() === low) return m.agentId;
+      if (m.tokens.some((t) => t.toLowerCase() === low)) return m.agentId;
+    }
+    return String(token || "").trim();
+  }
+
+  function loadState() {
+    const empty = { originalTargets: {}, turns: {} };
+    try {
+      if (!fs.existsSync(stateFilePath)) return empty;
+      const parsed = JSON.parse(fs.readFileSync(stateFilePath, "utf8"));
+      const now = Date.now();
+      const ttlMs = Math.max(60, Number(cfg.turnTtlSec) || 600) * 1000;
+      const turns = {};
+      for (const [k, t] of Object.entries(parsed.turns || {})) {
+        if (t && now - (t.updatedAt || t.startedAt || 0) <= ttlMs) {
+          turns[k] = t;
+        }
+      }
+      return {
+        originalTargets: parsed.originalTargets && typeof parsed.originalTargets === "object"
+          ? parsed.originalTargets
+          : {},
+        turns,
+      };
+    } catch {
+      return empty;
+    }
+  }
+
+  function saveState(state) {
+    try {
+      fs.mkdirSync(sharedDir, { recursive: true });
+      const tmp = `${stateFilePath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
+      fs.renameSync(tmp, stateFilePath);
+    } catch (err) {
+      log.warn(`Failed to persist state: ${err?.message || err}`);
+    }
+  }
+
+  // Track pending sessions_send calls by toolCallId/runId so after_tool_call can advance turn state accurately
+  const pendingRelays = new Map();
+
+  function rememberOriginalTarget(state, channel, target) {
+    if (!channel || !target) return;
+    const gk = makeGroupKey(channel, target);
+    const existing = state.originalTargets[gk];
+    // Prefer a mixed-case target over an all-lowercase one if both seen
+    const hasUpper = (s) => /[A-Z]/.test(String(s || ""));
+    if (!existing || (!hasUpper(existing.target) && hasUpper(target)) || existing.target === target) {
+      state.originalTargets[gk] = { channel: String(channel).trim(), target: String(target).trim(), updatedAt: Date.now() };
+    }
+  }
+
+  function findActiveTurnForContext(state, ctx, explicitChannel, explicitTarget) {
+    const gkFromExplicit = makeGroupKey(explicitChannel, explicitTarget);
+    if (gkFromExplicit && state.turns[gkFromExplicit]) {
+      return { groupKey: gkFromExplicit, turn: state.turns[gkFromExplicit] };
+    }
+    const parsedSk = parseGroupSessionKey(ctx?.sessionKey);
+    if (parsedSk && state.turns[parsedSk.groupKey]) {
+      return { groupKey: parsedSk.groupKey, turn: state.turns[parsedSk.groupKey] };
+    }
+    // Fallback: if ctx.agentId is currently the activeAgent (or participant) of a single active turn
+    const aid = String(ctx?.agentId || "").trim();
+    if (aid) {
+      const matching = Object.entries(state.turns).filter(
+        ([, t]) => t.activeAgent === aid || (Array.isArray(t.participants) && t.participants.includes(aid))
+      );
+      if (matching.length === 1) {
+        return { groupKey: matching[0][0], turn: matching[0][1] };
+      }
+      const activeOnly = matching.filter(([, t]) => t.activeAgent === aid);
+      if (activeOnly.length === 1) {
+        return { groupKey: activeOnly[0][0], turn: activeOnly[0][1] };
+      }
+    }
+    return null;
+  }
+
+  function resolveCanonicalTarget(state, ctx, paramChannel, paramTarget, activeTurnEntry) {
+    const parsedSk = parseGroupSessionKey(ctx?.sessionKey);
+    const ch = String(
+      paramChannel ||
+      activeTurnEntry?.turn?.channel ||
+      parsedSk?.channel ||
+      ctx?.requester?.channel ||
+      ""
+    ).trim();
+
+    // 1. Exact original-case from active turn
+    if (activeTurnEntry?.turn?.target) {
+      const t = activeTurnEntry.turn.target;
+      if (!paramTarget || paramTarget.toLowerCase() === t.toLowerCase()) {
+        return { channel: ch || activeTurnEntry.turn.channel, target: t };
+      }
+    }
+
+    // 2. Exact original-case from cached originalTargets
+    const probeTarget = String(paramTarget || parsedSk?.target || "").trim();
+    if (ch && probeTarget) {
+      const gk = makeGroupKey(ch, probeTarget);
+      if (state.originalTargets[gk]?.target) {
+        return {
+          channel: state.originalTargets[gk].channel || ch,
+          target: state.originalTargets[gk].target,
+        };
+      }
+    }
+
+    // 3. Fallback to sessionKey target (if group session)
+    if (parsedSk?.target) {
+      const gk = parsedSk.groupKey;
+      const orig = state.originalTargets[gk];
+      return {
+        channel: orig?.channel || ch || parsedSk.channel,
+        target: orig?.target || parsedSk.target,
+      };
+    }
+
+    return ch && probeTarget ? { channel: ch, target: probeTarget } : null;
+  }
+
+  // ==================== Hook 1: message_received ====================
+  api.on("message_received", async (event, ctx) => {
+    try {
+      const channel = String(
+        event?.channel || ctx?.requester?.channel || parseGroupSessionKey(ctx?.sessionKey)?.channel || ""
+      ).trim();
+      const target = String(
+        event?.target ||
+        event?.chatId ||
+        event?.conversationId ||
+        event?.groupId ||
+        event?.to ||
+        ""
+      ).trim();
+      const text = String(event?.text || event?.content || event?.message || event?.body || "");
+
+      const state = loadState();
+      let dirty = false;
+
+      if (channel && target) {
+        rememberOriginalTarget(state, channel, target);
+        dirty = true;
+      }
+
+      // Skip A2A relay messages here (handled via sessions_send hooks)
+      if (text.trim().startsWith("[GROUPAI_RELAY]")) {
+        const relay = parseRelayMessage(text);
+        if (relay?.channel && relay?.target) {
+          rememberOriginalTarget(state, relay.channel, relay.target);
+          dirty = true;
+        }
+        if (dirty) saveState(state);
+        return;
+      }
+
+      const isGroup =
+        Boolean(event?.isGroup) ||
+        Boolean(parseGroupSessionKey(ctx?.sessionKey)) ||
+        String(event?.chatType || "").toLowerCase() === "group";
+
+      if (!isGroup || !cfg.enforceQueueAndImageOwner) {
+        if (dirty) saveState(state);
+        return;
+      }
+
+      const members = loadMembers();
+      if (members.length < 2) {
+        if (dirty) saveState(state);
+        return;
+      }
+
+      const participants = extractParticipantsFromText(text, members, event?.mentions);
+      if (participants.length >= 2) {
+        const resolved = resolveCanonicalTarget(state, ctx, channel, target, null);
+        if (resolved?.channel && resolved?.target) {
+          const gk = makeGroupKey(resolved.channel, resolved.target);
+          const existing = state.turns[gk];
+          // Avoid overwriting an identical turn within 15s when multiple bots receive the same group message
+          const sameInbound =
+            existing &&
+            Date.now() - (existing.startedAt || 0) < 15_000 &&
+            existing.participants.join(",") === participants.join(",");
+          if (!sameInbound) {
+            state.turns[gk] = {
+              channel: resolved.channel,
+              target: resolved.target,
+              participants,
+              activeAgent: participants[0],
+              queue: participants.slice(1),
+              imageOwner: participants[participants.length - 1],
+              spokenAgents: [],
+              failedRelayAgents: [],
+              startedAt: Date.now(),
+              updatedAt: Date.now(),
+            };
+            log.info(`New turn on ${gk}: [${participants.join(" -> ")}], active=${participants[0]}, imageOwner=${participants[participants.length - 1]}`);
+            dirty = true;
+          }
+        }
+      }
+
+      if (dirty) saveState(state);
+    } catch (err) {
+      log.warn(`message_received error: ${err?.message || err}`);
+    }
+  });
+
+  // ==================== Hook 2: before_tool_call ====================
+  api.on(
+    "before_tool_call",
+    async (event, ctx) => {
+      const toolName = String(event?.toolName || "").trim();
+      const toolLow = toolName.toLowerCase();
+      const params = event?.params && typeof event.params === "object" ? event.params : {};
+      const agentId = String(ctx?.agentId || "").trim();
+
+      const state = loadState();
+      const members = loadMembers();
+
+      // ---------- Guard A: Image Generation Tools (LAST / image_owner only) ----------
+      if (cfg.enforceQueueAndImageOwner && imageToolSet.has(toolLow)) {
+        const activeEntry = findActiveTurnForContext(state, ctx, "", "");
+        if (activeEntry) {
+          const { turn } = activeEntry;
+          const inTurn = Array.isArray(turn.participants) && turn.participants.includes(agentId);
+          if (inTurn && agentId !== turn.imageOwner) {
+            return {
+              block: true,
+              blockReason:
+                `[groupai-guard] 禁止越权生图：本轮协作参与者为 [${turn.participants.join(" -> ")}]，仅末位成员 ${turn.imageOwner}（image_owner）可调用生图工具。` +
+                `你（${agentId}）请勿生图，将画面提示词片段写入 [GROUPAI_RELAY] 的 prompt_parts 字段接力给下家。`,
+            };
+          }
+        }
+        return {};
+      }
+
+      // ---------- Guard B: message tool (queue lock + mandatory original-case target) ----------
+      if (toolLow === "message") {
+        const action = String(params.action || "send").trim().toLowerCase();
+        if (action !== "send") return {};
+
+        const activeEntry = findActiveTurnForContext(state, ctx, params.channel, params.target);
+
+        // B1. Queue lock: non-active participants in an active multi-agent turn MUST NOT speak out of turn
+        if (cfg.enforceQueueAndImageOwner && activeEntry && agentId) {
+          const { turn } = activeEntry;
+          if (Array.isArray(turn.participants) && turn.participants.includes(agentId) && agentId !== turn.activeAgent) {
+            return {
+              block: true,
+              blockReason:
+                `[groupai-guard] 禁止抢话：当前群聊处于多 Agent 串行协作轮次 [${turn.participants.join(" -> ")}]，` +
+                `当前轮到 ${turn.activeAgent} 发言，尚未轮到你（${agentId}）。请立即停止调用工具并输出 NO_REPLY 等待 [GROUPAI_RELAY] 接力。`,
+            };
+          }
+        }
+
+        // B2. Mandatory channel & original-case target check / auto-repair
+        const parsedSk = parseGroupSessionKey(ctx?.sessionKey);
+        const inGroupContext = Boolean(parsedSk || activeEntry);
+        const paramTarget = String(params.target || "").trim();
+        const paramChannel = String(params.channel || "").trim();
+
+        const canonical = resolveCanonicalTarget(state, ctx, paramChannel, paramTarget, activeEntry);
+        const missingTarget = !paramTarget;
+        const missingChannel = !paramChannel && Boolean(canonical?.channel);
+        const wrongCaseTarget =
+          Boolean(paramTarget && canonical?.target) &&
+          paramTarget.toLowerCase() === canonical.target.toLowerCase() &&
+          paramTarget !== canonical.target;
+
+        if (missingTarget || missingChannel || wrongCaseTarget) {
+          if (cfg.autoFixTarget && canonical?.channel && canonical?.target) {
+            log.warn(
+              `Auto-repaired message params for ${agentId || "agent"}: ` +
+              `channel "${paramChannel}" -> "${canonical.channel}", target "${paramTarget}" -> "${canonical.target}"`
+            );
+            return {
+              params: {
+                ...params,
+                channel: canonical.channel,
+                target: canonical.target,
+              },
+            };
+          }
+          if (inGroupContext && (cfg.strictTargetWhenUnknown || wrongCaseTarget || missingTarget)) {
+            const hint = canonical?.target
+              ? `请显式传入 channel="${canonical.channel}" 与原始大小写 target="${canonical.target}"。`
+              : "请显式传入原群聊的 channel 与原始大小写 target（不可省略，也不可使用小写 sessionKey 片段）。";
+            return {
+              block: true,
+              blockReason: `[groupai-guard] message 工具缺少必填参数或 target 大小写错误。${hint}`,
+            };
+          }
+        }
+
+        // Record non-empty original target if seen for the first time
+        if (paramChannel && paramTarget) {
+          rememberOriginalTarget(state, paramChannel, paramTarget);
+          saveState(state);
+        }
+        return {};
+      }
+
+      // ---------- Guard C: sessions_send ([GROUPAI_RELAY] group sessionKey & queue integrity) ----------
+      if (toolLow === "sessions_send") {
+        const msgText = String(params.message || "");
+        const relay = parseRelayMessage(msgText);
+        if (!relay) return {};
+
+        // Persist original-case target from relay payload
+        if (relay.channel && relay.target) {
+          rememberOriginalTarget(state, relay.channel, relay.target);
+        }
+
+        const sk = String(params.sessionKey || "").trim();
+        const parsedTargetSk = parseGroupSessionKey(sk);
+
+        if (cfg.enforceGroupSessionKey) {
+          if (!sk) {
+            return {
+              block: true,
+              blockReason:
+                `[groupai-guard] 发送 [GROUPAI_RELAY] 时禁止省略 sessionKey（严禁仅传 agentId）。` +
+                `必须使用群会话格式：agent:<next_agent>:${relay.channel || "<channel>"}:group:${relay.target || "<target>"}`,
+            };
+          }
+          if (!parsedTargetSk || /:main$/i.test(sk)) {
+            return {
+              block: true,
+              blockReason:
+                `[groupai-guard] 发送 [GROUPAI_RELAY] 时禁止发往非群会话/主会话（当前 sessionKey="${sk}"）。` +
+                `必须指定对方在当前群聊的 sessionKey：agent:<next_agent>:${relay.channel || "<channel>"}:group:${relay.target || "<target>"}`,
+            };
+          }
+        }
+
+        const nextAgent = parsedTargetSk
+          ? resolveAgentId(parsedTargetSk.agentId, members)
+          : "";
+        const activeEntry = findActiveTurnForContext(state, ctx, relay.channel, relay.target);
+
+        if (cfg.enforceQueueAndImageOwner && activeEntry && agentId) {
+          const { turn } = activeEntry;
+          if (Array.isArray(turn.participants) && turn.participants.includes(agentId) && agentId !== turn.activeAgent) {
+            return {
+              block: true,
+              blockReason:
+                `[groupai-guard] 当前轮到 ${turn.activeAgent}，非当前发言者（${agentId}）禁止发送 [GROUPAI_RELAY] 接力。`,
+            };
+          }
+          if (nextAgent && Array.isArray(turn.spokenAgents) && turn.spokenAgents.includes(nextAgent)) {
+            return {
+              block: true,
+              blockReason:
+                `[groupai-guard] 防死循环拦截：${nextAgent} 在本轮已经发言过，严禁再次向其发送 [GROUPAI_RELAY]。`,
+            };
+          }
+        }
+
+        // Track relay so after_tool_call can advance turn state upon confirmed delivery
+        const relayChannel = relay.channel || parsedTargetSk?.channel || activeEntry?.turn?.channel || "";
+        const relayTarget = relay.target || activeEntry?.turn?.target || parsedTargetSk?.target || "";
+        const gk = makeGroupKey(relayChannel, relayTarget);
+        const callKey = event?.toolCallId || `${ctx?.runId || "run"}:${agentId}:${Date.now()}`;
+        pendingRelays.set(callKey, {
+          groupKey: gk,
+          channel: relayChannel,
+          target: relayTarget,
+          fromAgent: agentId,
+          nextAgent,
+          participants: relay.participants.map((p) => resolveAgentId(p, members)),
+          restQueue: relay.queue.map((q) => resolveAgentId(q, members)),
+        });
+        saveState(state);
+
+        // Auto-repair wrong-case target inside sessionKey if needed
+        if (
+          cfg.autoFixTarget &&
+          parsedTargetSk &&
+          relayTarget &&
+          parsedTargetSk.target.toLowerCase() === relayTarget.toLowerCase() &&
+          parsedTargetSk.target !== relayTarget
+        ) {
+          const fixedSk = `agent:${parsedTargetSk.agentId}:${parsedTargetSk.channel}:group:${relayTarget}`;
+          log.warn(`Auto-repaired sessions_send sessionKey casing: "${sk}" -> "${fixedSk}"`);
+          return {
+            params: {
+              ...params,
+              sessionKey: fixedSk,
+            },
+          };
+        }
+
+        return {};
+      }
+
+      return {};
+    },
+    { priority: 50 }
+  );
+
+  // ==================== Hook 3: after_tool_call (advance turn state on relay result) ====================
+  api.on("after_tool_call", async (event, ctx) => {
+    try {
+      const toolLow = String(event?.toolName || "").trim().toLowerCase();
+      if (toolLow !== "sessions_send") return;
+
+      const callKey = event?.toolCallId;
+      let pending = callKey ? pendingRelays.get(callKey) : null;
+      if (pending && callKey) {
+        pendingRelays.delete(callKey);
+      } else {
+        // Fallback match by agentId if toolCallId wasn't provided
+        for (const [k, v] of pendingRelays.entries()) {
+          if (v.fromAgent === String(ctx?.agentId || "").trim()) {
+            pending = v;
+            pendingRelays.delete(k);
+            break;
+          }
+        }
+      }
+      if (!pending || !pending.groupKey) return;
+
+      const res = event?.result;
+      const resStr = typeof res === "string" ? res : JSON.stringify(res || "");
+      const failed =
+        Boolean(event?.error) ||
+        res?.ok === false ||
+        String(res?.status || "").toLowerCase() === "failed" ||
+        String(res?.status || "").toLowerCase() === "error" ||
+        /\b(error|failed|timeout)\b/i.test(String(res?.status || ""));
+
+      const state = loadState();
+      const existing = state.turns[pending.groupKey];
+
+      if (failed) {
+        // Record failed relay; if no remaining members in restQueue, promote current agent to imageOwner per SKILL.md §4
+        if (existing) {
+          const failedList = new Set(existing.failedRelayAgents || []);
+          if (pending.nextAgent) failedList.add(pending.nextAgent);
+          existing.failedRelayAgents = Array.from(failedList);
+          existing.updatedAt = Date.now();
+          if (pending.restQueue.length === 0) {
+            existing.imageOwner = pending.fromAgent;
+            existing.queue = [];
+            log.warn(`Relay to ${pending.nextAgent} failed with no fallback left; promoted ${pending.fromAgent} to imageOwner.`);
+          }
+          saveState(state);
+        }
+        return;
+      }
+
+      // Delivery succeeded -> advance activeAgent to nextAgent!
+      const participants = pending.participants.length > 0
+        ? pending.participants
+        : (existing?.participants || [pending.fromAgent, pending.nextAgent].filter(Boolean));
+      const spoken = new Set(existing?.spokenAgents || []);
+      if (pending.fromAgent) spoken.add(pending.fromAgent);
+
+      const imageOwner =
+        pending.restQueue.length === 0
+          ? pending.nextAgent
+          : pending.restQueue[pending.restQueue.length - 1];
+
+      state.turns[pending.groupKey] = {
+        channel: pending.channel || existing?.channel || "",
+        target: pending.target || existing?.target || "",
+        participants,
+        activeAgent: pending.nextAgent,
+        queue: pending.restQueue,
+        imageOwner,
+        spokenAgents: Array.from(spoken),
+        failedRelayAgents: existing?.failedRelayAgents || [],
+        startedAt: existing?.startedAt || Date.now(),
+        updatedAt: Date.now(),
+      };
+      log.info(
+        `Relay confirmed (${resStr.slice(0, 60)}): turn ${pending.groupKey} -> active=${pending.nextAgent}, queue=[${pending.restQueue.join(",")}]`
+      );
+      saveState(state);
+    } catch (err) {
+      log.warn(`after_tool_call error: ${err?.message || err}`);
+    }
+  });
+
+  // ==================== Hook 4: agent_end (release turn lock after LAST completes) ====================
+  api.on("agent_end", async (_event, ctx) => {
+    try {
+      const agentId = String(ctx?.agentId || "").trim();
+      if (!agentId) return;
+      const state = loadState();
+      let dirty = false;
+
+      for (const [gk, turn] of Object.entries(state.turns)) {
+        if (turn.activeAgent === agentId && (!turn.queue || turn.queue.length === 0)) {
+          delete state.turns[gk];
+          log.info(`Turn completed by LAST agent (${agentId}) on ${gk}; lock released.`);
+          dirty = true;
+        }
+      }
+      if (dirty) saveState(state);
+    } catch (err) {
+      log.warn(`agent_end error: ${err?.message || err}`);
+    }
+  });
+
+  log.info(`Loaded (sharedDir=${sharedDir}, autoFixTarget=${cfg.autoFixTarget}, enforceQueue=${cfg.enforceQueueAndImageOwner})`);
+}

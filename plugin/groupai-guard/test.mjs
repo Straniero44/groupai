@@ -1,0 +1,157 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import register from "./index.js";
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "groupai-guard-test-"));
+fs.writeFileSync(
+  path.join(tmpDir, "member.md"),
+  `# groupai 成员清单
+## 协作 Agent 列表
+| OpenClaw Agent ID (agentId) | 渠道账号 | 成员称呼 / 别名 | 定位 | 平台机器人 ID |
+|---|---|---|---|---|
+| \`agent_a\` | \`agent_a\` | 成员A / Alice | 拆解 | bot_a |
+| \`agent_b\` | \`agent_b\` | 成员B / Bob | 补充 | bot_b |
+| \`agent_c\` | \`agent_c\` | 成员C / Carol | 收口 | bot_c |
+`,
+  "utf8"
+);
+
+function createHarness(pluginConfig = {}) {
+  const hooks = new Map();
+  const api = {
+    pluginConfig: { sharedDir: tmpDir, ...pluginConfig },
+    logger: { info: () => {}, warn: () => {} },
+    on(name, fn) {
+      hooks.set(name, fn);
+    },
+  };
+  register(api);
+  return hooks;
+}
+
+try {
+  const hooks = createHarness({ autoFixTarget: true });
+  const msgRec = hooks.get("message_received");
+  const before = hooks.get("before_tool_call");
+  const after = hooks.get("after_tool_call");
+  const agentEnd = hooks.get("agent_end");
+
+  const origTarget = "oc_AbC123XyZ";
+  const lowerSk = (aid) => `agent:${aid}:feishu:group:${origTarget.toLowerCase()}`;
+
+  // 1. Multi-agent inbound mention (@Bob @Alice @Carol -> deterministic left-to-right order: agent_b -> agent_a -> agent_c)
+  await msgRec(
+    { channel: "feishu", target: origTarget, isGroup: true, text: "@Bob @Alice @Carol 一起画张图" },
+    { agentId: "agent_b", sessionKey: lowerSk("agent_b") }
+  );
+
+  // 2. Out-of-turn agent_a (WAIT) tries to send message -> BLOCKED
+  let r = await before(
+    { toolName: "message", params: { action: "send", channel: "feishu", target: origTarget, message: "抢话" } },
+    { agentId: "agent_a", sessionKey: lowerSk("agent_a") }
+  );
+  assert.equal(r.block, true, "Out-of-turn WAIT agent must be blocked");
+
+  // 3. First agent (agent_b) tries to call image_generate -> BLOCKED
+  r = await before(
+    { toolName: "image_generate", params: { prompt: "test" } },
+    { agentId: "agent_b", sessionKey: lowerSk("agent_b") }
+  );
+  assert.equal(r.block, true, "Non-LAST agent must be blocked from image_generate");
+
+  // 4. First agent (agent_b) calls message WITHOUT target -> AUTO-FIXED to original-case target!
+  r = await before(
+    { toolName: "message", params: { action: "send", message: "Bob 回复" } },
+    { agentId: "agent_b", sessionKey: lowerSk("agent_b") }
+  );
+  assert.equal(r.block, undefined);
+  assert.equal(r.params.channel, "feishu");
+  assert.equal(r.params.target, origTarget);
+
+  // 4b. Wrong-case target in voice call (asVoice=true) -> AUTO-FIXED to original-case target!
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "feishu", target: origTarget.toLowerCase(), media: "/tmp/v.ogg", asVoice: true } },
+    { agentId: "agent_b", sessionKey: lowerSk("agent_b") }
+  );
+  assert.equal(r.params.target, origTarget);
+
+  // 5. Relay to :main session -> BLOCKED
+  const relayBtoA = `[GROUPAI_RELAY]
+channel: feishu
+target: ${origTarget}
+participants: agent_b, agent_a, agent_c
+queue: agent_c
+user_msg: 一起画张图`;
+  r = await before(
+    { toolName: "sessions_send", toolCallId: "c1", params: { sessionKey: "agent:agent_a:main", message: relayBtoA } },
+    { agentId: "agent_b", sessionKey: lowerSk("agent_b") }
+  );
+  assert.equal(r.block, true, "Relay to :main session must be blocked");
+
+  // 6. Valid relay B -> A on group session (with lowercased target in sessionKey -> auto-repaired!)
+  r = await before(
+    { toolName: "sessions_send", toolCallId: "c2", params: { sessionKey: lowerSk("agent_a"), message: relayBtoA } },
+    { agentId: "agent_b", sessionKey: lowerSk("agent_b") }
+  );
+  assert.equal(r.block, undefined);
+  assert.equal(r.params.sessionKey, `agent:agent_a:feishu:group:${origTarget}`);
+  await after({ toolName: "sessions_send", toolCallId: "c2", result: { status: "ok" } }, { agentId: "agent_b" });
+
+  // 7. Now agent_a is active MIDDLE: allowed message (auto-fixed), still blocked from image_generate!
+  r = await before(
+    { toolName: "message", params: { action: "send", message: "Alice 补充" } },
+    { agentId: "agent_a", sessionKey: lowerSk("agent_a") }
+  );
+  assert.equal(r.params.target, origTarget);
+
+  r = await before(
+    { toolName: "image_generate", params: { prompt: "test" } },
+    { agentId: "agent_a", sessionKey: lowerSk("agent_a") }
+  );
+  assert.equal(r.block, true, "MIDDLE agent must still be blocked from image_generate");
+
+  // Relay A -> C (queue: NONE)
+  const relayAtoC = `[GROUPAI_RELAY]
+channel: feishu
+target: ${origTarget}
+participants: agent_b, agent_a, agent_c
+queue: NONE
+user_msg: 一起画张图`;
+  r = await before(
+    { toolName: "sessions_send", toolCallId: "c3", params: { sessionKey: `agent:agent_c:feishu:group:${origTarget}`, message: relayAtoC } },
+    { agentId: "agent_a", sessionKey: lowerSk("agent_a") }
+  );
+  assert.equal(r.block, undefined);
+  await after({ toolName: "sessions_send", toolCallId: "c3", result: { status: "ok" } }, { agentId: "agent_a" });
+
+  // 8. Now agent_c is LAST (image_owner): ALLOWED image_generate + message!
+  r = await before(
+    { toolName: "image_generate", params: { prompt: "full group scene" } },
+    { agentId: "agent_c", sessionKey: lowerSk("agent_c") }
+  );
+  assert.equal(r.block, undefined, "LAST agent (image_owner) must be allowed to generate image");
+
+  // Loop protection: agent_c trying to relay back to agent_b -> BLOCKED
+  r = await before(
+    { toolName: "sessions_send", toolCallId: "c4", params: { sessionKey: `agent:agent_b:feishu:group:${origTarget}`, message: relayAtoC } },
+    { agentId: "agent_c", sessionKey: lowerSk("agent_c") }
+  );
+  assert.equal(r.block, true, "Relay back to already-spoken agent must be blocked");
+
+  // agent_end releases turn lock
+  await agentEnd({ success: true }, { agentId: "agent_c" });
+
+  // Verify autoFixTarget=false mode blocks missing target cleanly
+  const strictHooks = createHarness({ autoFixTarget: false, strictTargetWhenUnknown: true });
+  r = await strictHooks.get("before_tool_call")(
+    { toolName: "message", params: { action: "send", message: "forgot target" } },
+    { agentId: "agent_a", sessionKey: lowerSk("agent_a") }
+  );
+  assert.equal(r.block, true, "Strict mode with autoFixTarget=false must block missing target");
+
+  console.log("ALL 9 GROUPAI-GUARD PLUGIN TESTS PASSED!");
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}
