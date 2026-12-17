@@ -9,8 +9,6 @@ const DEFAULT_CONFIG = {
   enforceQueueAndImageOwner: true,
   enforceGroupSessionKey: true,
   turnTtlSec: 600,
-  coArrivalWaitMs: 500,
-  injectTurnContext: true,
   imageToolNames: ["image_generate", "generate_image", "text_to_image", "imagen", "draw_image"],
 };
 
@@ -159,10 +157,49 @@ export function parseMembersMarkdown(mdText) {
 }
 
 /**
+ * Parse structured mention directive like:
+ *   [DingTalk Mentioned Bots] current=aria; all=[aria, main]; others=[main]
+ * Preserves the exact order inside `all=[...]`.
+ */
+export function extractMentionedBotsDirective(text, members) {
+  if (!text || typeof text !== "string" || !Array.isArray(members) || members.length === 0) return [];
+  const matches = [...text.matchAll(/\[[^\]]*Mentioned\s+Bots\][^\n]*?\ball\s*=\s*\[([^\]]+)\]/gi)];
+  if (matches.length === 0) return [];
+  // Use the last directive in prompt if multiple appear in history
+  const rawList = matches[matches.length - 1][1];
+  const rawItems = rawList
+    .split(/[,，]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const resolved = [];
+  const seen = new Set();
+  for (const item of rawItems) {
+    const low = item.toLowerCase();
+    const matched = members.find(
+      (m) =>
+        m.agentId.toLowerCase() === low ||
+        m.accountId.toLowerCase() === low ||
+        m.tokens.some((t) => t.toLowerCase() === low)
+    );
+    if (matched && !seen.has(matched.agentId)) {
+      seen.add(matched.agentId);
+      resolved.push(matched.agentId);
+    }
+  }
+  return resolved;
+}
+
+/**
  * Deterministic left-to-right participant extraction matching SKILL.md §1.2.
  */
 export function extractParticipantsFromText(text, members, explicitMentions = []) {
   if (!Array.isArray(members) || members.length === 0) return [];
+  // Prefer explicit structured mention directive (e.g. [DingTalk Mentioned Bots] ... all=[aria, main])
+  const directiveParticipants = extractMentionedBotsDirective(text, members);
+  if (directiveParticipants.length >= 2) {
+    return directiveParticipants;
+  }
   const body = String(text || "");
   const bodyLow = body.toLowerCase();
 
@@ -593,6 +630,7 @@ export default function register(api) {
               target: resolved.target,
               kind: parsedSk?.kind || existing?.kind || "group",
               messageId: msgId || existing?.messageId || "",
+              source: textParticipants.length >= 2 ? "text" : "co_arrival",
               participants,
               activeAgent: participants[0],
               queue: participants.slice(1),
@@ -603,7 +641,7 @@ export default function register(api) {
               updatedAt: Date.now(),
             };
             log.info(
-              `${canExpandSameBatch ? "Expanded" : "New"} turn on ${gk}: [${participants.join(" -> ")}], ` +
+              `${canExpandSameBatch ? "Expanded" : "New"} turn on ${gk} (${state.turns[gk].source}): [${participants.join(" -> ")}], ` +
               `active=${participants[0]}, imageOwner=${participants[participants.length - 1]}`
             );
             dirty = true;
@@ -960,86 +998,68 @@ export default function register(api) {
     }
   });
 
-  // ==================== Hook 5: before_prompt_build (co-arrival settle + turn state injection) ====================
-  api.on("before_prompt_build", async (event, ctx) => {
+  // ==================== Hook 5: llm_input (read-only; parses BodyForAgent mention directives like [DingTalk Mentioned Bots]) ====================
+  api.on("llm_input", async (event, ctx) => {
     try {
-      if (!cfg.enforceQueueAndImageOwner || !cfg.injectTurnContext) return {};
+      if (!cfg.enforceQueueAndImageOwner) return;
       const parsedSk = parseGroupSessionKey(ctx?.sessionKey);
-      if (!parsedSk) return {};
-
-      const members = loadMembers();
-      const agentId = resolveAgentId(ctx?.agentId || parsedSk.agentId, members);
-      if (!agentId) return {};
+      if (!parsedSk) return;
 
       const promptText = String(event?.prompt || "").trim();
-      const isRelayPrompt = promptText.startsWith("[GROUPAI_RELAY]");
+      if (!promptText || promptText.startsWith("[GROUPAI_RELAY]")) return;
 
-      let state = loadState();
-      let turn = state.turns[parsedSk.groupKey];
+      const members = loadMembers();
+      if (members.length < 2) return;
 
-      // If no multi-agent turn yet, check if a fresh 1-bot inbound batch just landed on this group;
-      // wait briefly (coArrivalWaitMs) so simultaneous webhook deliveries to other @-mentioned bots can settle.
-      const waitMs = Math.max(0, Math.min(2000, Number(cfg.coArrivalWaitMs) || 0));
-      if (!turn && !isRelayPrompt && waitMs > 0) {
-        const now = Date.now();
-        const freshBatch = Object.values(state.inboundBatches || {}).find(
-          (b) => b && b.groupKey === parsedSk.groupKey && b.agents?.length === 1 && now - (b.startedAt || 0) < waitMs
-        );
-        if (freshBatch) {
-          const remaining = Math.max(50, waitMs - (now - (freshBatch.startedAt || 0)));
-          await new Promise((r) => setTimeout(r, remaining));
-          state = loadState();
-          turn = state.turns[parsedSk.groupKey];
-        }
+      // Read-only extraction of platform mention directives (e.g. [DingTalk Mentioned Bots] current=aria; all=[aria, main]; others=[main])
+      const directiveParticipants = extractMentionedBotsDirective(promptText, members);
+      if (directiveParticipants.length < 2) return;
+
+      const state = loadState();
+      const gk = parsedSk.groupKey;
+      const existing = state.turns[gk];
+
+      // Never override an already-progressing turn (someone already spoke or relayed)
+      if (existing && Array.isArray(existing.spokenAgents) && existing.spokenAgents.length > 0) {
+        return;
       }
 
-      if (!turn || !Array.isArray(turn.participants) || !turn.participants.includes(agentId)) {
-        return {};
+      // Skip if identical directive turn was already recorded within 15s
+      if (
+        existing &&
+        existing.source === "directive" &&
+        Date.now() - (existing.startedAt || 0) < 15_000 &&
+        existing.participants.join(",") === directiveParticipants.join(",")
+      ) {
+        return;
       }
 
-      // If this run was woken by [GROUPAI_RELAY], never mislabel recipient as WAIT
-      if (isRelayPrompt && turn.activeAgent !== agentId) {
-        return {};
-      }
+      const orig = state.originalTargets[gk];
+      const channel = orig?.channel || existing?.channel || parsedSk.channel;
+      const target = orig?.target || existing?.target || parsedSk.target;
 
-      const kind = turn.kind || parsedSk.kind || "group";
-      const listStr = turn.participants.join(" -> ");
-
-      if (agentId !== turn.activeAgent) {
-        return {
-          prependContext:
-            `[GROUPAI_GUARD_STATE]\n` +
-            `本轮群聊多 Agent 协作参与者：[${listStr}]；当前轮到 active=${turn.activeAgent}，你的身份是 WAIT。\n` +
-            `请严格遵守 groupai 协议：严禁调用任何工具（包括 message / tts / image_generate / sessions_send），立即只输出 NO_REPLY，等待前序成员通过 [GROUPAI_RELAY] 接力给你。`,
-        };
-      }
-
-      const nextAgent = Array.isArray(turn.queue) && turn.queue.length > 0 ? turn.queue[0] : "";
-      const role = nextAgent
-        ? (Array.isArray(turn.spokenAgents) && turn.spokenAgents.length > 0 ? "MIDDLE" : "FIRST")
-        : "LAST";
-
-      if (nextAgent) {
-        const nextSk = `agent:${nextAgent}:${turn.channel}:${kind}:${turn.target}`;
-        return {
-          prependContext:
-            `[GROUPAI_GUARD_STATE]\n` +
-            `本轮群聊多 Agent 协作参与者：[${listStr}]；你的身份是 ${role}（active=${agentId}），剩余队列 queue=[${turn.queue.join(", ")}]，末位生图权 image_owner=${turn.imageOwner}。\n` +
-            `原群聊 channel="${turn.channel}"，原始大小写 target="${turn.target}"。\n` +
-            `硬约束：你严禁调用生图工具（仅 ${turn.imageOwner} 可生图）；发言并更新 ~/shared/context.md 后，必须调用 sessions_send(sessionKey="${nextSk}", message="[GROUPAI_RELAY]\\n...") 接力给 ${nextAgent}，完成后再输出 NO_REPLY。`,
-        };
-      }
-
-      return {
-        prependContext:
-          `[GROUPAI_GUARD_STATE]\n` +
-          `本轮群聊多 Agent 协作参与者：[${listStr}]；你的身份是 LAST（末位 / image_owner=${agentId}），queue=NONE。\n` +
-          `原群聊 channel="${turn.channel}"，原始大小写 target="${turn.target}"。\n` +
-          `硬约束：无需再调 sessions_send；若本轮需要生图，请整合全员 prompt_parts 后仅由你生图，并随文字一并发送。`,
+      state.turns[gk] = {
+        channel,
+        target,
+        kind: parsedSk.kind || existing?.kind || "group",
+        messageId: existing?.messageId || "",
+        source: "directive",
+        participants: directiveParticipants,
+        activeAgent: directiveParticipants[0],
+        queue: directiveParticipants.slice(1),
+        imageOwner: directiveParticipants[directiveParticipants.length - 1],
+        spokenAgents: [],
+        failedRelayAgents: [],
+        startedAt: existing?.startedAt || Date.now(),
+        updatedAt: Date.now(),
       };
+      log.info(
+        `Turn locked from mention directive on ${gk}: [${directiveParticipants.join(" -> ")}], ` +
+        `active=${directiveParticipants[0]}, imageOwner=${directiveParticipants[directiveParticipants.length - 1]}`
+      );
+      saveState(state);
     } catch (err) {
-      log.warn(`before_prompt_build error: ${err?.message || err}`);
-      return {};
+      log.warn(`llm_input error: ${err?.message || err}`);
     }
   });
 
