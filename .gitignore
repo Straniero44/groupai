@@ -1,3 +1,5 @@
 .DS_Store
 *.bak
 *.bak.*
+.groupai_guard_state.json
+.groupai_guard_state.json.*.tmp

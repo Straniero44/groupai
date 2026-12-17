@@ -1,24 +1,35 @@
-# groupai — OpenClaw 通用多 Agent 群聊协作 Skill
+# groupai — OpenClaw 通用多 Agent 群聊协作 Skill（含 `groupai-guard` 硬校验插件）
 
-一个面向 **OpenClaw** 的通用多 Agent 群聊协作与 **A2A 串行流转** 技能模板。用于解决群聊中同时 `@` 多个 Agent 时的并发抢话、上下文断层、重复回答与生图冲突问题。
+一个面向 **OpenClaw** 的通用多 Agent 群聊协作与 **A2A 串行流转** 方案，提供 **「强状态机 Skill 协议 + `before_tool_call` 硬校验插件」** 双层保障，彻底解决多 Agent 群聊中的并发抢话、不按队列执行、越权生图、A2A 发错主会话以及调用 `message` 漏传/误转小写 `target` 等问题。
 
 ## ✨ 核心特性
 
-- **顺位退让防抢话**：同时 `@` 多个 Agent（或正文点名多个成员）时，仅首位成员响应，其余成员静默等待 A2A 流转，避免并发刷屏与死循环。
-- **A2A 串行流转**：通过 OpenClaw 内置 A2A（`sessions_send`）传递结构化接力消息（`[GROUPAI_RELAY]`），平台无关，即使聊天平台不支持 Bot 互看消息也能稳定协作。
-- **通用任务分工与增量协作**：支持首位成员拆解 `task_plan`、后续成员基于 `prev_turns` 与 `handoff` 增量补充/校验/推进、末位成员收口汇总。
-- **多 Agent 协作生图**：当本轮涉及生图时，前序成员各自贡献画面提示词片段（`prompt_parts`），由队列末位 `image_owner` 汇总整合后统一调用生图工具并仅由其发送图片，避免重复出图。
-- **规则与数据解耦**：全局 Skill 规则与共享状态目录 `~/shared/` 分离，升级 Skill 不覆盖本地数据。
+- **4 态互斥状态机协议（`SKILL.md`）**：入站先判定唯一身份（`WAIT` / `FIRST` / `MIDDLE` / `LAST`），每个位置的「必须做」与「严禁做」一表写死，配合固定工具调用模板与输出 `NO_REPLY` 前强制自检（Exit Gate）。
+- **唯一确定性顺位算法**：按入站正文中成员首次出现位置从左到右排序，无顺位信息时统一按 `~/shared/member.md` 表序兜底，消除多 Agent 顺位分歧。
+- **宿主层硬兜底插件（`plugin/groupai-guard/`）**：零外部依赖原生 OpenClaw 插件，基于 `before_tool_call` / `message_received` / `after_tool_call` / `agent_end` 钩子实现：
+  - **`message` 漏传/小写 `target` 自动修复（或拦截）**：缓存入站原始大小写 `target`，每次调用 `message`（含纯文字、图文、语音/附件）漏传或误转小写时自动补齐还原；
+  - **严格排队锁（防抢话）**：非当前轮次 `activeAgent` 试图发群消息时直接硬拦截并提示输出 `NO_REPLY`；
+  - **唯一生图权硬锁**：非本轮末位 `image_owner` 试图调用生图工具时直接硬拦截；
+  - **A2A 群会话校验与防死循环**：拦截漏传 `sessionKey`、误发 `:main` 主会话或回传给已发言成员的 `[GROUPAI_RELAY]`，并在接力成功后自动推进队列，接力彻底失败时按 §4 规则自动移交 `image_owner`。
+- **通用任务分工与增量协作**：支持首位拆解 `task_plan`、中间位基于 `prev_turns` / `handoff` 增量推进、末位收口汇总。
+- **多 Agent 协作生图**：前序成员各自贡献画面提示词片段（`prompt_parts`），由队列末位 `image_owner` 汇总整合后统一出图并仅由其随文字发送 1 次。
+- **规则与数据解耦**：全局 Skill / 插件与共享状态目录 `~/shared/` 分离，升级不覆盖本地配置。
 - **可联动其他业务 Skill**：通过独立「协作联动技能」模块声明优先级与职责边界，可自由搭配其他业务技能使用。
 
 ## 📁 目录结构
 
 ```text
 groupai/
-├── SKILL.md              # 全局协作协议（放置于 ~/.openclaw/skills/groupai/）
-└── shared/               # 共享数据模板（复制到 ~/shared/ 使用）
-    ├── member.md         # 授权用户、协作 Agent 列表与可选特征表
-    └── context.md        # 动态群聊共享上下文（由各 Agent 协作更新）
+├── SKILL.md                          # 全局协作协议（4 态状态机 + 工具模板，放至 ~/.openclaw/skills/groupai/）
+├── plugin/
+│   └── groupai-guard/                # 可选（强烈推荐）OpenClaw 原生 before_tool_call 硬校验插件（零依赖）
+│       ├── openclaw.plugin.json      # 插件清单与 configSchema
+│       ├── package.json              # OpenClaw 扩展入口声明
+│       ├── index.js                  # 钩子核心逻辑（排队锁 / target 自动修复 / 生图权与 A2A 校验）
+│       └── test.mjs                  # 本地自测脚本（node test.mjs）
+└── shared/                           # 共享数据模板（复制到 ~/shared/ 使用）
+    ├── member.md                     # 授权用户、协作 Agent 列表与可选特征表
+    └── context.md                    # 动态群聊共享上下文（由各 Agent 协作更新）
 ```
 
 ## 🚀 快速开始
@@ -62,18 +73,55 @@ cp shared/context.md ~/shared/context.md
 }
 ```
 
-配置完成后重启 OpenClaw 网关即可生效。
+### 4. 安装并启用 `groupai-guard` 硬校验插件（强烈推荐）
 
-## 🔄 协作流程一览
+在 OpenClaw 宿主机上通过官方 CLI 链接或安装本仓库内置插件（零 npm 依赖，无需编译）：
+
+```bash
+# 本地开发/直接链接目录安装
+openclaw plugins install --link /path/to/groupai/plugin/groupai-guard
+
+# 启用插件（如未自动启用）
+openclaw plugins enable groupai-guard
+```
+
+安装完成后重启 OpenClaw 网关生效。如需微调行为，可在 `~/.openclaw/openclaw.json` 的 `plugins.entries["groupai-guard"].config` 中配置（以下均为默认值，开箱即用无需手动填写）：
+
+```json5
+{
+  "plugins": {
+    "entries": {
+      "groupai-guard": {
+        "enabled": true,
+        "config": {
+          "sharedDir": "~/shared",
+          "autoFixTarget": true,              // true=漏传/小写 target 时自动补齐修复；false=直接拦截报错
+          "strictTargetWhenUnknown": true,    // 群聊上下文无法推断 target 时严格拦截
+          "enforceQueueAndImageOwner": true,  // 开启排队防抢话与仅末位可生图硬锁
+          "enforceGroupSessionKey": true,     // 拦截发往 :main 或缺 sessionKey 的 [GROUPAI_RELAY]
+          "turnTtlSec": 600,                  // 轮次锁超时自动释放（秒），防止异常死锁
+          "imageToolNames": ["image_generate", "generate_image", "text_to_image", "imagen", "draw_image"]
+        }
+      }
+    }
+  }
+}
+```
+
+> 运行本地自测验证插件逻辑：`node plugin/groupai-guard/test.mjs`
+
+## 🔄 4 态串行协作流程一览
 
 ```text
-群聊消息 (@A @B @C ...)
+群聊消息 (@A @B @C ...)  ──► groupai-guard 记录原始大小写 target 与轮次 [A -> B -> C]
    │
-   ├─► A（首位）：读 member.md / context.md → 拆解 task_plan → 回复群聊 → 写 context.md → A2A 流转至 B 群会话（并核验投递）
-   ├─► B（非首位，入站时 NO_REPLY 静默）
-   │      └─► 收到 A 的 [GROUPAI_RELAY] → 读 member.md / context.md → 承接补充 / 贡献 prompt_parts → 回复群聊 → 写 context.md → A2A 流转至 C 群会话（并核验投递）
-   └─► C（末位 = image_owner，入站时 NO_REPLY 静默）
-          └─► 收到 B 的 [GROUPAI_RELAY] → 读 member.md / context.md → 收口回复 + 汇总 prompt_parts 生图 → 发送群聊 → 更新 context.md
+   ├─► A（FIRST）：读 member.md / context.md → 拆 task_plan / 写 prompt_parts → message(带 channel+target) 发文字 → 写 context.md → sessions_send 接力至 B 群会话 → 自检后 NO_REPLY
+   ├─► B（WAIT → MIDDLE）
+   │      ├─ 入站时 WAIT：零工具调用，立即 NO_REPLY（抢话会被 groupai-guard 硬拦截）
+   │      └─ 收到 [GROUPAI_RELAY] 进入 MIDDLE：承接补充 / 追加 prompt_parts → message(带 channel+target) 发文字 → 写 context.md → sessions_send 接力至 C 群会话 → 自检后 NO_REPLY
+   └─► C（WAIT → LAST / image_owner）
+          ├─ 入站时 WAIT：零工具调用，立即 NO_REPLY
+          └─ 收到 [GROUPAI_RELAY] 进入 LAST：收口 + 汇总全员 prompt_parts 生图 → message(带 channel+target 图文合一发 1 次) → 更 context.md → 自检后 NO_REPLY（自动释放轮次锁）
 ```
 
 ## 🧩 搭配其他 Skill

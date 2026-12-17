@@ -1,0 +1,19 @@
+{
+  "name": "openclaw-plugin-groupai-guard",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Zero-dependency OpenClaw before_tool_call guard plugin for groupai multi-agent collaboration",
+  "main": "./index.js",
+  "files": [
+    "index.js",
+    "openclaw.plugin.json"
+  ],
+  "openclaw": {
+    "extensions": [
+      "./index.js"
+    ],
+    "runtimeExtensions": [
+      "./index.js"
+    ]
+  }
+}
