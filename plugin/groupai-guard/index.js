@@ -190,6 +190,29 @@ export function extractMentionedBotsDirective(text, members) {
   return resolved;
 }
 
+function escapeRegex(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function findTokenPosition(bodyLow, tokenLow) {
+  if (!bodyLow || !tokenLow) return Infinity;
+  let best = Infinity;
+  const atPos = bodyLow.indexOf("@" + tokenLow);
+  if (atPos >= 0 && atPos < best) best = atPos;
+
+  // For pure ASCII identifier tokens (like "main", "alice", "aria"), require non-alphanumeric boundaries
+  // so words like "domain" or "remain" never false-match agentId "main".
+  if (/^[a-z0-9_-]+$/i.test(tokenLow)) {
+    const rx = new RegExp(`(?<![a-z0-9_-])${escapeRegex(tokenLow)}(?![a-z0-9_-])`, "i");
+    const m = rx.exec(bodyLow);
+    if (m && m.index < best) best = m.index;
+  } else {
+    const plainPos = bodyLow.indexOf(tokenLow);
+    if (plainPos >= 0 && plainPos < best) best = plainPos;
+  }
+  return best;
+}
+
 /**
  * Deterministic left-to-right participant extraction matching SKILL.md §1.2.
  */
@@ -220,11 +243,8 @@ export function extractParticipantsFromText(text, members, explicitMentions = []
     for (const tok of mem.tokens) {
       const tLow = tok.toLowerCase();
       if (metaMentionLow.has(tLow)) matchedMeta = true;
-      // Check @token first, then plain token occurrence
-      const atPos = bodyLow.indexOf("@" + tLow);
-      if (atPos >= 0 && atPos < firstPos) firstPos = atPos;
-      const plainPos = bodyLow.indexOf(tLow);
-      if (plainPos >= 0 && plainPos < firstPos) firstPos = plainPos;
+      const pos = findTokenPosition(bodyLow, tLow);
+      if (pos < firstPos) firstPos = pos;
     }
 
     if (firstPos < Infinity || matchedMeta) {
@@ -535,10 +555,26 @@ export default function register(api) {
       }
 
       // Skip A2A relay messages here (handled via sessions_send hooks)
-      if (text.trim().startsWith("[GROUPAI_RELAY]")) {
-        const relay = parseRelayMessage(text);
+      const trimmedText = text.trim();
+      if (trimmedText.startsWith("[GROUPAI_RELAY]")) {
+        const relay = parseRelayMessage(trimmedText);
         if (relay?.channel && relay?.target) {
           if (rememberOriginalTarget(state, relay.channel, relay.target)) dirty = true;
+        }
+        if (dirty) saveState(state);
+        return;
+      }
+
+      // Skip slash commands (e.g. /new, /reset, /status, /compact) so they never create phantom turn locks;
+      // on /new or /reset, actively clear any stale turn lock on this group.
+      if (/^\/[a-z0-9_-]+(?:\s|$)/i.test(trimmedText)) {
+        if (/^\/(new|reset)(?:\s|$)/i.test(trimmedText)) {
+          const gkToClear = parsedSk?.groupKey || makeGroupKey(channel, target);
+          if (gkToClear && state.turns[gkToClear]) {
+            delete state.turns[gkToClear];
+            log.info(`Cleared turn lock on ${gkToClear} due to ${trimmedText.split(/\s+/)[0]} command.`);
+            dirty = true;
+          }
         }
         if (dirty) saveState(state);
         return;
@@ -662,10 +698,10 @@ export default function register(api) {
       const toolName = String(event?.toolName || "").trim();
       const toolLow = toolName.toLowerCase();
       const params = event?.params && typeof event.params === "object" ? event.params : {};
-      const agentId = String(ctx?.agentId || "").trim();
-
       const state = loadState();
       const members = loadMembers();
+      const rawAgentId = String(ctx?.agentId || parseGroupSessionKey(ctx?.sessionKey)?.agentId || "").trim();
+      const agentId = rawAgentId ? resolveAgentId(rawAgentId, members) : "";
 
       // ---------- Guard A: Image Generation Tools (LAST / image_owner only) ----------
       if (cfg.enforceQueueAndImageOwner && imageToolSet.has(toolLow)) {
@@ -855,6 +891,10 @@ export default function register(api) {
         const relayTarget = relay.target || activeEntry?.turn?.target || parsedTargetSk?.target || "";
         const gk = makeGroupKey(relayChannel, relayTarget);
         const callKey = event?.toolCallId || `${ctx?.runId || "run"}:${agentId}:${Date.now()}`;
+        const nowTs = Date.now();
+        for (const [k, v] of pendingRelays.entries()) {
+          if (nowTs - (v.createdAt || 0) > 300_000) pendingRelays.delete(k);
+        }
         pendingRelays.set(callKey, {
           groupKey: gk,
           channel: relayChannel,
@@ -863,6 +903,7 @@ export default function register(api) {
           nextAgent,
           participants: relay.participants.map((p) => resolveAgentId(p, members)),
           restQueue: relay.queue.map((q) => resolveAgentId(q, members)),
+          createdAt: nowTs,
         });
         saveState(state);
 
@@ -980,16 +1021,32 @@ export default function register(api) {
   // ==================== Hook 4: agent_end (release turn lock after LAST completes) ====================
   api.on("agent_end", async (_event, ctx) => {
     try {
-      const agentId = String(ctx?.agentId || "").trim();
+      // Never let a private DM or :main run release an active group turn lock
+      if (isDirectOrMainSessionKey(ctx?.sessionKey)) return;
+
+      const parsedSk = parseGroupSessionKey(ctx?.sessionKey);
+      const members = loadMembers();
+      const rawAgentId = String(ctx?.agentId || parsedSk?.agentId || "").trim();
+      const agentId = rawAgentId ? resolveAgentId(rawAgentId, members) : "";
       if (!agentId) return;
+
       const state = loadState();
       let dirty = false;
 
-      for (const [gk, turn] of Object.entries(state.turns)) {
-        if (turn.activeAgent === agentId && (!turn.queue || turn.queue.length === 0)) {
-          delete state.turns[gk];
-          log.info(`Turn completed by LAST agent (${agentId}) on ${gk}; lock released.`);
+      if (parsedSk) {
+        const turn = state.turns[parsedSk.groupKey];
+        if (turn && turn.activeAgent === agentId && (!turn.queue || turn.queue.length === 0)) {
+          delete state.turns[parsedSk.groupKey];
+          log.info(`Turn completed by LAST agent (${agentId}) on ${parsedSk.groupKey}; lock released.`);
           dirty = true;
+        }
+      } else {
+        for (const [gk, turn] of Object.entries(state.turns)) {
+          if (turn.activeAgent === agentId && (!turn.queue || turn.queue.length === 0)) {
+            delete state.turns[gk];
+            log.info(`Turn completed by LAST agent (${agentId}) on ${gk}; lock released.`);
+            dirty = true;
+          }
         }
       }
       if (dirty) saveState(state);
@@ -999,34 +1056,81 @@ export default function register(api) {
   });
 
   // ==================== Hook 5: llm_input (read-only; parses BodyForAgent mention directives like [DingTalk Mentioned Bots]) ====================
+  function extractMessageText(msg) {
+    if (!msg) return "";
+    if (typeof msg.content === "string") return msg.content;
+    if (Array.isArray(msg.content)) {
+      return msg.content
+        .map((c) => (typeof c === "string" ? c : c?.text || ""))
+        .filter(Boolean)
+        .join("\n");
+    }
+    return "";
+  }
+
   api.on("llm_input", async (event, ctx) => {
     try {
       if (!cfg.enforceQueueAndImageOwner) return;
       const parsedSk = parseGroupSessionKey(ctx?.sessionKey);
       if (!parsedSk) return;
 
-      const promptText = String(event?.prompt || "").trim();
-      if (!promptText || promptText.startsWith("[GROUPAI_RELAY]")) return;
+      let candidateText = String(event?.prompt || "").trim();
+      if (!candidateText && Array.isArray(event?.historyMessages)) {
+        for (let i = event.historyMessages.length - 1; i >= 0; i--) {
+          const m = event.historyMessages[i];
+          if (m && m.role === "user") {
+            candidateText = extractMessageText(m).trim();
+            break;
+          }
+        }
+      }
+      if (!candidateText || /^\[GROUPAI_RELAY\]/m.test(candidateText)) return;
 
       const members = loadMembers();
       if (members.length < 2) return;
 
       // Read-only extraction of platform mention directives (e.g. [DingTalk Mentioned Bots] current=aria; all=[aria, main]; others=[main])
-      const directiveParticipants = extractMentionedBotsDirective(promptText, members);
+      let directiveParticipants = extractMentionedBotsDirective(candidateText, members);
+      if (directiveParticipants.length < 2 && Array.isArray(event?.historyMessages)) {
+        for (let i = event.historyMessages.length - 1; i >= 0; i--) {
+          const m = event.historyMessages[i];
+          if (m && m.role === "user") {
+            const lastUserText = extractMessageText(m).trim();
+            if (!lastUserText || /^\[GROUPAI_RELAY\]/m.test(lastUserText)) break;
+            directiveParticipants = extractMentionedBotsDirective(lastUserText, members);
+            break;
+          }
+        }
+      }
       if (directiveParticipants.length < 2) return;
 
       const state = loadState();
       const gk = parsedSk.groupKey;
       const existing = state.turns[gk];
 
-      // Never override an already-progressing turn (someone already spoke or relayed)
-      if (existing && Array.isArray(existing.spokenAgents) && existing.spokenAgents.length > 0) {
+      // Check if a newer inbound batch arrived after `existing` (meaning `existing` is stale from a prior message)
+      let latestBatch = null;
+      for (const b of Object.values(state.inboundBatches || {})) {
+        if (b && b.groupKey === gk && (!latestBatch || (b.startedAt || 0) > (latestBatch.startedAt || 0))) {
+          latestBatch = b;
+        }
+      }
+      const hasNewerInbound = Boolean(
+        existing &&
+        latestBatch &&
+        ((latestBatch.messageId && existing.messageId && latestBatch.messageId !== existing.messageId) ||
+          (latestBatch.startedAt || 0) > (existing.updatedAt || existing.startedAt || 0) + 1000)
+      );
+
+      // Never override an already-progressing turn for the SAME inbound message
+      if (existing && !hasNewerInbound && Array.isArray(existing.spokenAgents) && existing.spokenAgents.length > 0) {
         return;
       }
 
-      // Skip if identical directive turn was already recorded within 15s
+      // Skip if identical directive turn was already recorded for this message within 15s
       if (
         existing &&
+        !hasNewerInbound &&
         existing.source === "directive" &&
         Date.now() - (existing.startedAt || 0) < 15_000 &&
         existing.participants.join(",") === directiveParticipants.join(",")
@@ -1042,7 +1146,7 @@ export default function register(api) {
         channel,
         target,
         kind: parsedSk.kind || existing?.kind || "group",
-        messageId: existing?.messageId || "",
+        messageId: latestBatch?.messageId || (hasNewerInbound ? "" : existing?.messageId || ""),
         source: "directive",
         participants: directiveParticipants,
         activeAgent: directiveParticipants[0],
@@ -1050,7 +1154,7 @@ export default function register(api) {
         imageOwner: directiveParticipants[directiveParticipants.length - 1],
         spokenAgents: [],
         failedRelayAgents: [],
-        startedAt: existing?.startedAt || Date.now(),
+        startedAt: !hasNewerInbound && existing?.startedAt ? existing.startedAt : Date.now(),
         updatedAt: Date.now(),
       };
       log.info(
