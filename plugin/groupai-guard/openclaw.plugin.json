@@ -39,6 +39,16 @@
         "default": 600,
         "description": "Seconds before an unfinished multi-agent turn auto-expires to prevent deadlock"
       },
+      "coArrivalWaitMs": {
+        "type": "number",
+        "default": 500,
+        "description": "Milliseconds to wait in before_prompt_build when a group message just arrived on 1 bot, allowing simultaneous webhook deliveries to other @-mentioned bots (e.g. DingTalk) to settle"
+      },
+      "injectTurnContext": {
+        "type": "boolean",
+        "default": true,
+        "description": "Inject active groupai turn state (WAIT/FIRST/MIDDLE/LAST, queue, original target) via before_prompt_build prependContext"
+      },
       "imageToolNames": {
         "type": "array",
         "items": { "type": "string" },

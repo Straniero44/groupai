@@ -9,6 +9,8 @@ const DEFAULT_CONFIG = {
   enforceQueueAndImageOwner: true,
   enforceGroupSessionKey: true,
   turnTtlSec: 600,
+  coArrivalWaitMs: 500,
+  injectTurnContext: true,
   imageToolNames: ["image_generate", "generate_image", "text_to_image", "imagen", "draw_image"],
 };
 
@@ -271,7 +273,7 @@ export default function register(api) {
   }
 
   function loadState() {
-    const empty = { originalTargets: {}, turns: {} };
+    const empty = { originalTargets: {}, turns: {}, inboundBatches: {} };
     try {
       if (!fs.existsSync(stateFilePath)) return empty;
       const parsed = JSON.parse(fs.readFileSync(stateFilePath, "utf8"));
@@ -283,11 +285,18 @@ export default function register(api) {
           turns[k] = t;
         }
       }
+      const inboundBatches = {};
+      for (const [k, b] of Object.entries(parsed.inboundBatches || {})) {
+        if (b && now - (b.startedAt || 0) <= 60_000) {
+          inboundBatches[k] = b;
+        }
+      }
       return {
         originalTargets: parsed.originalTargets && typeof parsed.originalTargets === "object"
           ? parsed.originalTargets
           : {},
         turns,
+        inboundBatches,
       };
     } catch {
       return empty;
@@ -297,7 +306,7 @@ export default function register(api) {
   function saveState(state) {
     try {
       fs.mkdirSync(sharedDir, { recursive: true });
-      const tmp = `${stateFilePath}.${process.pid}.tmp`;
+      const tmp = `${stateFilePath}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
       fs.renameSync(tmp, stateFilePath);
     } catch (err) {
@@ -326,6 +335,12 @@ export default function register(api) {
     return false;
   }
 
+  function isDirectOrMainSessionKey(sessionKey) {
+    if (!sessionKey || typeof sessionKey !== "string") return false;
+    const sk = sessionKey.trim().toLowerCase();
+    return /:main$/.test(sk) || sk.includes(":direct:") || sk.includes(":dm:");
+  }
+
   function findActiveTurnForContext(state, ctx, explicitChannel, explicitTarget) {
     const gkFromExplicit = makeGroupKey(explicitChannel, explicitTarget);
     if (gkFromExplicit) {
@@ -339,7 +354,11 @@ export default function register(api) {
         ? { groupKey: parsedSk.groupKey, turn: state.turns[parsedSk.groupKey] }
         : null;
     }
-    // Fallback only when no group identity is available in params or sessionKey
+    // Never leak a group turn lock into a private DM or :main session
+    if (isDirectOrMainSessionKey(ctx?.sessionKey)) {
+      return null;
+    }
+    // Fallback only when no sessionKey or group identity is available
     const aid = String(ctx?.agentId || "").trim();
     if (aid) {
       const matching = Object.entries(state.turns).filter(
@@ -505,32 +524,88 @@ export default function register(api) {
         return;
       }
 
-      const participants = extractParticipantsFromText(text, members, event?.mentions);
-      if (participants.length >= 2) {
-        const effCtx = sessionKey ? { ...ctx, sessionKey } : ctx;
-        const resolved = resolveCanonicalTarget(state, effCtx, channel, target, null);
-        if (resolved?.channel && resolved?.target) {
-          const gk = makeGroupKey(resolved.channel, resolved.target);
+      const memberOrder = new Map(members.map((m, idx) => [m.agentId, idx]));
+      const textParticipants = extractParticipantsFromText(text, members, event?.mentions);
+      const effCtx = sessionKey ? { ...ctx, sessionKey } : ctx;
+      const resolved = resolveCanonicalTarget(state, effCtx, channel, target, null);
+
+      let participants = [...textParticipants];
+
+      // Co-arrival multi-bot detection: platforms like DingTalk strip @BotName from text.content,
+      // but deliver the exact same messageId to every mentioned bot within ~100-400ms.
+      if (resolved?.channel && resolved?.target) {
+        const gk = makeGroupKey(resolved.channel, resolved.target);
+        const msgId = String(event?.messageId || ctx?.messageId || meta.messageId || "").trim();
+        const inboundAgentRaw = parsedSk?.agentId || ctx?.agentId || ctx?.accountId || "";
+        const inboundAgent = resolveAgentId(inboundAgentRaw, members);
+        const isMemberAgent = Boolean(inboundAgent && memberOrder.has(inboundAgent));
+
+        if (isMemberAgent) {
+          const now = Date.now();
+          const batchKey = msgId ? `${gk}:msg:${msgId}` : `${gk}:win:${Math.floor(now / 3000)}`;
+          const batch = state.inboundBatches[batchKey] || {
+            groupKey: gk,
+            messageId: msgId,
+            agents: [],
+            startedAt: now,
+          };
+          if (!batch.agents.includes(inboundAgent)) {
+            batch.agents.push(inboundAgent);
+          }
+          batch.updatedAt = now;
+          state.inboundBatches[batchKey] = batch;
+          dirty = true;
+
+          // Merge co-arrived bots with textParticipants:
+          // Keep text-extracted left-to-right order first, then append remaining co-arrived bots
+          // sorted deterministically by ~/shared/member.md table order (matching SKILL.md §1.2 fallback).
+          const extraCoArrived = batch.agents
+            .filter((aid) => !participants.includes(aid))
+            .sort((a, b) => (memberOrder.get(a) ?? 999) - (memberOrder.get(b) ?? 999));
+
+          if (participants.length === 0 && batch.agents.length >= 2) {
+            participants = [...batch.agents].sort(
+              (a, b) => (memberOrder.get(a) ?? 999) - (memberOrder.get(b) ?? 999)
+            );
+          } else if (extraCoArrived.length > 0 && participants.length + extraCoArrived.length >= 2) {
+            participants = [...participants, ...extraCoArrived];
+          }
+        }
+
+        if (participants.length >= 2) {
           const existing = state.turns[gk];
-          // Avoid overwriting an identical turn within 15s when multiple bots receive the same group message
+          const sameMsgId = Boolean(msgId && existing?.messageId && existing.messageId === msgId);
           const sameInbound =
             existing &&
             Date.now() - (existing.startedAt || 0) < 15_000 &&
             existing.participants.join(",") === participants.join(",");
-          if (!sameInbound) {
+
+          // If a 3rd bot arrives for the same messageId before anyone has spoken, expand the turn cleanly
+          const canExpandSameBatch =
+            existing &&
+            sameMsgId &&
+            (!existing.spokenAgents || existing.spokenAgents.length === 0) &&
+            participants.length > existing.participants.length;
+
+          if (!sameInbound && (!sameMsgId || canExpandSameBatch)) {
             state.turns[gk] = {
               channel: resolved.channel,
               target: resolved.target,
+              kind: parsedSk?.kind || existing?.kind || "group",
+              messageId: msgId || existing?.messageId || "",
               participants,
               activeAgent: participants[0],
               queue: participants.slice(1),
               imageOwner: participants[participants.length - 1],
               spokenAgents: [],
               failedRelayAgents: [],
-              startedAt: Date.now(),
+              startedAt: existing && canExpandSameBatch ? existing.startedAt : Date.now(),
               updatedAt: Date.now(),
             };
-            log.info(`New turn on ${gk}: [${participants.join(" -> ")}], active=${participants[0]}, imageOwner=${participants[participants.length - 1]}`);
+            log.info(
+              `${canExpandSameBatch ? "Expanded" : "New"} turn on ${gk}: [${participants.join(" -> ")}], ` +
+              `active=${participants[0]}, imageOwner=${participants[participants.length - 1]}`
+            );
             dirty = true;
           }
         }
@@ -566,6 +641,23 @@ export default function register(api) {
               blockReason:
                 `[groupai-guard] 禁止越权生图：本轮协作参与者为 [${turn.participants.join(" -> ")}]，仅末位成员 ${turn.imageOwner}（image_owner）可调用生图工具。` +
                 `你（${agentId}）请勿生图，将画面提示词片段写入 [GROUPAI_RELAY] 的 prompt_parts 字段接力给下家。`,
+            };
+          }
+        }
+        return {};
+      }
+
+      // ---------- Guard A2: TTS Tool (block WAIT agents from generating voice out of turn) ----------
+      if (cfg.enforceQueueAndImageOwner && toolLow === "tts" && agentId) {
+        const activeEntry = findActiveTurnForContext(state, ctx, "", "");
+        if (activeEntry) {
+          const { turn } = activeEntry;
+          if (Array.isArray(turn.participants) && turn.participants.includes(agentId) && agentId !== turn.activeAgent) {
+            return {
+              block: true,
+              blockReason:
+                `[groupai-guard] 禁止抢跑：当前群聊多 Agent 协作轮次为 [${turn.participants.join(" -> ")}]，` +
+                `当前轮到 ${turn.activeAgent}，尚未轮到你（${agentId}）。请勿调用 tts 或其他工具，立即输出 NO_REPLY 等待 [GROUPAI_RELAY] 接力。`,
             };
           }
         }
@@ -865,6 +957,89 @@ export default function register(api) {
       if (dirty) saveState(state);
     } catch (err) {
       log.warn(`agent_end error: ${err?.message || err}`);
+    }
+  });
+
+  // ==================== Hook 5: before_prompt_build (co-arrival settle + turn state injection) ====================
+  api.on("before_prompt_build", async (event, ctx) => {
+    try {
+      if (!cfg.enforceQueueAndImageOwner || !cfg.injectTurnContext) return {};
+      const parsedSk = parseGroupSessionKey(ctx?.sessionKey);
+      if (!parsedSk) return {};
+
+      const members = loadMembers();
+      const agentId = resolveAgentId(ctx?.agentId || parsedSk.agentId, members);
+      if (!agentId) return {};
+
+      const promptText = String(event?.prompt || "").trim();
+      const isRelayPrompt = promptText.startsWith("[GROUPAI_RELAY]");
+
+      let state = loadState();
+      let turn = state.turns[parsedSk.groupKey];
+
+      // If no multi-agent turn yet, check if a fresh 1-bot inbound batch just landed on this group;
+      // wait briefly (coArrivalWaitMs) so simultaneous webhook deliveries to other @-mentioned bots can settle.
+      const waitMs = Math.max(0, Math.min(2000, Number(cfg.coArrivalWaitMs) || 0));
+      if (!turn && !isRelayPrompt && waitMs > 0) {
+        const now = Date.now();
+        const freshBatch = Object.values(state.inboundBatches || {}).find(
+          (b) => b && b.groupKey === parsedSk.groupKey && b.agents?.length === 1 && now - (b.startedAt || 0) < waitMs
+        );
+        if (freshBatch) {
+          const remaining = Math.max(50, waitMs - (now - (freshBatch.startedAt || 0)));
+          await new Promise((r) => setTimeout(r, remaining));
+          state = loadState();
+          turn = state.turns[parsedSk.groupKey];
+        }
+      }
+
+      if (!turn || !Array.isArray(turn.participants) || !turn.participants.includes(agentId)) {
+        return {};
+      }
+
+      // If this run was woken by [GROUPAI_RELAY], never mislabel recipient as WAIT
+      if (isRelayPrompt && turn.activeAgent !== agentId) {
+        return {};
+      }
+
+      const kind = turn.kind || parsedSk.kind || "group";
+      const listStr = turn.participants.join(" -> ");
+
+      if (agentId !== turn.activeAgent) {
+        return {
+          prependContext:
+            `[GROUPAI_GUARD_STATE]\n` +
+            `本轮群聊多 Agent 协作参与者：[${listStr}]；当前轮到 active=${turn.activeAgent}，你的身份是 WAIT。\n` +
+            `请严格遵守 groupai 协议：严禁调用任何工具（包括 message / tts / image_generate / sessions_send），立即只输出 NO_REPLY，等待前序成员通过 [GROUPAI_RELAY] 接力给你。`,
+        };
+      }
+
+      const nextAgent = Array.isArray(turn.queue) && turn.queue.length > 0 ? turn.queue[0] : "";
+      const role = nextAgent
+        ? (Array.isArray(turn.spokenAgents) && turn.spokenAgents.length > 0 ? "MIDDLE" : "FIRST")
+        : "LAST";
+
+      if (nextAgent) {
+        const nextSk = `agent:${nextAgent}:${turn.channel}:${kind}:${turn.target}`;
+        return {
+          prependContext:
+            `[GROUPAI_GUARD_STATE]\n` +
+            `本轮群聊多 Agent 协作参与者：[${listStr}]；你的身份是 ${role}（active=${agentId}），剩余队列 queue=[${turn.queue.join(", ")}]，末位生图权 image_owner=${turn.imageOwner}。\n` +
+            `原群聊 channel="${turn.channel}"，原始大小写 target="${turn.target}"。\n` +
+            `硬约束：你严禁调用生图工具（仅 ${turn.imageOwner} 可生图）；发言并更新 ~/shared/context.md 后，必须调用 sessions_send(sessionKey="${nextSk}", message="[GROUPAI_RELAY]\\n...") 接力给 ${nextAgent}，完成后再输出 NO_REPLY。`,
+        };
+      }
+
+      return {
+        prependContext:
+          `[GROUPAI_GUARD_STATE]\n` +
+          `本轮群聊多 Agent 协作参与者：[${listStr}]；你的身份是 LAST（末位 / image_owner=${agentId}），queue=NONE。\n` +
+          `原群聊 channel="${turn.channel}"，原始大小写 target="${turn.target}"。\n` +
+          `硬约束：无需再调 sessions_send；若本轮需要生图，请整合全员 prompt_parts 后仅由你生图，并随文字一并发送。`,
+      };
+    } catch (err) {
+      log.warn(`before_prompt_build error: ${err?.message || err}`);
+      return {};
     }
   });
 
