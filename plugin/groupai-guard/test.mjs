@@ -151,7 +151,83 @@ user_msg: 一起画张图`;
   );
   assert.equal(r.block, true, "Strict mode with autoFixTarget=false must block missing target");
 
-  console.log("ALL 9 GROUPAI-GUARD PLUGIN TESTS PASSED!");
+  // 10. OpenClaw 2026.x canonical message_received payload (DingTalk ctx.channelId + ctx.conversationId + event.metadata)
+  const dtOrig = "cidgddiHmrihiZdkgACtbZouQ==";
+  const dtSk = (aid) => `agent:${aid}:dingtalk-connector:group:${dtOrig.toLowerCase()}`;
+  await msgRec(
+    {
+      from: "user_1",
+      content: "@Alice @Bob 钉钉群测试",
+      sessionKey: dtSk("agent_a"),
+      metadata: {
+        originatingChannel: "dingtalk-connector",
+        originatingTo: `group:${dtOrig}`,
+        to: dtOrig,
+      },
+    },
+    {
+      channelId: "dingtalk-connector",
+      conversationId: dtOrig,
+      sessionKey: dtSk("agent_a"),
+    }
+  );
+  // agent_b (WAIT) blocked on DingTalk
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtOrig, message: "抢话" } },
+    { agentId: "agent_b", sessionKey: dtSk("agent_b") }
+  );
+  assert.equal(r.block, true, "Out-of-turn agent_b must be blocked on OpenClaw 2026.x DingTalk payload");
+
+  // agent_a passing all-lowercase target -> auto-repaired back to mixed-case dtOrig!
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtOrig.toLowerCase(), message: "Alice 回复" } },
+    { agentId: "agent_a", sessionKey: dtSk("agent_a") }
+  );
+  assert.equal(r.block, undefined);
+  assert.equal(r.params.target, dtOrig, "Lowercase DingTalk target must be repaired to original mixed-case");
+
+  // Strict mode (autoFixTarget=false) must BLOCK lowercased DingTalk target and give feedback!
+  r = await strictHooks.get("before_tool_call")(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtOrig.toLowerCase(), message: "Alice 回复" } },
+    { agentId: "agent_a", sessionKey: dtSk("agent_a") }
+  );
+  assert.equal(r.block, true, "Strict mode must block lowercased target");
+  assert.ok(r.blockReason.includes(dtOrig), "Block reason must tell agent the exact original-case target");
+
+  // 11. Cold start (uncached target): agent passes mixed-case target without channel -> MUST NOT downgrade target to lowercase!
+  const freshOrig = "cidFreshMixCaseXyZ==";
+  const freshSk = `agent:agent_a:dingtalk-connector:group:${freshOrig.toLowerCase()}`;
+  r = await before(
+    { toolName: "message", params: { action: "send", target: freshOrig, message: "hi" } },
+    { agentId: "agent_a", sessionKey: freshSk }
+  );
+  assert.equal(r.block, undefined);
+  assert.equal(r.params.channel, "dingtalk-connector");
+  assert.equal(r.params.target, freshOrig, "Must NEVER downgrade mixed-case paramTarget to lowercase sessionKey target");
+
+  // 12. Cold start (uncached alphabetic target): agent omits target -> MUST NOT inject unverified lowercase sessionKey target!
+  const uncachedLowerSk = "agent:agent_a:dingtalk-connector:group:cidnevercachedlowercase==";
+  r = await before(
+    { toolName: "message", params: { action: "send", message: "missing target on cold start" } },
+    { agentId: "agent_a", sessionKey: uncachedLowerSk }
+  );
+  assert.equal(r.block, true, "Must block missing target instead of injecting unverified lowercase sessionKey target");
+
+  // 13. Discord :channel: and Matrix :room: session keys supported as group sessions
+  const slackTarget = "C01AbCdEf99";
+  const slackSk = (aid) => `agent:${aid}:slack:channel:${slackTarget.toLowerCase()}`;
+  await msgRec(
+    { content: "@Carol @Alice Slack频道测试", metadata: { originatingChannel: "slack", originatingTo: `channel:${slackTarget}` } },
+    { channelId: "slack", conversationId: slackTarget, sessionKey: slackSk("agent_c") }
+  );
+  r = await before(
+    { toolName: "message", params: { action: "send", target: slackTarget.toLowerCase(), message: "Carol" } },
+    { agentId: "agent_c", sessionKey: slackSk("agent_c") }
+  );
+  assert.equal(r.params.channel, "slack");
+  assert.equal(r.params.target, slackTarget, "Slack :channel: lowercased target must be repaired to original case");
+
+  console.log("ALL 13 GROUPAI-GUARD PLUGIN TESTS PASSED!");
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
