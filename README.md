@@ -94,8 +94,7 @@ openclaw plugins enable groupai-guard
       "groupai-guard": {
         "enabled": true,
         "hooks": {
-          "allowConversationAccess": true,    // 允许 agent_end 钩子在末位成员完成后立即释放轮次锁
-          "allowPromptInjection": true        // 允许 before_prompt_build 注入本轮身份/队列状态（解决钉钉剥离 @ 导致无法识别多 Bot 同框）
+          "allowConversationAccess": true     // 允许只读 llm_input（解析平台提及数组）与 agent_end（末位完成后释放轮次锁），不做提示词注入
         },
         "config": {
           "sharedDir": "~/shared",

@@ -227,23 +227,14 @@ user_msg: 一起画张图`;
   assert.equal(r.params.channel, "slack");
   assert.equal(r.params.target, slackTarget, "Slack :channel: lowercased target must be repaired to original case");
 
-  // 14. DingTalk @-stripped multi-bot co-arrival via identical messageId + before_prompt_build injection!
-  const beforePrompt = hooks.get("before_prompt_build");
+  // 14. Read-only llm_input parses [DingTalk Mentioned Bots] all=[agent_c, agent_a] (NO prompt injection!)
+  assert.equal(hooks.has("before_prompt_build"), false, "Must NOT register prompt injection hook");
+  const llmInput = hooks.get("llm_input");
   const dtCoOrig = "cidCoArrivalMixCase123==";
   const dtCoSk = (aid) => `agent:${aid}:dingtalk-connector:group:${dtCoOrig.toLowerCase()}`;
   const sharedMsgId = "msgDingTalkSharedId999==";
 
-  // Bot 1 (agent_c) receives stripped text (NO @names in content!)
-  await msgRec(
-    {
-      content: "聊聊今天吃什么并画张图",
-      messageId: sharedMsgId,
-      sessionKey: dtCoSk("agent_c"),
-      metadata: { originatingChannel: "dingtalk-connector", originatingTo: `group:${dtCoOrig}` },
-    },
-    { channelId: "dingtalk-connector", conversationId: dtCoOrig, messageId: sharedMsgId, sessionKey: dtCoSk("agent_c") }
-  );
-  // Bot 2 (agent_a) receives SAME messageId 100ms later with stripped text!
+  // Bot 1 (agent_a) & Bot 2 (agent_c) receive stripped text via message_received (co-arrival tentatively orders agent_a -> agent_c)
   await msgRec(
     {
       content: "聊聊今天吃什么并画张图",
@@ -253,46 +244,60 @@ user_msg: 一起画张图`;
     },
     { channelId: "dingtalk-connector", conversationId: dtCoOrig, messageId: sharedMsgId, sessionKey: dtCoSk("agent_a") }
   );
+  await msgRec(
+    {
+      content: "聊聊今天吃什么并画张图",
+      messageId: sharedMsgId,
+      sessionKey: dtCoSk("agent_c"),
+      metadata: { originatingChannel: "dingtalk-connector", originatingTo: `group:${dtCoOrig}` },
+    },
+    { channelId: "dingtalk-connector", conversationId: dtCoOrig, messageId: sharedMsgId, sessionKey: dtCoSk("agent_c") }
+  );
 
-  // member.md order is agent_a -> agent_c (even though agent_c webhook arrived first!)
-  const pFirst = await beforePrompt({ prompt: "聊聊今天吃什么并画张图" }, { agentId: "agent_a", sessionKey: dtCoSk("agent_a") });
-  assert.ok(pFirst.prependContext.includes("FIRST"), "agent_a should receive FIRST state injection");
-  assert.ok(pFirst.prependContext.includes(dtCoOrig), "agent_a injection should include exact original-case target");
-  assert.ok(pFirst.prependContext.includes("agent_c"), "agent_a injection should tell it next queue member is agent_c");
-
-  const pWait = await beforePrompt({ prompt: "聊聊今天吃什么并画张图" }, { agentId: "agent_c", sessionKey: dtCoSk("agent_c") });
-  assert.ok(pWait.prependContext.includes("WAIT"), "agent_c should receive WAIT state injection");
-
-  // agent_c (WAIT) trying to jump queue with message or tts -> BLOCKED!
-  r = await before(
-    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtCoOrig, message: "抢跑" } },
+  // Then read-only llm_input sees DingTalk's shuffled [DingTalk Mentioned Bots] all=[agent_c, agent_a]
+  // -> overrides tentative co-arrival order to exact [agent_c -> agent_a]!
+  await llmInput(
+    { prompt: "聊聊今天吃什么并画张图\n\n[DingTalk Mentioned Bots] current=agent_c; all=[agent_c, agent_a]; others=[agent_a]" },
     { agentId: "agent_c", sessionKey: dtCoSk("agent_c") }
   );
-  assert.equal(r.block, true, "Co-arrived WAIT agent_c must be blocked from sending message out of turn");
+
+  // agent_a (WAIT per all=[agent_c, agent_a]) trying to jump queue with message or tts -> BLOCKED!
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtCoOrig, message: "抢跑" } },
+    { agentId: "agent_a", sessionKey: dtCoSk("agent_a") }
+  );
+  assert.equal(r.block, true, "WAIT agent_a must be blocked per [DingTalk Mentioned Bots] all=[agent_c, agent_a]");
 
   r = await before(
     { toolName: "tts", params: { text: "抢跑语音" } },
-    { agentId: "agent_c", sessionKey: dtCoSk("agent_c") }
-  );
-  assert.equal(r.block, true, "Co-arrived WAIT agent_c must be blocked from calling tts out of turn");
-
-  // agent_a (FIRST) trying to generate image -> BLOCKED!
-  r = await before(
-    { toolName: "image_generate", params: { prompt: "test" } },
     { agentId: "agent_a", sessionKey: dtCoSk("agent_a") }
   );
-  assert.equal(r.block, true, "Co-arrived FIRST agent_a must be blocked from image_generate");
+  assert.equal(r.block, true, "WAIT agent_a must be blocked from calling tts out of turn");
 
-  // 15. DM isolation: while group turn is active on agent_a & agent_c, DM on agent_c must NOT be blocked!
+  // agent_c (FIRST per all=[agent_c, agent_a]) allowed message, blocked from image_generate!
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtCoOrig.toLowerCase(), message: "Carol 先说" } },
+    { agentId: "agent_c", sessionKey: dtCoSk("agent_c") }
+  );
+  assert.equal(r.block, undefined, "FIRST agent_c must be allowed to send message");
+  assert.equal(r.params.target, dtCoOrig, "Lowercase target must be repaired to original case");
+
+  r = await before(
+    { toolName: "image_generate", params: { prompt: "test" } },
+    { agentId: "agent_c", sessionKey: dtCoSk("agent_c") }
+  );
+  assert.equal(r.block, true, "FIRST agent_c must be blocked from image_generate (imageOwner is agent_a)");
+
+  // 15. DM isolation: while group turn is active on agent_c & agent_a, DM on agent_a must NOT be blocked!
   r = await before(
     { toolName: "image_generate", params: { prompt: "private dm image" } },
-    { agentId: "agent_c", sessionKey: "agent:agent_c:feishu:direct:ou_private123" }
+    { agentId: "agent_a", sessionKey: "agent:agent_a:feishu:direct:ou_private123" }
   );
   assert.equal(r.block, undefined, "Private DM must NEVER be blocked by an active group turn");
 
   r = await before(
     { toolName: "message", params: { action: "send", message: "dm reply" } },
-    { agentId: "agent_c", sessionKey: "agent:agent_c:main" }
+    { agentId: "agent_a", sessionKey: "agent:agent_a:main" }
   );
   assert.equal(r.block, undefined, "Main DM session must NEVER be blocked by an active group turn");
 
