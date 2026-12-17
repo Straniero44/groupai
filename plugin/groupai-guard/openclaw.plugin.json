@@ -3,6 +3,9 @@
   "name": "GroupAI Guard",
   "version": "1.0.0",
   "description": "OpenClaw before_tool_call guard plugin for groupai: enforces turn-order queue locking, image_owner exclusivity, group sessionKey validation, and automatic channel/target preservation & repair on message tool calls.",
+  "activation": {
+    "onCapabilities": ["hook"]
+  },
   "configSchema": {
     "type": "object",
     "properties": {
