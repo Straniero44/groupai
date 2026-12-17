@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import register from "./index.js";
+import register, { extractParticipantsFromText } from "./index.js";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "groupai-guard-test-"));
 fs.writeFileSync(
@@ -301,7 +301,73 @@ user_msg: 一起画张图`;
   );
   assert.equal(r.block, undefined, "Main DM session must NEVER be blocked by an active group turn");
 
-  console.log("ALL 15 GROUPAI-GUARD PLUGIN TESTS PASSED!");
+  // 16. agent_end on DM or another group must NOT release dtCoOrig's active turn lock!
+  // Relay agent_c -> agent_a so agent_a becomes LAST on dtCoOrig
+  const relayCtoA = `[GROUPAI_RELAY]\nchannel: dingtalk-connector\ntarget: ${dtCoOrig}\nparticipants: agent_c, agent_a\nqueue: NONE\nuser_msg: test`;
+  r = await before(
+    { toolName: "sessions_send", toolCallId: "c16", params: { sessionKey: dtCoSk("agent_a"), message: relayCtoA } },
+    { agentId: "agent_c", sessionKey: dtCoSk("agent_c") }
+  );
+  await after({ toolName: "sessions_send", toolCallId: "c16", result: { status: "ok" } }, { agentId: "agent_c" });
+
+  // DM ends for agent_a -> must NOT clear dtCoOrig turn lock!
+  await agentEnd({ success: true }, { agentId: "agent_a", sessionKey: "agent:agent_a:main" });
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtCoOrig, message: "agent_c 再次抢话" } },
+    { agentId: "agent_c", sessionKey: dtCoSk("agent_c") }
+  );
+  assert.equal(r.block, true, "DM agent_end must NOT release active group turn lock");
+
+  // 17. Slash commands: /new clears existing group turn lock; /status must NOT create a phantom lock
+  await msgRec(
+    { content: "/new", messageId: "msgSlashNew", sessionKey: dtCoSk("agent_a"), metadata: { originatingChannel: "dingtalk-connector", originatingTo: `group:${dtCoOrig}` } },
+    { channelId: "dingtalk-connector", conversationId: dtCoOrig, messageId: "msgSlashNew", sessionKey: dtCoSk("agent_a") }
+  );
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtCoOrig, message: "after /new" } },
+    { agentId: "agent_c", sessionKey: dtCoSk("agent_c") }
+  );
+  assert.equal(r.block, undefined, "/new slash command must clear stale group turn lock");
+
+  await msgRec(
+    { content: "/status", messageId: "msgSlashStatus", sessionKey: dtCoSk("agent_a"), metadata: { originatingChannel: "dingtalk-connector", originatingTo: `group:${dtCoOrig}` } },
+    { channelId: "dingtalk-connector", conversationId: dtCoOrig, messageId: "msgSlashStatus", sessionKey: dtCoSk("agent_a") }
+  );
+  await msgRec(
+    { content: "/status", messageId: "msgSlashStatus", sessionKey: dtCoSk("agent_c"), metadata: { originatingChannel: "dingtalk-connector", originatingTo: `group:${dtCoOrig}` } },
+    { channelId: "dingtalk-connector", conversationId: dtCoOrig, messageId: "msgSlashStatus", sessionKey: dtCoSk("agent_c") }
+  );
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtCoOrig, message: "after /status" } },
+    { agentId: "agent_c", sessionKey: dtCoSk("agent_c") }
+  );
+  assert.equal(r.block, undefined, "/status slash command must NOT create a phantom turn lock");
+
+  // 18. ASCII word-boundary protection: "domain" / "remain" must NOT false-match agentId "main"
+  const wordMembers = [
+    { agentId: "main", accountId: "main", tokens: ["main", "Ammy"] },
+    { agentId: "aria", accountId: "aria", tokens: ["aria", "Aria"] },
+  ];
+  const noFalseHit = extractParticipantsFromText("please check the domain and remain calm @Aria", wordMembers);
+  assert.deepEqual(noFalseHit, ["aria"], "Substring 'main' inside 'domain'/'remain' must NOT false-match agentId 'main'");
+
+  // 19. llm_input parses [DingTalk Mentioned Bots] from historyMessages when event.prompt is empty
+  await llmInput(
+    {
+      prompt: "",
+      historyMessages: [
+        { role: "user", content: [{ type: "text", text: "你好\n\n[DingTalk Mentioned Bots] current=agent_b; all=[agent_b, agent_a]; others=[agent_a]" }] },
+      ],
+    },
+    { agentId: "agent_b", sessionKey: dtCoSk("agent_b") }
+  );
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtCoOrig, message: "agent_a 抢跑" } },
+    { agentId: "agent_a", sessionKey: dtCoSk("agent_a") }
+  );
+  assert.equal(r.block, true, "llm_input historyMessages fallback must lock turn [agent_b -> agent_a] and block agent_a");
+
+  console.log("ALL 19 GROUPAI-GUARD PLUGIN TESTS PASSED!");
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
