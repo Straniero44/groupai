@@ -93,6 +93,9 @@ openclaw plugins enable groupai-guard
     "entries": {
       "groupai-guard": {
         "enabled": true,
+        "hooks": {
+          "allowConversationAccess": true     // 允许 agent_end 钩子在末位成员完成后立即释放轮次锁
+        },
         "config": {
           "sharedDir": "~/shared",
           "autoFixTarget": true,              // true=漏传/小写 target 时自动补齐修复；false=直接拦截报错

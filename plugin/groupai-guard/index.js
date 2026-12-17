@@ -33,21 +33,69 @@ function readPluginConfig(api) {
   };
 }
 
+const GROUP_SESSION_KINDS = new Set(["group", "channel", "room"]);
+
 /**
- * Parse agent:<agentId>:<channel>:group:<target> (also handles topic/thread suffixes).
+ * Parse agent:<agentId>:<channel>:(group|channel|room):<target> (also handles topic/thread suffixes).
  */
 export function parseGroupSessionKey(sessionKey) {
   if (!sessionKey || typeof sessionKey !== "string") return null;
   const parts = sessionKey.trim().split(":");
-  // Expected: ["agent", agentId, channel, "group", target, ...]
+  // Expected: ["agent", agentId, channel, "group"|"channel"|"room", target, ...]
   if (parts.length < 5 || parts[0] !== "agent") return null;
-  const groupIdx = parts.indexOf("group", 2);
-  if (groupIdx < 3 || groupIdx + 1 >= parts.length) return null;
+  let kindIdx = -1;
+  for (let i = 3; i < parts.length - 1; i++) {
+    if (GROUP_SESSION_KINDS.has(parts[i].toLowerCase())) {
+      kindIdx = i;
+      break;
+    }
+  }
+  if (kindIdx < 3 || kindIdx + 1 >= parts.length) return null;
   const agentId = parts[1];
-  const channel = parts[groupIdx - 1];
-  const target = parts.slice(groupIdx + 1).join(":");
+  const channel = parts[kindIdx - 1];
+  const kind = parts[kindIdx].toLowerCase();
+  const target = parts.slice(kindIdx + 1).join(":");
   if (!agentId || !channel || !target) return null;
-  return { agentId, channel, target, groupKey: `${channel.toLowerCase()}:${target.toLowerCase()}` };
+  return { agentId, channel, kind, target, groupKey: `${channel.toLowerCase()}:${target.toLowerCase()}` };
+}
+
+function hasUppercase(s) {
+  return /[A-Z]/.test(String(s || ""));
+}
+
+function hasAsciiLetters(s) {
+  return /[a-zA-Z]/.test(String(s || ""));
+}
+
+/**
+ * Normalize an inbound target candidate from OpenClaw channel metadata.
+ * Strips wrapper prefixes like "group:", "chat:", "channel:", "room:", "<channel>:group:"
+ * when the unwrapped ID matches the sessionKey's group target (or looks like a standard wrapper).
+ */
+export function normalizeInboundTarget(raw, channel, parsedSkTarget) {
+  let val = String(raw || "").trim();
+  if (!val) return "";
+  const skLow = String(parsedSkTarget || "").trim().toLowerCase();
+
+  // Try stripping optional "<channel>:" then "(group|chat|channel|room):"
+  const ch = String(channel || "").trim();
+  const stripOnce = (s) => {
+    let cur = s;
+    if (ch && cur.toLowerCase().startsWith(ch.toLowerCase() + ":")) {
+      cur = cur.slice(ch.length + 1);
+    }
+    const m = cur.match(/^(?:group|chat|channel|room):(.+)$/i);
+    return m ? m[1].trim() : cur;
+  };
+
+  const unwrapped = stripOnce(val);
+  if (skLow) {
+    if (val.toLowerCase() === skLow) return val;
+    if (unwrapped.toLowerCase() === skLow) return unwrapped;
+  }
+  // Even without sessionKey, unwrap obvious "group:"/"chat:"/"channel:"/"room:" wrappers
+  if (unwrapped && unwrapped !== val) return unwrapped;
+  return val;
 }
 
 /**
@@ -261,26 +309,37 @@ export default function register(api) {
   const pendingRelays = new Map();
 
   function rememberOriginalTarget(state, channel, target) {
-    if (!channel || !target) return;
-    const gk = makeGroupKey(channel, target);
+    if (!channel || !target) return false;
+    const ch = String(channel).trim();
+    const tgt = String(target).trim();
+    if (!ch || !tgt) return false;
+    const gk = makeGroupKey(ch, tgt);
     const existing = state.originalTargets[gk];
-    // Prefer a mixed-case target over an all-lowercase one if both seen
-    const hasUpper = (s) => /[A-Z]/.test(String(s || ""));
-    if (!existing || (!hasUpper(existing.target) && hasUpper(target)) || existing.target === target) {
-      state.originalTargets[gk] = { channel: String(channel).trim(), target: String(target).trim(), updatedAt: Date.now() };
+    // Never downgrade a mixed-case target to an all-lowercase one
+    if (existing && hasUppercase(existing.target) && !hasUppercase(tgt)) {
+      return false;
     }
+    if (!existing || (!hasUppercase(existing.target) && hasUppercase(tgt)) || existing.target === tgt) {
+      state.originalTargets[gk] = { channel: ch, target: tgt, updatedAt: Date.now() };
+      return true;
+    }
+    return false;
   }
 
   function findActiveTurnForContext(state, ctx, explicitChannel, explicitTarget) {
     const gkFromExplicit = makeGroupKey(explicitChannel, explicitTarget);
-    if (gkFromExplicit && state.turns[gkFromExplicit]) {
-      return { groupKey: gkFromExplicit, turn: state.turns[gkFromExplicit] };
+    if (gkFromExplicit) {
+      return state.turns[gkFromExplicit]
+        ? { groupKey: gkFromExplicit, turn: state.turns[gkFromExplicit] }
+        : null;
     }
     const parsedSk = parseGroupSessionKey(ctx?.sessionKey);
-    if (parsedSk && state.turns[parsedSk.groupKey]) {
-      return { groupKey: parsedSk.groupKey, turn: state.turns[parsedSk.groupKey] };
+    if (parsedSk) {
+      return state.turns[parsedSk.groupKey]
+        ? { groupKey: parsedSk.groupKey, turn: state.turns[parsedSk.groupKey] }
+        : null;
     }
-    // Fallback: if ctx.agentId is currently the activeAgent (or participant) of a single active turn
+    // Fallback only when no group identity is available in params or sessionKey
     const aid = String(ctx?.agentId || "").trim();
     if (aid) {
       const matching = Object.entries(state.turns).filter(
@@ -302,6 +361,7 @@ export default function register(api) {
     const ch = String(
       paramChannel ||
       activeTurnEntry?.turn?.channel ||
+      ctx?.channelId ||
       parsedSk?.channel ||
       ctx?.requester?.channel ||
       ""
@@ -311,7 +371,11 @@ export default function register(api) {
     if (activeTurnEntry?.turn?.target) {
       const t = activeTurnEntry.turn.target;
       if (!paramTarget || paramTarget.toLowerCase() === t.toLowerCase()) {
-        return { channel: ch || activeTurnEntry.turn.channel, target: t };
+        // Never downgrade a mixed-case paramTarget if turn.target somehow lacked uppercase
+        if (paramTarget && hasUppercase(paramTarget) && !hasUppercase(t)) {
+          return { channel: ch || activeTurnEntry.turn.channel, target: paramTarget, verified: true };
+        }
+        return { channel: ch || activeTurnEntry.turn.channel, target: t, verified: true };
       }
     }
 
@@ -319,57 +383,106 @@ export default function register(api) {
     const probeTarget = String(paramTarget || parsedSk?.target || "").trim();
     if (ch && probeTarget) {
       const gk = makeGroupKey(ch, probeTarget);
-      if (state.originalTargets[gk]?.target) {
+      const orig = state.originalTargets[gk];
+      if (orig?.target) {
+        if (paramTarget && hasUppercase(paramTarget) && !hasUppercase(orig.target)) {
+          return { channel: orig.channel || ch, target: paramTarget, verified: true };
+        }
         return {
-          channel: state.originalTargets[gk].channel || ch,
-          target: state.originalTargets[gk].target,
+          channel: orig.channel || ch,
+          target: orig.target,
+          verified: true,
         };
       }
     }
 
-    // 3. Fallback to sessionKey target (if group session)
+    // 3. If caller supplied a mixed-case target, treat it as verified original-case (never downgrade to sessionKey)
+    if (ch && paramTarget && hasUppercase(paramTarget)) {
+      return { channel: ch, target: paramTarget, verified: true };
+    }
+
+    // 4. Fallback to sessionKey target (if group/channel/room session)
+    // Purely numeric IDs (e.g. Telegram -100...) have no case ambiguity -> verified=true;
+    // alphabetic all-lowercase sessionKey IDs (e.g. DingTalk cid.../Feishu oc_...) are unverified.
     if (parsedSk?.target) {
       const gk = parsedSk.groupKey;
       const orig = state.originalTargets[gk];
+      if (orig?.target) {
+        return {
+          channel: orig.channel || ch || parsedSk.channel,
+          target: orig.target,
+          verified: true,
+        };
+      }
       return {
-        channel: orig?.channel || ch || parsedSk.channel,
-        target: orig?.target || parsedSk.target,
+        channel: ch || parsedSk.channel,
+        target: parsedSk.target,
+        verified: !hasAsciiLetters(parsedSk.target),
       };
     }
 
-    return ch && probeTarget ? { channel: ch, target: probeTarget } : null;
+    return ch && probeTarget ? { channel: ch, target: probeTarget, verified: !hasAsciiLetters(probeTarget) || hasUppercase(probeTarget) } : null;
   }
 
   // ==================== Hook 1: message_received ====================
   api.on("message_received", async (event, ctx) => {
     try {
+      const sessionKey = String(ctx?.sessionKey || event?.sessionKey || "").trim();
+      const parsedSk = parseGroupSessionKey(sessionKey);
+      const meta = event?.metadata && typeof event.metadata === "object" ? event.metadata : {};
+
       const channel = String(
-        event?.channel || ctx?.requester?.channel || parseGroupSessionKey(ctx?.sessionKey)?.channel || ""
-      ).trim();
-      const target = String(
-        event?.target ||
-        event?.chatId ||
-        event?.conversationId ||
-        event?.groupId ||
-        event?.to ||
+        ctx?.channelId ||
+        meta.originatingChannel ||
+        meta.provider ||
+        event?.channel ||
+        ctx?.requester?.channel ||
+        parsedSk?.channel ||
         ""
       ).trim();
+
+      // Collect inbound target candidates across OpenClaw 2026.x canonical fields & legacy/custom fields
+      const rawCandidates = [
+        ctx?.conversationId,
+        meta.originatingTo,
+        meta.to,
+        meta.groupId,
+        event?.target,
+        event?.chatId,
+        event?.conversationId,
+        event?.groupId,
+        event?.to,
+        event?.from,
+      ]
+        .map((c) => normalizeInboundTarget(c, channel, parsedSk?.target))
+        .filter(Boolean);
+
+      // Prefer a candidate matching parsedSk.target case-insensitively (especially mixed-case),
+      // otherwise prefer the first mixed-case candidate, else the first non-empty candidate.
+      let target = "";
+      if (parsedSk?.target) {
+        const skLow = parsedSk.target.toLowerCase();
+        const matchingSk = rawCandidates.filter((c) => c.toLowerCase() === skLow);
+        target = matchingSk.find((c) => hasUppercase(c)) || matchingSk[0] || "";
+      }
+      if (!target) {
+        target = rawCandidates.find((c) => hasUppercase(c)) || rawCandidates[0] || "";
+      }
+
       const text = String(event?.text || event?.content || event?.message || event?.body || "");
 
       const state = loadState();
       let dirty = false;
 
       if (channel && target) {
-        rememberOriginalTarget(state, channel, target);
-        dirty = true;
+        if (rememberOriginalTarget(state, channel, target)) dirty = true;
       }
 
       // Skip A2A relay messages here (handled via sessions_send hooks)
       if (text.trim().startsWith("[GROUPAI_RELAY]")) {
         const relay = parseRelayMessage(text);
         if (relay?.channel && relay?.target) {
-          rememberOriginalTarget(state, relay.channel, relay.target);
-          dirty = true;
+          if (rememberOriginalTarget(state, relay.channel, relay.target)) dirty = true;
         }
         if (dirty) saveState(state);
         return;
@@ -377,7 +490,8 @@ export default function register(api) {
 
       const isGroup =
         Boolean(event?.isGroup) ||
-        Boolean(parseGroupSessionKey(ctx?.sessionKey)) ||
+        Boolean(parsedSk) ||
+        Boolean(meta.groupId || meta.guildId) ||
         String(event?.chatType || "").toLowerCase() === "group";
 
       if (!isGroup || !cfg.enforceQueueAndImageOwner) {
@@ -393,7 +507,8 @@ export default function register(api) {
 
       const participants = extractParticipantsFromText(text, members, event?.mentions);
       if (participants.length >= 2) {
-        const resolved = resolveCanonicalTarget(state, ctx, channel, target, null);
+        const effCtx = sessionKey ? { ...ctx, sessionKey } : ctx;
+        const resolved = resolveCanonicalTarget(state, effCtx, channel, target, null);
         if (resolved?.channel && resolved?.target) {
           const gk = makeGroupKey(resolved.channel, resolved.target);
           const existing = state.turns[gk];
@@ -483,43 +598,68 @@ export default function register(api) {
         const paramTarget = String(params.target || "").trim();
         const paramChannel = String(params.channel || "").trim();
 
+        // If caller explicitly passed a mixed-case target and we know the channel, learn it first so we never downgrade it
+        const knownChannel =
+          paramChannel ||
+          activeEntry?.turn?.channel ||
+          ctx?.channelId ||
+          parsedSk?.channel ||
+          ctx?.requester?.channel ||
+          "";
+        if (knownChannel && paramTarget && hasUppercase(paramTarget)) {
+          if (rememberOriginalTarget(state, knownChannel, paramTarget)) {
+            saveState(state);
+          }
+        }
+
         const canonical = resolveCanonicalTarget(state, ctx, paramChannel, paramTarget, activeEntry);
         const missingTarget = !paramTarget;
         const missingChannel = !paramChannel && Boolean(canonical?.channel);
         const wrongCaseTarget =
-          Boolean(paramTarget && canonical?.target) &&
+          Boolean(paramTarget && canonical?.target && canonical.verified) &&
           paramTarget.toLowerCase() === canonical.target.toLowerCase() &&
-          paramTarget !== canonical.target;
+          paramTarget !== canonical.target &&
+          // Never treat a mixed-case caller target as "wrong" compared to an all-lowercase target
+          !(hasUppercase(paramTarget) && !hasUppercase(canonical.target));
 
         if (missingTarget || missingChannel || wrongCaseTarget) {
-          if (cfg.autoFixTarget && canonical?.channel && canonical?.target) {
+          const canAutoFixTarget = !missingTarget && !wrongCaseTarget
+            ? true
+            : Boolean(canonical?.target && canonical.verified);
+          const repairedTarget = missingTarget || wrongCaseTarget ? canonical?.target : paramTarget;
+
+          if (cfg.autoFixTarget && canonical?.channel && repairedTarget && canAutoFixTarget) {
             log.warn(
               `Auto-repaired message params for ${agentId || "agent"}: ` +
-              `channel "${paramChannel}" -> "${canonical.channel}", target "${paramTarget}" -> "${canonical.target}"`
+              `channel "${paramChannel}" -> "${canonical.channel}", target "${paramTarget}" -> "${repairedTarget}"`
             );
             return {
               params: {
                 ...params,
                 channel: canonical.channel,
-                target: canonical.target,
+                target: repairedTarget,
               },
             };
           }
           if (inGroupContext && (cfg.strictTargetWhenUnknown || wrongCaseTarget || missingTarget)) {
-            const hint = canonical?.target
+            const hint = canonical?.target && canonical.verified
               ? `请显式传入 channel="${canonical.channel}" 与原始大小写 target="${canonical.target}"。`
               : "请显式传入原群聊的 channel 与原始大小写 target（不可省略，也不可使用小写 sessionKey 片段）。";
+            const reasonPrefix = wrongCaseTarget
+              ? `[groupai-guard] message 工具的 target 大小写错误（传入了 "${paramTarget}"，不可使用全小写）。`
+              : `[groupai-guard] message 工具缺少必填参数（channel/target）。`;
             return {
               block: true,
-              blockReason: `[groupai-guard] message 工具缺少必填参数或 target 大小写错误。${hint}`,
+              blockReason: `${reasonPrefix}${hint}`,
             };
           }
         }
 
         // Record non-empty original target if seen for the first time
         if (paramChannel && paramTarget) {
-          rememberOriginalTarget(state, paramChannel, paramTarget);
-          saveState(state);
+          if (rememberOriginalTarget(state, paramChannel, paramTarget)) {
+            saveState(state);
+          }
         }
         return {};
       }
@@ -596,15 +736,16 @@ export default function register(api) {
         });
         saveState(state);
 
-        // Auto-repair wrong-case target inside sessionKey if needed
+        // Auto-repair wrong-case target inside sessionKey if needed (only when relayTarget has uppercase)
         if (
           cfg.autoFixTarget &&
           parsedTargetSk &&
           relayTarget &&
+          hasUppercase(relayTarget) &&
           parsedTargetSk.target.toLowerCase() === relayTarget.toLowerCase() &&
           parsedTargetSk.target !== relayTarget
         ) {
-          const fixedSk = `agent:${parsedTargetSk.agentId}:${parsedTargetSk.channel}:group:${relayTarget}`;
+          const fixedSk = `agent:${parsedTargetSk.agentId}:${parsedTargetSk.channel}:${parsedTargetSk.kind}:${relayTarget}`;
           log.warn(`Auto-repaired sessions_send sessionKey casing: "${sk}" -> "${fixedSk}"`);
           return {
             params: {
