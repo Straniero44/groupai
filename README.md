@@ -113,6 +113,10 @@ openclaw plugins enable groupai-guard
 
 > 运行本地自测验证插件逻辑：`node plugin/groupai-guard/test.mjs`
 
+> **使用注意（并行任务限制）**：当 `enforceQueueAndImageOwner` 为 `true`（默认）时，只要在同一群聊中**同时 `@` 了 ≥2 个位于 `~/shared/member.md` 协作名单内的 Bot**，即使本条消息并未要求它们协作分工，插件也会统一将其纳入串行队列并拦截非当前发言者的并发回复与生图（也就是说，名单内多 Bot 的**正常并行任务无法同时执行**；若首位未发起 `[GROUPAI_RELAY]` 接力，后序 Bot 会被拦在等待态直至新消息覆盖、发送 `/new` 清锁或 `turnTtlSec` 超时释放）。
+> - 如需在群聊中同时 `@` 多个 Bot 并行独立作答，可将 `enforceQueueAndImageOwner` 设为 `false`（此时仍保留零干扰的 `message` 大小写 `target` 自动修复与 `[GROUPAI_RELAY]` 群会话校验，排队退让交由 `SKILL.md` 软约束），或临时停用插件。
+> - 私聊（`:direct:` / `:main`）以及仅命中 `<2` 个名单内 Bot 的群聊消息不受排队锁影响。
+
 ## 🔄 4 态串行协作流程一览
 
 ```text
