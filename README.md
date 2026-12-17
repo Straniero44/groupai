@@ -10,7 +10,7 @@
   - **`message` 漏传/小写 `target` 自动修复（或拦截）**：缓存入站原始大小写 `target`，每次调用 `message`（含纯文字、图文、纯语音 `asVoice=true`）漏传或误转小写时自动补齐还原；
   - **严格排队锁（防抢话）**：非当前轮次 `activeAgent` 试图发群消息时直接硬拦截并提示输出 `NO_REPLY`；
   - **唯一生图权硬锁**：非本轮末位 `image_owner` 试图调用生图工具时直接硬拦截；
-  - **A2A 群会话校验与防死循环**：拦截漏传 `sessionKey`、误发 `:main` 主会话或回传给已发言成员的 `[GROUPAI_RELAY]`，并在接力成功后自动推进队列，接力彻底失败时按 §5 规则自动移交 `image_owner`。
+  - **A2A 群会话校验与防死循环**：拦截漏传 `sessionKey`、误发 `:main` 主会话或回传给已发言成员的 `[GROUPAI_RELAY]`，并在接力成功后自动推进队列，接力彻底失败时按 §9 规则自动移交 `image_owner`。
 - **通用任务分工与增量协作**：支持首位拆解 `task_plan`、中间位基于 `prev_turns` / `handoff` 增量推进、末位收口汇总。
 - **多 Agent 协作生图**：前序成员各自贡献画面提示词片段（`prompt_parts`），由队列末位 `image_owner` 汇总整合后统一出图并仅由其随文字发送 1 次。
 - **规则与数据解耦**：全局 Skill / 插件与共享状态目录 `~/shared/` 分离，升级不覆盖本地配置。
@@ -127,7 +127,7 @@ openclaw plugins enable groupai-guard
 
 ## 🧩 搭配其他 Skill（本分支已内置 `wenai` 适配）
 
-本分支已在 `SKILL.md` 的 **§6 协作联动技能** 中预置了 **`wenai`** 多人协作适配规则（旁白 200–300 字、各成员独立 100 字符内 `tts` 纯语音且支持情绪标签并必填 `channel`/`target`、全员拼合 `prompt_parts` 由末位 `image_owner` 统一出图、私有 `stats.md` 独立计数，以及由末位统一更新 `~/shared/record.md`）。如需联动其他技能，可继续在 §6 按需追加。
+本分支已在 `SKILL.md` 的 **§10 协作联动技能** 中预置了 **`wenai`** 多人协作适配规则（旁白 200–300 字、各成员独立 100 字符内 `tts` 纯语音且支持情绪标签并必填 `channel`/`target`、全员拼合 `prompt_parts` 由末位 `image_owner` 统一出图、私有 `stats.md` 独立计数，以及由末位统一更新 `~/shared/record.md`）。如需联动其他技能，可继续在 §10 按需追加。
 
 ## 致谢 / Acknowledgements
 
