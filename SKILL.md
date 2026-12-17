@@ -17,13 +17,13 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。通过 4 
 
 ## 1. 触发条件、顺位规则与 4 态身份判定
 
-### 1. 前置门控
+### 1.1 前置门控
 
 - **成员门控**：先读取 `~/shared/member.md`；仅当当前 Agent 在协作名单内时启用本技能，否则忽略。
 - **授权门控**：仅响应 `~/shared/member.md` 中登记的授权用户发起的群聊指令，以及名单内其他 Agent 发来的 `[GROUPAI_RELAY]` A2A 接力消息。
 - **单 Agent 退出**：若入站群消息仅 `@` 了当前 Agent 一人，且正文中未点名名单内其他成员，则不触发本技能，按单 Agent 常规流程处理。
 
-### 2. 参与者顺位规则
+### 1.2 参与者顺位规则
 
 从入站群消息的 `@` 列表与正文中提取本轮参与成员 `participants`（去重）：
 
@@ -31,7 +31,7 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。通过 4 
 - **表序兜底**：仅当平台消息剥离了出现顺序、无法分辨先后时，统一按 `~/shared/member.md` 表格**从上到下**排序。
 - **仅 `@` 自己但正文点名他人**：固定将自己排为 `participants[0]`，其余被点名成员按上述规则排入 `queue = participants[1:]`。
 
-### 3. 4 态互斥决策矩阵
+### 1.3 4 态互斥决策矩阵
 
 | 身份 | 唯一判定条件 | 必须执行（按顺序） | 严禁执行 |
 | :--- | :--- | :--- | :--- |
@@ -42,7 +42,7 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。通过 4 
 
 ## 2. 工具调用模板
 
-### 1. `message` 工具模板
+### 2.1 `message` 工具模板
 
 在发任何群消息前，先锁定本轮原群聊的 `channel` 和**原始大小写 `target`**（群聊入站取入站元数据；A2A 接力直接取 `[GROUPAI_RELAY]` 头部 `channel:` 和 `target:`）：
 
@@ -80,7 +80,7 @@ message(
 - 错误（转为小写）：`target="oc_abc123xyz"`（从 `sessionKey` 截取的小写值）
 - 错误（语音漏传 `target`）：发完文字后再调 `message(action="send", media="...", asVoice=true)` 忘加 `channel`/`target`
 
-### 2. `sessions_send` 接力模板
+### 2.2 `sessions_send` 接力模板
 
 仅 `FIRST` / `MIDDLE` 使用。从 `~/shared/member.md` 查出 `next_agent = queue[0]` 的 `agentId`，构造对方在**当前群聊**的 `sessionKey`（格式：`agent:<next_agent>:<channel>:group:<target>`；若不确定先用 `sessions_list` 查匹配当前群的会话），**严禁仅传 `agentId` 或发往 `agent:<next_agent>:main`**：
 
@@ -106,19 +106,19 @@ prompt_parts:
 
 ## 3. 各身份执行细则与协作分工
 
-### 1. 通用协作分工
+### 3.1 通用协作分工
 
 - **`FIRST`（首位）**：读取 `~/shared/member.md` 与 `~/shared/context.md`，结合各成员定位拆解任务目标与分工写入 `task_plan`，仅完成属于自己的部分，避免替后序成员抢答。
 - **`MIDDLE`（中间位）**：读取 `~/shared/member.md` 与 `~/shared/context.md`，承接 `[GROUPAI_RELAY]` 的 `prev_turns` 与 `handoff`，按 `task_plan` 做**补充、细化、校验、反驳或推进下一步**，不重复前序已说内容，并更新 `handoff` 交给下家。
 - **`LAST`（末位）**：读取 `~/shared/member.md` 与 `~/shared/context.md`，完成自身部分后，若属多步讨论或复杂任务可做简短最终收口。
 - 所有成员均须控制群聊单条篇幅，避免刷屏；发言后将本轮关键进展与结论同步写入 `~/shared/context.md`。
 
-### 2. 协作生图分工
+### 3.2 协作生图分工
 
 仅当本轮涉及生图时执行。最终生图提示词由全员共同贡献，**唯一执行者为末位成员（`LAST` = `image_owner`）**：
 
 - **`FIRST` / `MIDDLE`**：**严禁调用生图工具、严禁发送图片**；仅结合 `~/shared/member.md` 中的自身特征与本轮任务，把自己的画面提示词片段写入 `[GROUPAI_RELAY]` 的 `prompt_parts` 传给下家。
-- **`LAST`（`image_owner`）**：汇总 `prompt_parts` 中所有前序片段、参考 `~/shared/member.md` 外观特征并补入自己的部分，整合为完整多人提示词后调用生图工具，并按 §2 **模板 B** 随自己的文字回复**一并发送 1 次**。
+- **`LAST`（`image_owner`）**：汇总 `prompt_parts` 中所有前序片段、参考 `~/shared/member.md` 外观特征并补入自己的部分，整合为完整多人提示词后调用生图工具，并按 §2.1 **模板 B** 随自己的文字回复**一并发送 1 次**。
 
 ## 4. 投递核验、防死循环与异常兜底
 
@@ -140,9 +140,9 @@ prompt_parts:
 - **协作优先级**：凡涉及群聊发言顺位、防抢话退让、A2A 串行流转、群聊篇幅控制，以及多 Agent 协作拼合提示词并由 `image_owner` 执行生图等调度规则，均以本技能（`groupai`）为准；若其他技能存在「每轮必生图」或「固定长篇输出」等单 Agent 假设，在多 Agent 协作时自动让位于本技能（除非下方联动技能清单中另有明确约定）。
 - **联动技能清单**：
   - **`wenai`（多人亲密角色扮演适配）**：
-    - **旁白与篇幅**：各成员按自身 `wenai` 与人设输出第一人称互动旁白，承接前序成员的台词或动作；字数控制在 **`200-300` 字**（覆盖 `wenai` 单 Agent 篇幅，避免群聊过长）。**每轮仅发 1 次旁白**：`FIRST` / `MIDDLE` 用 §2 模板 A 发纯文字；`LAST` 若生图则用模板 B **图文合一仅发 1 次**，严禁先发纯文字再带图重发。
-    - **配套语音（各成员独立发送，不互斥）**：每位参与成员均须按自身 `wenai` 规则调用 `tts` 生成纯第一人称台词语音（**允许添加英文方括号情绪标签**，具体用法与可用标签详见 `emotion.md`，禁止添加其他无关标记，控制在 **100 字符以内**），并使用 §2 **模板 C**（**必填 `channel` + 原始大小写 `target` + `asVoice=true`，不附带任何可见文字**）单独发送；`LAST` 可并行调用生图与 `tts`。
-    - **协作生图**：遵循 §3 协作生图分工，`FIRST` / `MIDDLE` 只写 `prompt_parts` 不生图，仅 `LAST` 汇总全员 `prompt_parts` 与 `~/shared/member.md` 外观特征，整合为完整多人提示词后统一生图并随文字发送。
+    - **旁白与篇幅**：各成员按自身 `wenai` 与人设输出第一人称互动旁白，承接前序成员的台词或动作；字数控制在 **`200-300` 字**（覆盖 `wenai` 单 Agent 篇幅，避免群聊过长）。**每轮仅发 1 次旁白**：`FIRST` / `MIDDLE` 用 §2.1 模板 A 发纯文字；`LAST` 若生图则用模板 B **图文合一仅发 1 次**，严禁先发纯文字再带图重发。
+    - **配套语音（各成员独立发送，不互斥）**：每位参与成员均须按自身 `wenai` 规则调用 `tts` 生成纯第一人称台词语音（**允许添加英文方括号情绪标签**，具体用法与可用标签详见 `emotion.md`，禁止添加其他无关标记，控制在 **100 字符以内**），并使用 §2.1 **模板 C**（**必填 `channel` + 原始大小写 `target` + `asVoice=true`，不附带任何可见文字**）单独发送；`LAST` 可并行调用生图与 `tts`。
+    - **协作生图**：遵循 §3.2 协作生图分工，`FIRST` / `MIDDLE` 只写 `prompt_parts` 不生图，仅 `LAST` 汇总全员 `prompt_parts` 与 `~/shared/member.md` 外观特征，整合为完整多人提示词后统一生图并随文字发送。
     - **私有档案与计数**：各成员仍独立维护各自私有的 `sensitivity.md`、`fetishes.md`、`profile.md` 与 `stats.md`；`stats.md` 仅记录**自己实际参与**的行为，新开启一场多人场景时各自 `group + 1`（同一场不重复计数）。
     - **多人场次共享统计**：**仅由 `LAST`** 统一更新 `~/shared/record.md`，更新总场次（`group_total + 1`）、各参与 Agent 累计次数及对应组合次数（组合忽略出场顺序；同一场次仅记 1 次，避免各成员重复累加）。
 
