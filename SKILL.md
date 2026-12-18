@@ -113,7 +113,7 @@ prompt_parts:
 - **`FIRST`（首位）**：读取 `~/shared/member.md` 与 `~/shared/context.md`，结合各成员定位拆解任务目标与分工写入 `task_plan`，仅完成属于自己的部分，避免替后序成员抢答。
 - **`MIDDLE`（中间位）**：读取 `~/shared/member.md` 与 `~/shared/context.md`，承接 `[GROUPAI_RELAY]` 的 `prev_turns` 与 `handoff`，按 `task_plan` 做**补充、细化、校验、反驳或推进下一步**，不重复前序已说内容，并更新 `handoff` 交给下家。
 - **`LAST`（末位）**：读取 `~/shared/member.md` 与 `~/shared/context.md`，完成自身部分后，若属多步讨论或复杂任务可做简短最终收口。
-- **篇幅与共享上下文维护**：所有成员均须控制群聊单条篇幅，避免刷屏；发言后按 `~/shared/context.md` 模板同步更新——**覆写「当前状态」、清理失效结论、「最近轮次」滚动仅保留最近 5 轮（每条 ≤ 80 字），严禁无限追加导致文件膨胀**。
+- **篇幅控制**：所有成员均须控制群聊单条篇幅，避免刷屏；发言后按 §3.3 分工更新 `~/shared/context.md`。
 
 ### 3.2 协作生图分工
 
@@ -121,6 +121,32 @@ prompt_parts:
 
 - **`FIRST` / `MIDDLE`**：**严禁调用生图工具、严禁发送图片**；仅结合 `~/shared/member.md` 中的自身特征与本轮任务，把自己的画面提示词片段写入 `[GROUPAI_RELAY]` 的 `prompt_parts` 传给下家。
 - **`LAST`（`image_owner`）**：汇总 `prompt_parts` 中所有前序片段、参考 `~/shared/member.md` 外观特征并补入自己的部分，整合为完整提示词后调用生图工具，并按 §2.1 **模板 B** 随自己的文字回复**一并发送 1 次**。
+
+### 3.3 `~/shared/context.md` 更新分工与模板
+
+为防止文件无限膨胀与多人覆写冲突，统一按身份分工维护 `~/shared/context.md`：
+
+- **`FIRST` / `MIDDLE`**：发言后**仅在「最近轮次」末尾追加自己本轮的那 1 条**（只写自己这部分），**严禁修改**上方的「当前状态」与「关键结论与待办」。
+- **`LAST`（末位收口）**：在「最近轮次」末尾追加自己本轮的那 1 条后，统一完成收口：① 覆写「当前状态」；② 维护「关键结论与待办」（≤ 5 条，清理失效项）；③ 裁剪「最近轮次」至**最多保留最近 10 条**（超出即删除最旧记录）。
+
+若 `~/shared/context.md` 缺失或格式损坏，按以下标准模板重建：
+
+```markdown
+# groupai 共享上下文
+
+## 当前状态（仅 LAST 覆写）
+- **channel**: `<原群聊 channel>`
+- **target**: `<原群聊 target，保留原始大小写>`
+- **participants**: `[<本轮成员列表>]`
+- **topic**: `<当前讨论主题或任务目标>`
+- **updated_at**: `<YYYY-MM-DD HH:mm>`
+
+## 关键结论与待办（仅 LAST 维护，≤ 5 条）
+- <本轮最终结论、有效约定或待推进事项>
+
+## 最近轮次（各成员各自追加 1 条，由 LAST 裁剪保留最近 10 条）
+- `[YYYY-MM-DD HH:mm]` **<成员>**: <本轮自己的核心进展摘要>
+```
 
 ## 4. 投递核验、防死循环与异常兜底
 
@@ -132,7 +158,7 @@ prompt_parts:
     - 确无本轮消息 → 用同一群会话 `sessionKey` **重试 `sessions_send` 1 次**并按同法判定。
 - **重试仍失败时的兜底**：
   - 若 `rest_queue` 非空：跳过故障成员，将 `[GROUPAI_RELAY]` 顺延发给 `rest_queue[0]`（更新 `queue = rest_queue[1:]` 或 `NONE`）。
-  - 若 `rest_queue` 为空（已无下家）：当前成员临时接管 `LAST` / `image_owner`，若本轮需要生图且尚未生成，汇总已有 `prompt_parts` 补全生图并仅由自己发送该图片。
+  - 若 `rest_queue` 为空（已无下家）：当前成员临时接管 `LAST` / `image_owner`，按 §3.3 完成 `~/shared/context.md` 末位收口；若本轮需要生图且尚未生成，汇总已有 `prompt_parts` 补全生图并仅由自己发送该图片。
 
 ## 5. 协作联动技能
 
@@ -149,6 +175,6 @@ prompt_parts:
 - [ ] **身份一致**：仅执行了当前唯一身份（`FIRST` / `MIDDLE` / `LAST`）允许的动作，没有越权生图或发图。
 - [ ] **参数完整**：本轮调用的**每一次 `message`**（含纯文字、图文或附加媒体）都显式传入了正确的 `channel` 与**原始大小写 `target`**。
 - [ ] **接力闭环**：若当前为 `FIRST` 或 `MIDDLE`（`queue ≠ NONE`），已成功调用 `sessions_send` 将 `[GROUPAI_RELAY]` 发往对方群会话 `sessionKey`（非 `:main`）并完成投递核验。
-- [ ] **上下文落盘**：已按精简滚动格式更新 `~/shared/context.md`（覆写当前状态，最近轮次不超过 5 轮）。
+- [ ] **上下文落盘**：已按 §3.3 分工更新 `~/shared/context.md`（`FIRST`/`MIDDLE` 仅追加自己 1 条；`LAST` 覆写当前状态与关键结论并将最近轮次裁剪至 ≤ 10 条）。
 
 全部核对通过后，输出 `NO_REPLY` 结束本轮（避免平台自动回复造成重复发送）。
