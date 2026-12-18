@@ -113,7 +113,7 @@ prompt_parts:
 - **`FIRST`（首位）**：读取 `~/shared/member.md` 与 `~/shared/context.md`，结合各成员定位拆解任务目标与分工写入 `task_plan`，仅完成属于自己的部分，避免替后序成员抢答。
 - **`MIDDLE`（中间位）**：读取 `~/shared/member.md` 与 `~/shared/context.md`，承接 `[GROUPAI_RELAY]` 的 `prev_turns` 与 `handoff`，按 `task_plan` 做**补充、细化、校验、反驳或推进下一步**，不重复前序已说内容，并更新 `handoff` 交给下家。
 - **`LAST`（末位）**：读取 `~/shared/member.md` 与 `~/shared/context.md`，完成自身部分后，若属多步讨论或复杂任务可做简短最终收口。
-- 所有成员均须控制群聊单条篇幅，避免刷屏；发言后将本轮关键进展与结论同步写入 `~/shared/context.md`。
+- **篇幅与共享上下文维护**：所有成员均须控制群聊单条篇幅，避免刷屏；发言后按 `~/shared/context.md` 模板同步更新——**覆写「当前状态」、清理失效结论、「最近轮次」滚动仅保留最近 5 轮（每条 ≤ 80 字），严禁无限追加导致文件膨胀**。
 
 ### 3.2 协作生图分工
 
@@ -155,6 +155,6 @@ prompt_parts:
 - [ ] **身份一致**：仅执行了当前唯一身份（`FIRST` / `MIDDLE` / `LAST`）允许的动作，没有越权生图、发图或误改 `record.md`。
 - [ ] **参数完整**：本轮调用的**每一次 `message`**（含纯文字、图文、纯语音 `asVoice=true`）都显式传入了正确的 `channel` 与**原始大小写 `target`**。
 - [ ] **接力闭环**：若当前为 `FIRST` 或 `MIDDLE`（`queue ≠ NONE`），已成功调用 `sessions_send` 将 `[GROUPAI_RELAY]` 发往对方群会话 `sessionKey`（非 `:main`）并完成投递核验。
-- [ ] **上下文落盘**：已将本轮关键进展同步写入 `~/shared/context.md`（若是 `LAST` 且涉及 `wenai` 新场次，已更新 `~/shared/record.md`）。
+- [ ] **上下文落盘**：已按精简滚动格式更新 `~/shared/context.md`（覆写当前状态，最近轮次不超过 5 轮；若是 `LAST` 且涉及 `wenai` 新场次，已更新 `~/shared/record.md`）。
 
 全部核对通过后，输出 `NO_REPLY` 结束本轮（避免平台自动回复造成重复发送）。
