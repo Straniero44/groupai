@@ -4,32 +4,32 @@
 
 ## ✨ 核心特性
 
-- **4 态互斥状态机协议（`SKILL.md`）**：入站先判定唯一身份（`WAIT` / `FIRST` / `MIDDLE` / `LAST`），每个位置的「必须做」与「严禁做」一表写死，配合固定工具调用模板与输出 `NO_REPLY` 前强制自检（Exit Gate）。
-- **唯一确定性顺位算法**：按入站正文中成员首次出现位置从左到右排序，无顺位信息时统一按 `~/shared/member.md` 表序兜底，消除多 Agent 顺位分歧。
-- **宿主层硬兜底插件（`plugin/groupai-guard/`）**：零外部依赖原生 OpenClaw 插件，基于 `before_tool_call` / `message_received` / `after_tool_call` / `agent_end` 钩子实现：
-  - **`message` 漏传/小写 `target` 自动修复（或拦截）**：缓存入站原始大小写 `target`，每次调用 `message`（含纯文字、图文、纯语音 `asVoice=true`）漏传或误转小写时自动补齐还原；
-  - **严格排队锁（防抢话）**：非当前轮次 `activeAgent` 试图发群消息时直接硬拦截并提示输出 `NO_REPLY`；
-  - **唯一生图权硬锁**：非本轮末位 `image_owner` 试图调用生图工具时直接硬拦截；
+- **4 态互斥状态机协议（`SKILL.md`）**：入站先判定唯一身份（`WAIT` / `FIRST` / `MIDDLE` / `LAST`），每个位置的「必须做」与「严禁做」一表写死；群聊命中 ≥2 名名单内成员时默认**无条件串行（禁止语义猜测防脑裂）**，显式携带 `#并行` / `【并行】` / `#parallel` 时全员统一退出并行执行，配合固定工具调用模板与输出 `NO_REPLY` 前强制自检（Exit Gate）。
+- **唯一确定性顺位算法**：优先识别平台提及数组（如 `[DingTalk Mentioned Bots]`）与入站正文中成员首次出现位置（从左到右），无顺位信息时统一按 `~/shared/member.md` 表序兜底，消除多 Agent 顺位分歧。
+- **宿主层硬兜底插件（`plugin/groupai-guard/`）**：零外部依赖原生 OpenClaw 插件，基于 `message_received` / `llm_input`（只读）/ `before_tool_call` / `after_tool_call` / `agent_end` 钩子实现，兼容 `:group:` / `:channel:` / `:room:` 全渠道群会话且严格隔离私聊（`:direct:` / `:main`）：
+  - **`message` 漏传/小写 `target` 自动修复（或拦截）**：缓存入站原始大小写 `target`，每次调用 `message`（含纯文字、图文、纯语音 `asVoice=true`）漏传或误转小写时自动补齐还原，绝不反向降级混合大小写 ID；
+  - **严格排队锁与并行豁免**：非当前轮次 `activeAgent` 试图发群消息或调用 `tts` 时直接硬拦截；命中 `parallelKeywords`（如 `#并行`）时自动跳过排队与生图锁；
+  - **唯一生图权硬锁**：非本轮末位 `LAST`（`image_owner`）试图调用生图工具时直接硬拦截；
   - **A2A 群会话校验与防死循环**：拦截漏传 `sessionKey`、误发 `:main` 主会话或回传给已发言成员的 `[GROUPAI_RELAY]`，并在接力成功后自动推进队列，接力彻底失败时按 §4 规则自动移交 `image_owner`。
-- **通用任务分工与增量协作**：支持首位拆解 `task_plan`、中间位基于 `prev_turns` / `handoff` 增量推进、末位收口汇总。
-- **多 Agent 协作生图**：前序成员各自贡献画面提示词片段（`prompt_parts`），由队列末位 `image_owner` 汇总整合后统一出图并仅由其随文字发送 1 次。
+- **分工维护滚动共享上下文（`~/shared/context.md`）**：`FIRST` / `MIDDLE` 仅往「最近轮次」追加自己 1 条；`LAST` 追加后统一覆写「当前状态」、维护「关键结论与待办」（≤ 5 条）并将「最近轮次」裁剪至最多 10 条，防止文件无限膨胀。
+- **多 Agent 协作生图**：`FIRST` / `MIDDLE` 各自贡献画面提示词片段（`prompt_parts`），由队列末位 `LAST`（`image_owner`）汇总整合后统一出图并仅由其随文字发送 1 次。
 - **规则与数据解耦**：全局 Skill / 插件与共享状态目录 `~/shared/` 分离，升级不覆盖本地配置。
 
 ## 📁 目录结构
 
 ```text
 groupai/
-├── SKILL.md                          # 全局协作协议（4 态状态机 + 工具模板，放至 ~/.openclaw/skills/groupai/）
+├── SKILL.md                          # 全局协作协议（4 态状态机 + 工具与 context.md 模板，放至 ~/.openclaw/skills/groupai/）
 ├── plugin/
 │   └── groupai-guard/                # 可选（强烈推荐）OpenClaw 原生 before_tool_call 硬校验插件（零依赖）
-│       ├── openclaw.plugin.json      # 插件清单与 configSchema
+│       ├── openclaw.plugin.json      # 插件清单、hook 激活声明与 configSchema
 │       ├── package.json              # OpenClaw 扩展入口声明
-│       ├── index.js                  # 钩子核心逻辑（排队锁 / target 自动修复 / 生图权与 A2A 校验）
-│       └── test.mjs                  # 本地自测脚本（node test.mjs）
+│       ├── index.js                  # 钩子核心逻辑（排队锁 / 并行豁免 / target 自动修复 / 生图权与 A2A 校验）
+│       └── test.mjs                  # 本地自测脚本（node test.mjs，21 项断言）
 └── shared/                           # 共享数据模板（复制到 ~/shared/ 使用）
-    ├── member.md                     # 授权用户、协作 Agent 列表与可选特征表
-    ├── context.md                    # 动态群聊共享上下文（由各 Agent 协作更新）
-    └── record.md                     # 多人场次统计（参与成员、各 Agent 及组合参与次数）
+    ├── member.md                     # 授权用户、协作 Agent 列表（含兜底顺位）与生图特征参考
+    ├── context.md                    # 滚动共享上下文（FIRST/MIDDLE 追 1 条，LAST 覆写最终态并裁剪 ≤ 10 条）
+    └── record.md                     # 多人场次统计（仅 LAST 更新：总场次、各 Agent 及组合参与次数）
 ```
 
 ## 🚀 快速开始
@@ -86,7 +86,7 @@ openclaw plugins install --link /path/to/groupai/plugin/groupai-guard
 openclaw plugins enable groupai-guard
 ```
 
-安装完成后重启 OpenClaw 网关生效。如需微调行为，可在 `~/.openclaw/openclaw.json` 的 `plugins.entries["groupai-guard"].config` 中配置（以下均为默认值，开箱即用无需手动填写）：
+安装完成后在 `~/.openclaw/openclaw.json` 中为 `groupai-guard` 显式开启 `hooks.allowConversationAccess: true`（OpenClaw 对非内置插件默认关闭该权限），并重启 OpenClaw 网关生效；下方 `config` 内各项均为默认值，按需微调即可：
 
 ```json5
 {
@@ -123,20 +123,27 @@ openclaw plugins enable groupai-guard
 ## 🔄 4 态串行协作流程一览
 
 ```text
-群聊消息 (@A @B @C ...)  ──► groupai-guard 记录原始大小写 target 与轮次 [A -> B -> C]
-   │
-   ├─► A（FIRST）：读 member.md / context.md → 拆 task_plan / 写 prompt_parts → message(带 channel+target) 发文字 → 写 context.md → sessions_send 接力至 B 群会话 → 自检后 NO_REPLY
-   ├─► B（WAIT → MIDDLE）
-   │      ├─ 入站时 WAIT：零工具调用，立即 NO_REPLY（抢话会被 groupai-guard 硬拦截）
-   │      └─ 收到 [GROUPAI_RELAY] 进入 MIDDLE：承接补充 / 追加 prompt_parts → message(带 channel+target) 发文字 → 写 context.md → sessions_send 接力至 C 群会话 → 自检后 NO_REPLY
-   └─► C（WAIT → LAST / image_owner）
-          ├─ 入站时 WAIT：零工具调用，立即 NO_REPLY
-          └─ 收到 [GROUPAI_RELAY] 进入 LAST：收口 + 汇总全员 prompt_parts 生图 → message(带 channel+target 图文合一发 1 次) → 更 context.md 与 record.md → 自检后 NO_REPLY（自动释放轮次锁）
+群聊消息 (@A @B @C ...)
+   ├─ 含 #并行 / 【并行】 / #parallel ──► 全体退出 groupai，插件解除排队与生图锁，各自并行执行（仍自动修复 target 大小写）
+   └─ 默认无条件串行 ──► groupai-guard 记录原始大小写 target 与轮次 [A -> B -> C]
+         │
+         ├─► A（FIRST）：读 member.md / context.md（wenai 同步重读三份私有档案）→ 拆 task_plan / 写 prompt_parts → message(带 channel+target) 发文字 → 仅往 context.md 最近轮次追 1 条 → sessions_send 接力至 B 群会话 → 自检后 NO_REPLY
+         ├─► B（WAIT → MIDDLE）
+         │      ├─ 入站时 WAIT：零工具调用，立即 NO_REPLY（抢话/抢语音会被 groupai-guard 硬拦截）
+         │      └─ 收到 [GROUPAI_RELAY] 进入 MIDDLE：承接补充 / 追加 prompt_parts → message(带 channel+target) 发文字 → 仅往 context.md 最近轮次追 1 条 → sessions_send 接力至 C 群会话 → 自检后 NO_REPLY
+         └─► C（WAIT → LAST / image_owner）
+                ├─ 入站时 WAIT：零工具调用，立即 NO_REPLY
+                └─ 收到 [GROUPAI_RELAY] 进入 LAST：收口 + 汇总全员 prompt_parts 生图 → message(带 channel+target 图文合一发 1 次) → 收口 context.md（追 1 条 + 覆写当前状态/结论 + 裁剪 ≤ 10 条）与更新 record.md → 自检后 NO_REPLY（自动释放轮次锁）
 ```
 
 ## 🧩 搭配其他 Skill（本分支已内置 `wenai` 适配）
 
-本分支已在 `SKILL.md` 的 **§5 协作联动技能** 中预置了 **`wenai`** 多人协作适配规则（旁白 200–300 字、各成员独立 100 字符内 `tts` 纯语音且支持情绪标签并必填 `channel`/`target`、全员拼合 `prompt_parts` 由末位 `image_owner` 统一出图、私有 `stats.md` 独立计数，以及由末位统一更新 `~/shared/record.md`）。如需联动其他技能，可继续在 §5 按需追加。
+本分支已在 `SKILL.md` 的 **§5 协作联动技能** 中预置了 **`wenai`** 多人协作适配规则：
+- 每位参与成员每轮必先重读各自私有的 `assets/sensitivity.md`、`assets/fetishes.md`、`assets/profile.md`；
+- 旁白控制 200–300 字、各成员独立发送 100 字符内 `tts` 纯语音（支持英文方括号情绪标签，必填 `channel` 与原始大小写 `target`）；
+- 各成员在 `~/shared/context.md` 的「最近轮次」各自追加 1 条位置 / 动作 / 状态记录，末位 `LAST`（`image_owner`）汇总全员 `prompt_parts` 与空间状态统一出图并随文字发送 1 次，同时由 `LAST` 统一覆写 `context.md` 最终态、裁剪最近轮次 ≤ 10 条，并更新 `~/shared/record.md` 多人场次统计。
+
+如需联动其他技能，可继续在 §5 按需追加。
 
 ## 致谢 / Acknowledgements
 

@@ -1,6 +1,6 @@
 # wenai 多人场次统计
 
-> 存放在 `~/shared/record.md`，由参与 `wenai` 多人协作的 Agent 共享维护。每开启一场新的多人场景，由本轮末位成员统一更新一次（同一场次不重复计数）。
+> 存放在 `~/shared/record.md`，由参与 `wenai` 多人协作的 Agent 共享读取，**仅由末位成员（`LAST`）统一更新**（`FIRST` / `MIDDLE` 严禁修改；若接力彻底失败且 `rest_queue` 为空触发兜底，则由临时接管 `LAST` 的成员代为更新）。每开启一场新的多人场景仅计数 1 次，同一场次不重复累加。
 
 group_total: 0
 
