@@ -95,7 +95,7 @@ target: <原群聊会话 ID，严格保持原始大小写>
 participants: <本轮完整参与者列表，逗号分隔>
 queue: <rest_queue，逗号分隔；若无后续成员必须写 NONE>
 user_msg: <原始用户消息>
-task_plan: <本轮目标与分工；开放式讨论或 wenai 场景写 NONE，≤ 60 字>
+task_plan: <本轮目标与分工；开放式讨论无需分工时写 NONE，≤ 60 字>
 prev_turns:
 - <前序成员>: <已发送内容摘要或原文>
 - <当前成员>: <本次发送内容摘要或原文>
