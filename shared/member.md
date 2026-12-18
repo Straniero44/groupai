@@ -15,6 +15,14 @@
 | `agent_b` | `agent_b` | 成员 B | `[可选]` | `[可选]` |
 | `agent_c` | `agent_c` | 成员 C | `[可选]` | `[可选]` |
 
+## 成员年龄（自定义称呼时可参考）
+
+| OpenClaw Agent ID (agentId) | 成员称呼 | AGE |
+|---|---|---|
+| `agent_a` | 成员 A | `[可选]` |
+| `agent_b` | 成员 B | `[可选]` |
+| `agent_c` | 成员 C | `[可选]` |
+
 ## 成员特征参考（协作生图可选）
 
 > 若协作任务涉及生图，可在此维护各成员的固定外观描述（支持标签或自然语言），供 `FIRST` / `MIDDLE` 编写 `prompt_parts` 及末位 `LAST`（`image_owner`）汇总多人提示词时参考。
