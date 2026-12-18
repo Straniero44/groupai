@@ -11,7 +11,7 @@
   - **严格排队锁与并行豁免**：非当前轮次 `activeAgent` 试图发群消息或调用 `tts` 时直接硬拦截；命中 `parallelKeywords`（如 `#并行`）时自动跳过排队与生图锁；
   - **唯一生图权硬锁**：非本轮末位 `LAST`（`image_owner`）试图调用生图工具时直接硬拦截；
   - **A2A 群会话校验与防死循环**：拦截漏传 `sessionKey`、误发 `:main` 主会话或回传给已发言成员的 `[GROUPAI_RELAY]`，并在接力成功后自动推进队列，接力彻底失败时按 §4 规则自动移交 `image_owner`。
-- **分工维护滚动共享上下文（`~/shared/context.md`）**：`FIRST` / `MIDDLE` 仅往「最近轮次」追加自己 1 条；`LAST` 追加后统一覆写「当前状态」、维护「关键结论与待办」（≤ 5 条）并将「最近轮次」裁剪至最多 10 条，防止文件无限膨胀。
+- **分工维护滚动共享上下文（`~/shared/context.md`）**：`FIRST` / `MIDDLE` 仅往「最近成员协作记录」追加自己 1 条；`LAST` 追加后统一覆写「当前协作状态」、维护「关键结论与待办」（≤ 5 条）并将「最近成员协作记录」裁剪至最多 15 条，防止文件无限膨胀。
 - **多 Agent 协作生图**：`FIRST` / `MIDDLE` 各自贡献画面提示词片段（`prompt_parts`），由队列末位 `LAST`（`image_owner`）汇总整合后统一出图并仅由其随文字发送 1 次。
 - **规则与数据解耦**：全局 Skill / 插件与共享状态目录 `~/shared/` 分离，升级不覆盖本地配置。
 - **可联动其他业务 Skill**：通过独立「协作联动技能」模块声明优先级与职责边界，可自由搭配其他业务技能使用。
@@ -29,7 +29,7 @@ groupai/
 │       └── test.mjs                  # 本地自测脚本（node test.mjs，21 项断言）
 └── shared/                           # 共享数据模板（复制到 ~/shared/ 使用）
     ├── member.md                     # 授权用户、协作 Agent 列表（含兜底顺位）与生图特征参考
-    └── context.md                    # 滚动共享上下文（FIRST/MIDDLE 追 1 条，LAST 覆写最终态并裁剪 ≤ 10 条）
+    └── context.md                    # 滚动共享上下文（FIRST/MIDDLE 追 1 条，LAST 覆写最终态并裁剪 ≤ 15 条）
 ```
 
 ## 🚀 快速开始
@@ -126,13 +126,13 @@ openclaw plugins enable groupai-guard
    ├─ 含 #并行 / 【并行】 / #parallel ──► 全体退出 groupai，插件解除排队与生图锁，各自并行执行（仍自动修复 target 大小写）
    └─ 默认无条件串行 ──► groupai-guard 记录原始大小写 target 与轮次 [A -> B -> C]
          │
-         ├─► A（FIRST）：读 member.md / context.md → 拆 task_plan / 写 prompt_parts → message(带 channel+target) 发文字 → 仅往 context.md 最近轮次追 1 条 → sessions_send 接力至 B 群会话 → 自检后 NO_REPLY
+         ├─► A（FIRST）：读 member.md / context.md → 拆 task_plan / 写 prompt_parts → message(带 channel+target) 发文字 → 仅往 context.md 最近成员协作记录追 1 条 → sessions_send 接力至 B 群会话 → 自检后 NO_REPLY
          ├─► B（WAIT → MIDDLE）
          │      ├─ 入站时 WAIT：零工具调用，立即 NO_REPLY（抢话/抢语音会被 groupai-guard 硬拦截）
-         │      └─ 收到 [GROUPAI_RELAY] 进入 MIDDLE：承接补充 / 追加 prompt_parts → message(带 channel+target) 发文字 → 仅往 context.md 最近轮次追 1 条 → sessions_send 接力至 C 群会话 → 自检后 NO_REPLY
+         │      └─ 收到 [GROUPAI_RELAY] 进入 MIDDLE：承接补充 / 追加 prompt_parts → message(带 channel+target) 发文字 → 仅往 context.md 最近成员协作记录追 1 条 → sessions_send 接力至 C 群会话 → 自检后 NO_REPLY
          └─► C（WAIT → LAST / image_owner）
                 ├─ 入站时 WAIT：零工具调用，立即 NO_REPLY
-                └─ 收到 [GROUPAI_RELAY] 进入 LAST：收口 + 汇总全员 prompt_parts 生图 → message(带 channel+target 图文合一发 1 次) → 收口 context.md（追 1 条 + 覆写当前状态/结论 + 裁剪 ≤ 10 条）→ 自检后 NO_REPLY（自动释放轮次锁）
+                └─ 收到 [GROUPAI_RELAY] 进入 LAST：收口 + 汇总全员 prompt_parts 生图 → message(带 channel+target 图文合一发 1 次) → 收口 context.md（追 1 条 + 覆写当前协作状态/结论 + 裁剪 ≤ 15 条）→ 自检后 NO_REPLY（自动释放轮次锁）
 ```
 
 ## 🧩 搭配其他 Skill
