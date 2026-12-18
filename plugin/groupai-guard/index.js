@@ -9,6 +9,7 @@ const DEFAULT_CONFIG = {
   enforceQueueAndImageOwner: true,
   enforceGroupSessionKey: true,
   turnTtlSec: 600,
+  parallelKeywords: ["#并行", "【并行】", "#parallel"],
   imageToolNames: ["image_generate", "generate_image", "text_to_image", "imagen", "draw_image"],
 };
 
@@ -27,10 +28,24 @@ function readPluginConfig(api) {
   return {
     ...DEFAULT_CONFIG,
     ...raw,
+    parallelKeywords: Array.isArray(raw.parallelKeywords)
+      ? raw.parallelKeywords.map((s) => String(s).trim()).filter(Boolean)
+      : DEFAULT_CONFIG.parallelKeywords,
     imageToolNames: Array.isArray(raw.imageToolNames) && raw.imageToolNames.length > 0
       ? raw.imageToolNames.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
       : DEFAULT_CONFIG.imageToolNames,
   };
+}
+
+export function hasParallelBypassKeyword(text, keywords) {
+  if (!text || typeof text !== "string" || !Array.isArray(keywords) || keywords.length === 0) {
+    return false;
+  }
+  const low = text.toLowerCase();
+  return keywords.some((kw) => {
+    const k = String(kw || "").trim().toLowerCase();
+    return Boolean(k) && low.includes(k);
+  });
 }
 
 const GROUP_SESSION_KINDS = new Set(["group", "channel", "room"]);
@@ -591,6 +606,20 @@ export default function register(api) {
         return;
       }
 
+      // Explicit parallel bypass keyword (e.g. #并行 / 【并行】 / #parallel):
+      // Clear any stale lock on this group and skip creating/expanding a serial turn lock,
+      // while still keeping originalTargets cached for target auto-repair.
+      if (hasParallelBypassKeyword(trimmedText, cfg.parallelKeywords)) {
+        const gkToClear = parsedSk?.groupKey || makeGroupKey(channel, target);
+        if (gkToClear && state.turns[gkToClear]) {
+          delete state.turns[gkToClear];
+          dirty = true;
+        }
+        log.info(`Parallel bypass marker matched on ${gkToClear || "group"}; skipping queue/image lock.`);
+        if (dirty) saveState(state);
+        return;
+      }
+
       const members = loadMembers();
       if (members.length < 2) {
         if (dirty) saveState(state);
@@ -1086,21 +1115,36 @@ export default function register(api) {
       }
       if (!candidateText || /^\[GROUPAI_RELAY\]/m.test(candidateText)) return;
 
+      // Check explicit parallel bypass marker before locking from mention directive
+      let lastUserTextFromHistory = "";
+      if (Array.isArray(event?.historyMessages)) {
+        for (let i = event.historyMessages.length - 1; i >= 0; i--) {
+          const m = event.historyMessages[i];
+          if (m && m.role === "user") {
+            lastUserTextFromHistory = extractMessageText(m).trim();
+            break;
+          }
+        }
+      }
+      if (
+        hasParallelBypassKeyword(candidateText, cfg.parallelKeywords) ||
+        (lastUserTextFromHistory && hasParallelBypassKeyword(lastUserTextFromHistory, cfg.parallelKeywords))
+      ) {
+        const state = loadState();
+        if (state.turns[parsedSk.groupKey]) {
+          delete state.turns[parsedSk.groupKey];
+          saveState(state);
+        }
+        return;
+      }
+
       const members = loadMembers();
       if (members.length < 2) return;
 
       // Read-only extraction of platform mention directives (e.g. [DingTalk Mentioned Bots] current=aria; all=[aria, main]; others=[main])
       let directiveParticipants = extractMentionedBotsDirective(candidateText, members);
-      if (directiveParticipants.length < 2 && Array.isArray(event?.historyMessages)) {
-        for (let i = event.historyMessages.length - 1; i >= 0; i--) {
-          const m = event.historyMessages[i];
-          if (m && m.role === "user") {
-            const lastUserText = extractMessageText(m).trim();
-            if (!lastUserText || /^\[GROUPAI_RELAY\]/m.test(lastUserText)) break;
-            directiveParticipants = extractMentionedBotsDirective(lastUserText, members);
-            break;
-          }
-        }
+      if (directiveParticipants.length < 2 && lastUserTextFromHistory && !/^\[GROUPAI_RELAY\]/m.test(lastUserTextFromHistory)) {
+        directiveParticipants = extractMentionedBotsDirective(lastUserTextFromHistory, members);
       }
       if (directiveParticipants.length < 2) return;
 

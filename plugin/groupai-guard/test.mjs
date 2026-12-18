@@ -367,7 +367,63 @@ user_msg: 一起画张图`;
   );
   assert.equal(r.block, true, "llm_input historyMessages fallback must lock turn [agent_b -> agent_a] and block agent_a");
 
-  console.log("ALL 19 GROUPAI-GUARD PLUGIN TESTS PASSED!");
+  // 20. Explicit #并行 bypass marker: clears stale turn lock, skips queue/image locks across both message_received & llm_input,
+  //     and STILL auto-repairs lowercased target!
+  await msgRec(
+    {
+      content: "#并行 各自查一下天气并出图",
+      messageId: "msgParallel1",
+      sessionKey: dtCoSk("agent_a"),
+      metadata: { originatingChannel: "dingtalk-connector", originatingTo: `group:${dtCoOrig}` },
+    },
+    { channelId: "dingtalk-connector", conversationId: dtCoOrig, messageId: "msgParallel1", sessionKey: dtCoSk("agent_a") }
+  );
+  await msgRec(
+    {
+      content: "#并行 各自查一下天气并出图",
+      messageId: "msgParallel1",
+      sessionKey: dtCoSk("agent_b"),
+      metadata: { originatingChannel: "dingtalk-connector", originatingTo: `group:${dtCoOrig}` },
+    },
+    { channelId: "dingtalk-connector", conversationId: dtCoOrig, messageId: "msgParallel1", sessionKey: dtCoSk("agent_b") }
+  );
+  await llmInput(
+    { prompt: "#并行 各自查一下天气并出图\n\n[DingTalk Mentioned Bots] current=agent_b; all=[agent_b, agent_a]; others=[agent_a]" },
+    { agentId: "agent_b", sessionKey: dtCoSk("agent_b") }
+  );
+
+  // Both agent_a and agent_b can freely send messages (with lowercase target auto-repaired!) and generate images concurrently
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtCoOrig.toLowerCase(), message: "Alice 并行回复" } },
+    { agentId: "agent_a", sessionKey: dtCoSk("agent_a") }
+  );
+  assert.equal(r.block, undefined, "agent_a must be allowed in #并行 mode");
+  assert.equal(r.params.target, dtCoOrig, "target auto-repair must still work in #并行 mode");
+
+  r = await before(
+    { toolName: "image_generate", params: { prompt: "Alice parallel img" } },
+    { agentId: "agent_a", sessionKey: dtCoSk("agent_a") }
+  );
+  assert.equal(r.block, undefined, "agent_a must be allowed to generate image in #并行 mode");
+
+  r = await before(
+    { toolName: "image_generate", params: { prompt: "Bob parallel img" } },
+    { agentId: "agent_b", sessionKey: dtCoSk("agent_b") }
+  );
+  assert.equal(r.block, undefined, "agent_b must be allowed to generate image in #并行 mode");
+
+  // 21. #PARALLEL (case-insensitive) & 【并行】 work identically
+  await llmInput(
+    { prompt: "【并行】各画一张\n\n[DingTalk Mentioned Bots] current=agent_a; all=[agent_a, agent_c]; others=[agent_c]" },
+    { agentId: "agent_a", sessionKey: dtCoSk("agent_a") }
+  );
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtCoOrig, message: "Carol 并行回复" } },
+    { agentId: "agent_c", sessionKey: dtCoSk("agent_c") }
+  );
+  assert.equal(r.block, undefined, "【并行】 marker must bypass queue lock");
+
+  console.log("ALL 21 GROUPAI-GUARD PLUGIN TESTS PASSED!");
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

@@ -39,6 +39,12 @@
         "default": 600,
         "description": "Seconds before an unfinished multi-agent turn auto-expires to prevent deadlock"
       },
+      "parallelKeywords": {
+        "type": "array",
+        "items": { "type": "string" },
+        "default": ["#并行", "【并行】", "#parallel"],
+        "description": "Explicit literal markers in an inbound group message that bypass queue locking and image_owner exclusivity so all mentioned bots run in parallel"
+      },
       "imageToolNames": {
         "type": "array",
         "items": { "type": "string" },
