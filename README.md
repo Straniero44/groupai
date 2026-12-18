@@ -104,6 +104,7 @@ openclaw plugins enable groupai-guard
           "enforceQueueAndImageOwner": true,  // 开启排队防抢话与仅末位可生图硬锁
           "enforceGroupSessionKey": true,     // 拦截发往 :main 或缺 sessionKey 的 [GROUPAI_RELAY]
           "turnTtlSec": 600,                  // 轮次锁超时自动释放（秒），防止异常死锁
+          "parallelKeywords": ["#并行", "【并行】", "#parallel"], // 显式并行豁免标记：命中时全员跳过排队与生图锁，各自并行执行
           "imageToolNames": ["image_generate", "generate_image", "text_to_image", "imagen", "draw_image"]
         }
       }
@@ -114,9 +115,10 @@ openclaw plugins enable groupai-guard
 
 > 运行本地自测验证插件逻辑：`node plugin/groupai-guard/test.mjs`
 
-> **使用注意（并行任务限制）**：当 `enforceQueueAndImageOwner` 为 `true`（默认）时，只要在同一群聊中**同时 `@` 了 ≥2 个位于 `~/shared/member.md` 协作名单内的 Bot**，即使本条消息并未要求它们协作分工，插件也会统一将其纳入串行队列并拦截非当前发言者的并发回复与生图（也就是说，名单内多 Bot 的**正常并行任务无法同时执行**；若首位未发起 `[GROUPAI_RELAY]` 接力，后序 Bot 会被拦在等待态直至新消息覆盖、发送 `/new` 清锁或 `turnTtlSec` 超时释放）。
-> - 如需在群聊中同时 `@` 多个 Bot 并行独立作答，可将 `enforceQueueAndImageOwner` 设为 `false`（此时仍保留零干扰的 `message` 大小写 `target` 自动修复与 `[GROUPAI_RELAY]` 群会话校验，排队退让交由 `SKILL.md` 软约束），或临时停用插件。
-> - 私聊（`:direct:` / `:main`）以及仅命中 `<2` 个名单内 Bot 的群聊消息不受排队锁影响。
+> **防脑裂与并行切换说明**：
+> - **默认无条件串行（防脑裂）**：只要群聊同时命中 ≥2 个位于 `~/shared/member.md` 名单内的 Bot，且消息**不含**并行豁免标记，全体成员均无条件走 `groupai` 串行接力（禁止模型按内容语义自行猜测“要不要合作”，避免出现一个静默等待、一个抢跑或不接力的脑裂问题）。
+> - **显式并行豁免（`#并行` / `【并行】` / `#parallel`）**：需要同时 `@` 多个 Bot **各做各的（并行执行）** 时，只需在消息中带上上述任一标记（可通过 `parallelKeywords` 自定义）。`SKILL.md` 与 `groupai-guard` 会同步识别该字面标记，全员统一退出串行队列、解除排队锁与 `image_owner` 限制（同时仍保留零干扰的 `message` 大小写 `target` 自动修复）。
+> - **关闭排队锁 / 作用域隔离**：如需默认全部并行，也可将 `enforceQueueAndImageOwner` 设为 `false`；私聊（`:direct:` / `:main`）以及仅命中 `<2` 个名单内 Bot 的群聊消息不受排队锁影响。
 
 ## 🔄 4 态串行协作流程一览
 
