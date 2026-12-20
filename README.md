@@ -5,7 +5,7 @@
 ## ✨ 核心特性
 
 - **4 态互斥状态机协议（`SKILL.md`）**：入站先判定唯一身份（`WAIT` / `FIRST` / `MIDDLE` / `LAST`），每个位置的「必须做」与「严禁做」一表写死；群聊命中 ≥2 名名单内成员时默认**无条件串行（禁止语义猜测防脑裂）**，显式携带 `#并行` / `【并行】` / `#parallel` 时全员统一退出并行执行，配合固定工具调用模板与输出 `NO_REPLY` 前强制自检（Exit Gate）。
-- **唯一确定性顺位算法**：优先识别平台提及数组（如 `[DingTalk Mentioned Bots]`）与入站正文中成员首次出现位置（从左到右），无顺位信息时统一按 `~/shared/member.md` 表序兜底，消除多 Agent 顺位分歧。
+- **唯一确定性顺位算法**：以平台 `@` 列表顺序（如 `[DingTalk Mentioned Bots]`）为唯一排序依据（正文中的称呼/别名不覆盖列表顺序）；仅正文点名未 `@` 者排在所有被 `@` 成员之后按出现先后排序；均无可分辨顺位时统一按 `~/shared/member.md` 表序兜底，消除多 Agent 顺位分歧。
 - **宿主层硬兜底插件（`plugin/groupai-guard/`）**：零外部依赖原生 OpenClaw 插件，基于 `message_received` / `llm_input`（只读）/ `before_tool_call` / `after_tool_call` / `agent_end` 钩子实现，兼容 `:group:` / `:channel:` / `:room:` 全渠道群会话且严格隔离私聊（`:direct:` / `:main`）：
   - **`message` 漏传/小写 `target` 自动修复（或拦截）**：缓存入站原始大小写 `target`，每次调用 `message`（含纯文字、图文、纯语音 `asVoice=true`）漏传或误转小写时自动补齐还原，绝不反向降级混合大小写 ID；
   - **严格排队锁与并行豁免**：非当前轮次 `activeAgent` 试图发群消息或调用 `tts` 时直接硬拦截；命中 `parallelKeywords`（如 `#并行`）时自动跳过排队与生图锁；
@@ -104,7 +104,7 @@ openclaw plugins enable groupai-guard
           "enforceQueueAndImageOwner": true,  // 开启排队防抢话与仅末位可生图硬锁
           "enforceGroupSessionKey": true,     // 拦截发往 :main 或缺 sessionKey 的 [GROUPAI_RELAY]
           "turnTtlSec": 600,                  // 轮次锁超时自动释放（秒），防止异常死锁
-          "parallelKeywords": ["#并行", "【并行】", "#parallel"], // 显式并行豁免标记：命中时全员跳过排队与生图锁，各自并行执行
+          "parallelKeywords": ["#并行", "【并行】", "#parallel"],
           "imageToolNames": ["image_generate", "generate_image", "text_to_image", "imagen", "draw_image"]
         }
       }
