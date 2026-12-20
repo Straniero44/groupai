@@ -123,8 +123,8 @@ prompt_parts:
 
 仅当本轮涉及生图时执行。最终生图提示词由全员共同贡献，**唯一执行者为末位成员（`LAST` = `image_owner`）**：
 
-- **`FIRST` / `MIDDLE`**：**严禁调用生图工具、严禁发送图片**；仅结合 `~/shared/member.md` 中的自身特征与本轮任务，把自己的画面提示词片段写入 `[GROUPAI_RELAY]` 的 `prompt_parts` 传给下家。
-- **`LAST`（`image_owner`）**：汇总 `prompt_parts` 中所有前序片段、参考 `~/shared/member.md` 外观特征并补入自己的部分，整合为完整提示词后调用生图工具，并按 §2.1 **模板 B** 随自己的文字回复**一并发送 1 次**。
+- **`FIRST` / `MIDDLE`**：**严禁调用生图工具、严禁发送图片**；仅结合本轮任务与自身分工，把自己的画面提示词片段写入 `[GROUPAI_RELAY]` 的 `prompt_parts` 传给下家（若任务涉及成员/角色形象出镜，可按需参考 `~/shared/member.md`）。
+- **`LAST`（`image_owner`）**：汇总 `prompt_parts` 中所有前序片段并补入自己的部分，整合为完整提示词后调用生图工具（仅当涉及成员/角色形象出镜时按需参考 `~/shared/member.md`），并按 §2.1 **模板 B** 随自己的文字回复**一并发送 1 次**。
 
 ### 3.3 `~/shared/context.md` 更新分工与模板
 

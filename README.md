@@ -28,7 +28,7 @@ groupai/
 │       ├── index.js                  # 钩子核心逻辑（排队锁 / 并行豁免 / target 自动修复 / 生图权与 A2A 校验）
 │       └── test.mjs                  # 本地自测脚本（node test.mjs，21 项断言）
 └── shared/                           # 共享数据模板（复制到 ~/shared/ 使用）
-    ├── member.md                     # 授权用户、协作 Agent 列表（含兜底顺位）与生图特征参考
+    ├── member.md                     # 授权用户、协作 Agent 列表（含兜底顺位）与可选成员参考信息
     └── context.md                    # 滚动共享上下文（FIRST/MIDDLE 追 1 条，LAST 覆写最终态并裁剪 ≤ 15 条）
 ```
 
