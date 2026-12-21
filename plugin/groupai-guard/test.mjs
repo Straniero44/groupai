@@ -423,7 +423,90 @@ user_msg: 一起画张图`;
   );
   assert.equal(r.block, undefined, "【并行】 marker must bypass queue lock");
 
-  console.log("ALL 21 GROUPAI-GUARD PLUGIN TESTS PASSED!");
+  // 22. Synchronous sessions_send handoff:
+  //     Order [agent_b -> agent_a]. agent_a jumps queue -> blocked; agent_b relays to agent_a;
+  //     BEFORE agent_b's after_tool_call fires, agent_a executes message + image_generate (MUST succeed!)
+  //     and finishes via agent_end; when agent_b's after_tool_call later resolves ok, it must NOT resurrect a zombie lock!
+  const syncOrig = "cidSyncHandoff999==";
+  const syncSk = (aid) => `agent:${aid}:dingtalk-connector:group:${syncOrig.toLowerCase()}`;
+  await msgRec(
+    {
+      content: "@Bob @Alice 同步接力测试",
+      messageId: "msgSync1",
+      sessionKey: syncSk("agent_b"),
+      metadata: { originatingChannel: "dingtalk-connector", originatingTo: `group:${syncOrig}` },
+    },
+    { channelId: "dingtalk-connector", conversationId: syncOrig, messageId: "msgSync1", sessionKey: syncSk("agent_b") }
+  );
+  // agent_a jumps queue -> blocked
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: syncOrig, message: "agent_a 抢跑" } },
+    { agentId: "agent_a", sessionKey: syncSk("agent_a") }
+  );
+  assert.equal(r.block, true, "Out-of-turn agent_a must be blocked before relay");
+
+  // agent_b starts synchronous sessions_send to agent_a (before_tool_call only; after_tool_call has NOT fired yet!)
+  const syncRelay = `[GROUPAI_RELAY]\nchannel: dingtalk-connector\ntarget: ${syncOrig}\nparticipants: agent_b, agent_a\nqueue: NONE\nuser_msg: 同步接力测试`;
+  r = await before(
+    { toolName: "sessions_send", toolCallId: "sync1", params: { sessionKey: syncSk("agent_a"), message: syncRelay } },
+    { agentId: "agent_b", sessionKey: syncSk("agent_b") }
+  );
+  assert.equal(r.block, undefined, "agent_b relay to agent_a must be allowed");
+
+  // While agent_b is STILL blocked inside sessions_send, agent_a runs and calls message + image_generate -> MUST SUCCEED!
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: syncOrig, message: "Alice 正式发言" } },
+    { agentId: "agent_a", sessionKey: syncSk("agent_a") }
+  );
+  assert.equal(r.block, undefined, "agent_a must be allowed to call message during synchronous sessions_send handoff");
+  r = await before(
+    { toolName: "image_generate", params: { prompt: "Alice LAST image" } },
+    { agentId: "agent_a", sessionKey: syncSk("agent_a") }
+  );
+  assert.equal(r.block, undefined, "agent_a (LAST) must be allowed to call image_generate during synchronous handoff");
+
+  // agent_a finishes its turn (releases lock)
+  await agentEnd({ success: true }, { agentId: "agent_a", sessionKey: syncSk("agent_a") });
+  // NOW agent_b's sessions_send finally returns -> after_tool_call fires; must NOT resurrect turn lock!
+  await after({ toolName: "sessions_send", toolCallId: "sync1", result: { status: "ok" } }, { agentId: "agent_b" });
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: syncOrig, message: "新消息" } },
+    { agentId: "agent_b", sessionKey: syncSk("agent_b") }
+  );
+  assert.equal(r.block, undefined, "after_tool_call must NOT resurrect a released turn lock");
+
+  // 23. Failed sessions_send rolls back activeAgent to fromAgent and promotes imageOwner when queue is empty
+  const failOrig = "cidFailRollback888==";
+  const failSk = (aid) => `agent:${aid}:dingtalk-connector:group:${failOrig.toLowerCase()}`;
+  await msgRec(
+    {
+      content: "@Bob @Alice 失败回滚测试",
+      messageId: "msgFail1",
+      sessionKey: failSk("agent_b"),
+      metadata: { originatingChannel: "dingtalk-connector", originatingTo: `group:${failOrig}` },
+    },
+    { channelId: "dingtalk-connector", conversationId: failOrig, messageId: "msgFail1", sessionKey: failSk("agent_b") }
+  );
+  const failRelay = `[GROUPAI_RELAY]\nchannel: dingtalk-connector\ntarget: ${failOrig}\nparticipants: agent_b, agent_a\nqueue: NONE\nuser_msg: 失败回滚测试`;
+  r = await before(
+    { toolName: "sessions_send", toolCallId: "fail1", params: { sessionKey: failSk("agent_a"), message: failRelay } },
+    { agentId: "agent_b", sessionKey: failSk("agent_b") }
+  );
+  assert.equal(r.block, undefined);
+  await after({ toolName: "sessions_send", toolCallId: "fail1", result: { status: "failed" } }, { agentId: "agent_b" });
+  // Rolled back -> agent_b is active again AND promoted to imageOwner!
+  r = await before(
+    { toolName: "image_generate", params: { prompt: "Bob fallback image" } },
+    { agentId: "agent_b", sessionKey: failSk("agent_b") }
+  );
+  assert.equal(r.block, undefined, "Failed relay with empty queue must roll back and promote fromAgent to imageOwner");
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: failOrig, message: "agent_a 仍不可抢话" } },
+    { agentId: "agent_a", sessionKey: failSk("agent_a") }
+  );
+  assert.equal(r.block, true, "After failed relay rollback, agent_a must be blocked again");
+
+  console.log("ALL 23 GROUPAI-GUARD PLUGIN TESTS PASSED!");
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

@@ -915,7 +915,8 @@ export default function register(api) {
           }
         }
 
-        // Track relay so after_tool_call can advance turn state upon confirmed delivery
+        // Advance turn state eagerly before sessions_send executes (sessions_send may run nextAgent
+        // synchronously before after_tool_call fires on fromAgent). Snapshot prior state for rollback on failure.
         const relayChannel = relay.channel || parsedTargetSk?.channel || activeEntry?.turn?.channel || "";
         const relayTarget = relay.target || activeEntry?.turn?.target || parsedTargetSk?.target || "";
         const gk = makeGroupKey(relayChannel, relayTarget);
@@ -924,16 +925,52 @@ export default function register(api) {
         for (const [k, v] of pendingRelays.entries()) {
           if (nowTs - (v.createdAt || 0) > 300_000) pendingRelays.delete(k);
         }
+
+        const existingTurn = gk ? state.turns[gk] : null;
+        const prevTurnSnapshot = existingTurn ? JSON.parse(JSON.stringify(existingTurn)) : null;
+        const participants = relay.participants.length > 0
+          ? relay.participants.map((p) => resolveAgentId(p, members))
+          : (existingTurn?.participants || [agentId, nextAgent].filter(Boolean));
+        const restQueue = relay.queue.map((q) => resolveAgentId(q, members));
+
         pendingRelays.set(callKey, {
           groupKey: gk,
           channel: relayChannel,
           target: relayTarget,
           fromAgent: agentId,
           nextAgent,
-          participants: relay.participants.map((p) => resolveAgentId(p, members)),
-          restQueue: relay.queue.map((q) => resolveAgentId(q, members)),
+          participants,
+          restQueue,
+          prevTurnSnapshot,
           createdAt: nowTs,
         });
+
+        if (gk && nextAgent) {
+          const spoken = new Set(existingTurn?.spokenAgents || []);
+          if (agentId) spoken.add(agentId);
+          const imageOwner =
+            restQueue.length === 0
+              ? nextAgent
+              : restQueue[restQueue.length - 1];
+          state.turns[gk] = {
+            channel: relayChannel || existingTurn?.channel || "",
+            target: relayTarget || existingTurn?.target || "",
+            kind: parsedTargetSk?.kind || existingTurn?.kind || "group",
+            messageId: existingTurn?.messageId || "",
+            source: existingTurn?.source || "relay",
+            participants,
+            activeAgent: nextAgent,
+            queue: restQueue,
+            imageOwner,
+            spokenAgents: Array.from(spoken),
+            failedRelayAgents: existingTurn?.failedRelayAgents || [],
+            startedAt: existingTurn?.startedAt || nowTs,
+            updatedAt: nowTs,
+          };
+          log.info(
+            `Relay handoff (pre-send): turn ${gk} -> active=${nextAgent}, queue=[${restQueue.join(",")}]`
+          );
+        }
         saveState(state);
 
         // Auto-repair wrong-case target inside sessionKey if needed (only when relayTarget has uppercase)
@@ -998,50 +1035,59 @@ export default function register(api) {
       const existing = state.turns[pending.groupKey];
 
       if (failed) {
-        // Record failed relay; if no remaining members in restQueue, promote current agent to imageOwner per SKILL.md §4
-        if (existing) {
-          const failedList = new Set(existing.failedRelayAgents || []);
+        // Roll back eager handoff on relay failure; if no remaining members in restQueue,
+        // promote current agent to imageOwner per SKILL.md §4.
+        const rollbackTurn = pending.prevTurnSnapshot
+          ? JSON.parse(JSON.stringify(pending.prevTurnSnapshot))
+          : existing;
+        if (rollbackTurn) {
+          const failedList = new Set(rollbackTurn.failedRelayAgents || []);
           if (pending.nextAgent) failedList.add(pending.nextAgent);
-          existing.failedRelayAgents = Array.from(failedList);
-          existing.updatedAt = Date.now();
+          rollbackTurn.failedRelayAgents = Array.from(failedList);
+          rollbackTurn.activeAgent = pending.fromAgent || rollbackTurn.activeAgent;
+          rollbackTurn.updatedAt = Date.now();
           if (pending.restQueue.length === 0) {
-            existing.imageOwner = pending.fromAgent;
-            existing.queue = [];
-            log.warn(`Relay to ${pending.nextAgent} failed with no fallback left; promoted ${pending.fromAgent} to imageOwner.`);
+            rollbackTurn.imageOwner = pending.fromAgent;
+            rollbackTurn.queue = [];
+            log.warn(`Relay to ${pending.nextAgent} failed with no fallback left; rolled back and promoted ${pending.fromAgent} to imageOwner.`);
+          } else {
+            log.warn(`Relay to ${pending.nextAgent} failed; rolled back activeAgent to ${rollbackTurn.activeAgent}.`);
           }
+          state.turns[pending.groupKey] = rollbackTurn;
+          saveState(state);
+        } else if (state.turns[pending.groupKey]?.activeAgent === pending.nextAgent) {
+          delete state.turns[pending.groupKey];
           saveState(state);
         }
         return;
       }
 
-      // Delivery succeeded -> advance activeAgent to nextAgent!
-      const participants = pending.participants.length > 0
-        ? pending.participants
-        : (existing?.participants || [pending.fromAgent, pending.nextAgent].filter(Boolean));
-      const spoken = new Set(existing?.spokenAgents || []);
-      if (pending.fromAgent) spoken.add(pending.fromAgent);
-
-      const imageOwner =
-        pending.restQueue.length === 0
-          ? pending.nextAgent
-          : pending.restQueue[pending.restQueue.length - 1];
-
-      state.turns[pending.groupKey] = {
-        channel: pending.channel || existing?.channel || "",
-        target: pending.target || existing?.target || "",
-        participants,
-        activeAgent: pending.nextAgent,
-        queue: pending.restQueue,
-        imageOwner,
-        spokenAgents: Array.from(spoken),
-        failedRelayAgents: existing?.failedRelayAgents || [],
-        startedAt: existing?.startedAt || Date.now(),
-        updatedAt: Date.now(),
-      };
+      // Delivery succeeded: turn was already eagerly handed off in before_tool_call.
+      // Do NOT resurrect a turn that LAST already completed & released during synchronous sessions_send,
+      // and do NOT overwrite a turn that already advanced further (e.g. B -> C).
+      if (existing && existing.activeAgent === pending.fromAgent && pending.nextAgent) {
+        const spoken = new Set(existing.spokenAgents || []);
+        if (pending.fromAgent) spoken.add(pending.fromAgent);
+        const imageOwner =
+          pending.restQueue.length === 0
+            ? pending.nextAgent
+            : pending.restQueue[pending.restQueue.length - 1];
+        state.turns[pending.groupKey] = {
+          ...existing,
+          channel: pending.channel || existing.channel || "",
+          target: pending.target || existing.target || "",
+          participants: pending.participants.length > 0 ? pending.participants : existing.participants,
+          activeAgent: pending.nextAgent,
+          queue: pending.restQueue,
+          imageOwner,
+          spokenAgents: Array.from(spoken),
+          updatedAt: Date.now(),
+        };
+        saveState(state);
+      }
       log.info(
         `Relay confirmed (${resStr.slice(0, 60)}): turn ${pending.groupKey} -> active=${pending.nextAgent}, queue=[${pending.restQueue.join(",")}]`
       );
-      saveState(state);
     } catch (err) {
       log.warn(`after_tool_call error: ${err?.message || err}`);
     }
@@ -1113,7 +1159,48 @@ export default function register(api) {
           }
         }
       }
-      if (!candidateText || /^\[GROUPAI_RELAY\]/m.test(candidateText)) return;
+      if (!candidateText) return;
+
+      // Defensive handoff calibration when [GROUPAI_RELAY] arrives at nextAgent
+      if (/^\[GROUPAI_RELAY\]/m.test(candidateText)) {
+        const relayIdx = candidateText.indexOf("[GROUPAI_RELAY]");
+        const relay = parseRelayMessage(relayIdx >= 0 ? candidateText.slice(relayIdx) : candidateText);
+        if (relay) {
+          const members = loadMembers();
+          const currentAgent = resolveAgentId(String(ctx?.agentId || parsedSk.agentId || "").trim(), members);
+          const state = loadState();
+          const gk = makeGroupKey(relay.channel || parsedSk.channel, relay.target || parsedSk.target) || parsedSk.groupKey;
+          const existing = gk ? state.turns[gk] : null;
+          if (gk && currentAgent && existing && existing.activeAgent !== currentAgent) {
+            const participants = relay.participants.length > 0
+              ? relay.participants.map((p) => resolveAgentId(p, members))
+              : existing.participants;
+            const restQueue = relay.queue.map((q) => resolveAgentId(q, members));
+            const spoken = new Set(existing.spokenAgents || []);
+            if (existing.activeAgent && existing.activeAgent !== currentAgent) {
+              spoken.add(existing.activeAgent);
+            }
+            const imageOwner =
+              restQueue.length === 0
+                ? currentAgent
+                : restQueue[restQueue.length - 1];
+            state.turns[gk] = {
+              ...existing,
+              channel: relay.channel || existing.channel,
+              target: relay.target || existing.target,
+              participants,
+              activeAgent: currentAgent,
+              queue: restQueue,
+              imageOwner,
+              spokenAgents: Array.from(spoken),
+              updatedAt: Date.now(),
+            };
+            log.info(`Calibrated turn on [GROUPAI_RELAY] arrival (${gk}): active=${currentAgent}, queue=[${restQueue.join(",")}]`);
+            saveState(state);
+          }
+        }
+        return;
+      }
 
       // Check explicit parallel bypass marker before locking from mention directive
       let lastUserTextFromHistory = "";
