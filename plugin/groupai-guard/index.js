@@ -172,8 +172,20 @@ export function parseMembersMarkdown(mdText) {
 }
 
 /**
+ * Strip injected channel directive lines (e.g. [DingTalk Bot Context], [DingTalk Mentioned Bots])
+ * before scanning plain body text for body-only member mentions.
+ */
+function stripInjectedDirectiveLines(text) {
+  return String(text || "").replace(
+    /^\[[^\]]*(?:Mentioned\s+Bots|Bot\s+Context)\][^\n]*$/gim,
+    ""
+  );
+}
+
+/**
  * Parse structured mention directive like:
  *   [DingTalk Mentioned Bots] current=aria; all=[aria, main]; others=[main]
+ *   [DingTalk Mentioned Bots] current=aria(艾莉亚); all=[aria(艾莉亚), main(安米)]; others=[main(安米)]
  * Preserves the exact order inside `all=[...]`.
  */
 export function extractMentionedBotsDirective(text, members) {
@@ -191,11 +203,15 @@ export function extractMentionedBotsDirective(text, members) {
   const seen = new Set();
   for (const item of rawItems) {
     const low = item.toLowerCase();
-    const matched = members.find(
-      (m) =>
-        m.agentId.toLowerCase() === low ||
-        m.accountId.toLowerCase() === low ||
-        m.tokens.some((t) => t.toLowerCase() === low)
+    const baseLow = item.replace(/\([^)]*\)\s*$/, "").trim().toLowerCase();
+    const candidates = baseLow && baseLow !== low ? [low, baseLow] : [low];
+    const matched = members.find((m) =>
+      candidates.some(
+        (c) =>
+          m.agentId.toLowerCase() === c ||
+          m.accountId.toLowerCase() === c ||
+          m.tokens.some((t) => t.toLowerCase() === c)
+      )
     );
     if (matched && !seen.has(matched.agentId)) {
       seen.add(matched.agentId);
@@ -209,66 +225,129 @@ function escapeRegex(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function findTokenPosition(bodyLow, tokenLow) {
+function findAtTokenPosition(bodyLow, tokenLow) {
   if (!bodyLow || !tokenLow) return Infinity;
-  let best = Infinity;
+  if (/^[a-z0-9_-]+$/i.test(tokenLow)) {
+    const rx = new RegExp(`@${escapeRegex(tokenLow)}(?![a-z0-9_-])`, "i");
+    const m = rx.exec(bodyLow);
+    return m ? m.index : Infinity;
+  }
   const atPos = bodyLow.indexOf("@" + tokenLow);
-  if (atPos >= 0 && atPos < best) best = atPos;
+  return atPos >= 0 ? atPos : Infinity;
+}
 
+function findPlainTokenPosition(bodyLow, tokenLow) {
+  if (!bodyLow || !tokenLow) return Infinity;
   // For pure ASCII identifier tokens (like "main", "alice", "aria"), require non-alphanumeric boundaries
   // so words like "domain" or "remain" never false-match agentId "main".
   if (/^[a-z0-9_-]+$/i.test(tokenLow)) {
     const rx = new RegExp(`(?<![a-z0-9_-])${escapeRegex(tokenLow)}(?![a-z0-9_-])`, "i");
     const m = rx.exec(bodyLow);
-    if (m && m.index < best) best = m.index;
-  } else {
-    const plainPos = bodyLow.indexOf(tokenLow);
-    if (plainPos >= 0 && plainPos < best) best = plainPos;
+    return m ? m.index : Infinity;
   }
-  return best;
+  const plainPos = bodyLow.indexOf(tokenLow);
+  return plainPos >= 0 ? plainPos : Infinity;
 }
 
 /**
- * Deterministic left-to-right participant extraction matching SKILL.md §1.2.
+ * Deterministic 2-tier participant extraction matching SKILL.md §1.2 across all channels:
+ * - Tier 0 (`mentioned`): platform @ directive (`all=[...]`) > ordered `explicitMentions` > inline `@token` left-to-right
+ * - Tier 1 (`bodyOnly`): remaining members mentioned in plain body text left-to-right (always after all @-mentioned bots)
  */
-export function extractParticipantsFromText(text, members, explicitMentions = []) {
-  if (!Array.isArray(members) || members.length === 0) return [];
-  // Prefer explicit structured mention directive (e.g. [DingTalk Mentioned Bots] ... all=[aria, main])
-  const directiveParticipants = extractMentionedBotsDirective(text, members);
-  if (directiveParticipants.length >= 2) {
-    return directiveParticipants;
+export function extractParticipantTiers(text, members, explicitMentions = []) {
+  if (!Array.isArray(members) || members.length === 0) {
+    return { mentioned: [], bodyOnly: [], all: [] };
   }
-  const body = String(text || "");
-  const bodyLow = body.toLowerCase();
 
-  // Build mention set from platform metadata if available
-  const metaMentionLow = new Set(
-    (Array.isArray(explicitMentions) ? explicitMentions : [])
-      .map((m) => (typeof m === "string" ? m : m?.id || m?.agentId || m?.name || ""))
-      .map((s) => String(s).trim().toLowerCase())
-      .filter(Boolean)
-  );
+  const mentioned = [];
+  const mentionedSet = new Set();
+  const addMentioned = (agentId) => {
+    if (agentId && !mentionedSet.has(agentId)) {
+      mentionedSet.add(agentId);
+      mentioned.push(agentId);
+    }
+  };
 
-  const hits = [];
+  // 1. Structured platform mention directive (e.g. [DingTalk Mentioned Bots] ... all=[aria, main])
+  for (const aid of extractMentionedBotsDirective(text, members)) {
+    addMentioned(aid);
+  }
+
+  // 2. Ordered platform metadata mentions (e.g. Feishu / Slack / Discord event.mentions)
+  if (Array.isArray(explicitMentions)) {
+    for (const entry of explicitMentions) {
+      const cands =
+        typeof entry === "string"
+          ? [entry]
+          : [entry?.agentId, entry?.accountId, entry?.id, entry?.name].filter(Boolean);
+      for (const raw of cands) {
+        const low = String(raw).trim().toLowerCase();
+        if (!low) continue;
+        const matched = members.find(
+          (m) =>
+            m.agentId.toLowerCase() === low ||
+            m.accountId.toLowerCase() === low ||
+            m.tokens.some((t) => t.toLowerCase() === low)
+        );
+        if (matched) {
+          addMentioned(matched.agentId);
+          break;
+        }
+      }
+    }
+  }
+
+  // Strip injected directive/context lines before scanning user body text
+  const cleanBodyLow = stripInjectedDirectiveLines(text).toLowerCase();
+
+  // 3. Inline @token mentions in body text (left-to-right)
+  const atHits = [];
   for (let idx = 0; idx < members.length; idx++) {
     const mem = members[idx];
-    let firstPos = Infinity;
-    let matchedMeta = false;
-
+    if (mentionedSet.has(mem.agentId)) continue;
+    let firstAtPos = Infinity;
     for (const tok of mem.tokens) {
-      const tLow = tok.toLowerCase();
-      if (metaMentionLow.has(tLow)) matchedMeta = true;
-      const pos = findTokenPosition(bodyLow, tLow);
-      if (pos < firstPos) firstPos = pos;
+      const pos = findAtTokenPosition(cleanBodyLow, tok.toLowerCase());
+      if (pos < firstAtPos) firstAtPos = pos;
     }
-
-    if (firstPos < Infinity || matchedMeta) {
-      hits.push({ agentId: mem.agentId, firstPos, tableIdx: idx });
+    if (firstAtPos < Infinity) {
+      atHits.push({ agentId: mem.agentId, firstPos: firstAtPos, tableIdx: idx });
     }
   }
+  atHits.sort((a, b) => a.firstPos - b.firstPos || a.tableIdx - b.tableIdx);
+  for (const h of atHits) {
+    addMentioned(h.agentId);
+  }
 
-  hits.sort((a, b) => a.firstPos - b.firstPos || a.tableIdx - b.tableIdx);
-  return hits.map((h) => h.agentId);
+  // 4. Body-only plain text mentions (always after all @-mentioned bots, left-to-right)
+  const bodyHits = [];
+  for (let idx = 0; idx < members.length; idx++) {
+    const mem = members[idx];
+    if (mentionedSet.has(mem.agentId)) continue;
+    let firstPlainPos = Infinity;
+    for (const tok of mem.tokens) {
+      const pos = findPlainTokenPosition(cleanBodyLow, tok.toLowerCase());
+      if (pos < firstPlainPos) firstPlainPos = pos;
+    }
+    if (firstPlainPos < Infinity) {
+      bodyHits.push({ agentId: mem.agentId, firstPos: firstPlainPos, tableIdx: idx });
+    }
+  }
+  bodyHits.sort((a, b) => a.firstPos - b.firstPos || a.tableIdx - b.tableIdx);
+  const bodyOnly = bodyHits.map((h) => h.agentId);
+
+  return {
+    mentioned,
+    bodyOnly,
+    all: [...mentioned, ...bodyOnly],
+  };
+}
+
+/**
+ * Deterministic participant extraction matching SKILL.md §1.2.
+ */
+export function extractParticipantsFromText(text, members, explicitMentions = []) {
+  return extractParticipantTiers(text, members, explicitMentions).all;
 }
 
 /**
@@ -627,7 +706,8 @@ export default function register(api) {
       }
 
       const memberOrder = new Map(members.map((m, idx) => [m.agentId, idx]));
-      const textParticipants = extractParticipantsFromText(text, members, event?.mentions);
+      const textTiers = extractParticipantTiers(text, members, event?.mentions);
+      const textParticipants = textTiers.all;
       const effCtx = sessionKey ? { ...ctx, sessionKey } : ctx;
       const resolved = resolveCanonicalTarget(state, effCtx, channel, target, null);
 
@@ -658,19 +738,19 @@ export default function register(api) {
           state.inboundBatches[batchKey] = batch;
           dirty = true;
 
-          // Merge co-arrived bots with textParticipants:
-          // Keep text-extracted left-to-right order first, then append remaining co-arrived bots
-          // sorted deterministically by ~/shared/member.md table order (matching SKILL.md §1.2 fallback).
+          // Merge co-arrived bots with textTiers matching SKILL.md §1.2:
+          // 1) Explicit @ / metadata mentions first (preserving order)
+          // 2) Platform-routed co-arrived bots (for platforms that strip @BotName from text, sorted by member.md table order)
+          // 3) Body-only plain text mentions always last (preserving text appearance order)
           const extraCoArrived = batch.agents
-            .filter((aid) => !participants.includes(aid))
+            .filter((aid) => !textTiers.mentioned.includes(aid))
             .sort((a, b) => (memberOrder.get(a) ?? 999) - (memberOrder.get(b) ?? 999));
 
-          if (participants.length === 0 && batch.agents.length >= 2) {
-            participants = [...batch.agents].sort(
-              (a, b) => (memberOrder.get(a) ?? 999) - (memberOrder.get(b) ?? 999)
-            );
-          } else if (extraCoArrived.length > 0 && participants.length + extraCoArrived.length >= 2) {
-            participants = [...participants, ...extraCoArrived];
+          const atTier = [...textTiers.mentioned, ...extraCoArrived];
+          const bodyTier = textTiers.bodyOnly.filter((aid) => !atTier.includes(aid));
+          const merged = [...atTier, ...bodyTier];
+          if (merged.length >= 2) {
+            participants = merged;
           }
         }
 
@@ -1229,10 +1309,16 @@ export default function register(api) {
       if (members.length < 2) return;
 
       // Read-only extraction of platform mention directives (e.g. [DingTalk Mentioned Bots] current=aria; all=[aria, main]; others=[main])
-      let directiveParticipants = extractMentionedBotsDirective(candidateText, members);
-      if (directiveParticipants.length < 2 && lastUserTextFromHistory && !/^\[GROUPAI_RELAY\]/m.test(lastUserTextFromHistory)) {
-        directiveParticipants = extractMentionedBotsDirective(lastUserTextFromHistory, members);
+      // Also merges body-only mentioned members AFTER the directive list per SKILL.md §1.2 (supports single-@ + body mention -> A -> B).
+      let directiveSourceText = candidateText;
+      let directiveOnly = extractMentionedBotsDirective(candidateText, members);
+      if (directiveOnly.length === 0 && lastUserTextFromHistory && !/^\[GROUPAI_RELAY\]/m.test(lastUserTextFromHistory)) {
+        directiveSourceText = lastUserTextFromHistory;
+        directiveOnly = extractMentionedBotsDirective(lastUserTextFromHistory, members);
       }
+      if (directiveOnly.length === 0) return;
+
+      const directiveParticipants = extractParticipantTiers(directiveSourceText, members).all;
       if (directiveParticipants.length < 2) return;
 
       const state = loadState();
