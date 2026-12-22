@@ -506,7 +506,138 @@ user_msg: 一起画张图`;
   );
   assert.equal(r.block, true, "After failed relay rollback, agent_a must be blocked again");
 
-  console.log("ALL 23 GROUPAI-GUARD PLUGIN TESTS PASSED!");
+  // 24. DingTalk single @agent_a + body mentions Bob (stripped @ in message_received + all=[agent_a] in llm_input)
+  //     Must lock [agent_a -> agent_b] (NOT reversed agent_b -> agent_a!), allowing agent_a to speak & relay to agent_b.
+  const dtSingleBodyOrig = "cidSingleMentionBody111==";
+  const dtSingleBodySk = (aid) => `agent:${aid}:dingtalk-connector:group:${dtSingleBodyOrig.toLowerCase()}`;
+  await msgRec(
+    {
+      content: "刚才 Bob 真配合",
+      messageId: "msgDtSingleBody1",
+      sessionKey: dtSingleBodySk("agent_a"),
+      metadata: { originatingChannel: "dingtalk-connector", originatingTo: `group:${dtSingleBodyOrig}` },
+    },
+    { channelId: "dingtalk-connector", conversationId: dtSingleBodyOrig, messageId: "msgDtSingleBody1", sessionKey: dtSingleBodySk("agent_a") }
+  );
+  await llmInput(
+    {
+      prompt:
+        "刚才 Bob 真配合\n\n" +
+        "[DingTalk Bot Context] Current bot clientId: ding123. Always pass --client-id ding123.\n\n" +
+        "[DingTalk Mentioned Bots] current=agent_a; all=[agent_a]; others=[]",
+    },
+    { agentId: "agent_a", sessionKey: dtSingleBodySk("agent_a") }
+  );
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtSingleBodyOrig, message: "Alice 先回" } },
+    { agentId: "agent_a", sessionKey: dtSingleBodySk("agent_a") }
+  );
+  assert.equal(r.block, undefined, "Single-@ agent_a + body Bob must allow agent_a (FIRST) to send message");
+  r = await before(
+    { toolName: "image_generate", params: { prompt: "Alice img" } },
+    { agentId: "agent_a", sessionKey: dtSingleBodySk("agent_a") }
+  );
+  assert.equal(r.block, true, "Single-@ agent_a + body Bob must block agent_a from image_generate (agent_b is LAST)");
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtSingleBodyOrig, message: "Bob 抢跑" } },
+    { agentId: "agent_b", sessionKey: dtSingleBodySk("agent_b") }
+  );
+  assert.equal(r.block, true, "Body-mentioned agent_b must wait for agent_a relay");
+
+  // 25. DingTalk multi-@ (all=[agent_b, agent_a]) + body mentions Carol -> [agent_b -> agent_a -> agent_c]
+  const dtMultiBodyOrig = "cidMultiMentionBody222==";
+  const dtMultiBodySk = (aid) => `agent:${aid}:dingtalk-connector:group:${dtMultiBodyOrig.toLowerCase()}`;
+  await llmInput(
+    {
+      prompt:
+        "刚才 Carol 真配合\n\n" +
+        "[DingTalk Mentioned Bots] current=agent_b; all=[agent_b, agent_a]; others=[agent_a]",
+    },
+    { agentId: "agent_b", sessionKey: dtMultiBodySk("agent_b") }
+  );
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "dingtalk-connector", target: dtMultiBodyOrig, message: "Bob 先说" } },
+    { agentId: "agent_b", sessionKey: dtMultiBodySk("agent_b") }
+  );
+  assert.equal(r.block, undefined, "agent_b (FIRST in all=[agent_b, agent_a]) must be allowed");
+  r = await before(
+    { toolName: "image_generate", params: { prompt: "Alice img" } },
+    { agentId: "agent_a", sessionKey: dtMultiBodySk("agent_a") }
+  );
+  assert.equal(r.block, true, "agent_a must be blocked from image_generate when body-mentioned agent_c is LAST");
+
+  // 26. Non-DingTalk channels: inline @ AFTER body mention & ordered event.mentions ALWAYS precede body-only mentions
+  const feishuOrderOrig = "oc_OrderTierTest333";
+  const feishuOrderSk = (aid) => `agent:${aid}:feishu:group:${feishuOrderOrig.toLowerCase()}`;
+  await msgRec(
+    {
+      channel: "feishu",
+      target: feishuOrderOrig,
+      isGroup: true,
+      text: "刚才 Bob 真配合 @Alice",
+    },
+    { agentId: "agent_a", sessionKey: feishuOrderSk("agent_a") }
+  );
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "feishu", target: feishuOrderOrig, message: "Alice 先说" } },
+    { agentId: "agent_a", sessionKey: feishuOrderSk("agent_a") }
+  );
+  assert.equal(r.block, undefined, "Trailing @Alice must precede earlier plain-text Bob -> agent_a is FIRST");
+  r = await before(
+    { toolName: "message", params: { action: "send", channel: "feishu", target: feishuOrderOrig, message: "Bob 抢跑" } },
+    { agentId: "agent_b", sessionKey: feishuOrderSk("agent_b") }
+  );
+  assert.equal(r.block, true, "Earlier plain-text Bob must be placed after trailing @Alice");
+
+  const metaMembers = [
+    { agentId: "agent_a", accountId: "agent_a", tokens: ["agent_a", "Alice"] },
+    { agentId: "agent_b", accountId: "agent_b", tokens: ["agent_b", "Bob"] },
+    { agentId: "agent_c", accountId: "agent_c", tokens: ["agent_c", "Carol"] },
+  ];
+  assert.deepEqual(
+    extractParticipantsFromText("顺便叫上 Bob 一起", metaMembers, ["agent_c", "agent_a"]),
+    ["agent_c", "agent_a", "agent_b"],
+    "Ordered explicitMentions must preserve order and precede body-only mentions"
+  );
+
+  // 27. dingai account name format `accId(name)` in [DingTalk Mentioned Bots]
+  assert.deepEqual(
+    extractParticipantsFromText(
+      "一起聊聊\n\n[DingTalk Mentioned Bots] current=agent_c(Carol); all=[agent_c(Carol), agent_a(Alice)]; others=[agent_a(Alice)]",
+      metaMembers
+    ),
+    ["agent_c", "agent_a"],
+    "Directive items formatted as accId(name) must resolve cleanly to member agentIds"
+  );
+
+  // 28. Pure single-@ message with NO other member in body must NOT create a turn lock
+  const dtPureSingleOrig = "cidPureSingle444==";
+  const dtPureSingleSk = (aid) => `agent:${aid}:dingtalk-connector:group:${dtPureSingleOrig.toLowerCase()}`;
+  await msgRec(
+    {
+      content: "在做什么呢",
+      messageId: "msgPureSingle1",
+      sessionKey: dtPureSingleSk("agent_a"),
+      metadata: { originatingChannel: "dingtalk-connector", originatingTo: `group:${dtPureSingleOrig}` },
+    },
+    { channelId: "dingtalk-connector", conversationId: dtPureSingleOrig, messageId: "msgPureSingle1", sessionKey: dtPureSingleSk("agent_a") }
+  );
+  await llmInput(
+    {
+      prompt:
+        "在做什么呢\n\n" +
+        "[DingTalk Bot Context] Current bot clientId: ding123.\n\n" +
+        "[DingTalk Mentioned Bots] current=agent_a; all=[agent_a]; others=[]",
+    },
+    { agentId: "agent_a", sessionKey: dtPureSingleSk("agent_a") }
+  );
+  r = await before(
+    { toolName: "image_generate", params: { prompt: "solo image" } },
+    { agentId: "agent_a", sessionKey: dtPureSingleSk("agent_a") }
+  );
+  assert.equal(r.block, undefined, "Pure single-@ message must not lock image_generate");
+
+  console.log("ALL 28 GROUPAI-GUARD PLUGIN TESTS PASSED!");
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
