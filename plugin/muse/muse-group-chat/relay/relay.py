@@ -627,7 +627,7 @@ class Handler(BaseHTTPRequestHandler):
                         ROOM.register(role)
                         self.wfile.write(b"event: tick\ndata: {}\n\n")
                     self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 pass
             finally:
                 ROOM.unsubscribe_tasks(role, q)
@@ -652,7 +652,7 @@ class Handler(BaseHTTPRequestHandler):
                     except queue.Empty:
                         self.wfile.write(b": ping\n\n")
                     self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 pass
             finally:
                 with ROOM.lock:
