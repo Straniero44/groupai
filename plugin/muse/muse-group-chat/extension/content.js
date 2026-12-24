@@ -20,112 +20,23 @@
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
-    <div class="tr-resize" title="拖动调整大小，双击恢复默认"></div>
     <div class="tr-head"><span>多人群聊</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
       <button class="tr-toggle">—</button></div>
-    <div class="tr-body">
-      <div class="tr-bots"></div>
-      <div class="tr-msgs"></div>
-      <div class="tr-status"></div>
-      <div class="tr-input">
-        <textarea rows="2" placeholder="@agent_a 只问一个；@agent_a @agent_b 一起问（随机顺序，第一个是发起人）；不 @ 则问全部在线 Agent"></textarea>
-        <button class="tr-send">发送</button>
-      </div>
-    </div>`;
+    <div class="tr-body"><div class="tr-status"></div></div>`;
   document.documentElement.appendChild(panel);
   const $ = (s) => panel.querySelector(s);
-  const msgsEl = $(".tr-msgs"), statusEl = $(".tr-status"),
-        inputEl = $(".tr-input textarea"), botsEl = $(".tr-bots");
+  const statusEl = $(".tr-status");
 
   $(".tr-toggle").onclick = () => panel.classList.toggle("tr-collapsed");
 
-  // ---------- 面板大小：拖左上角调整，记住尺寸，双击恢复默认 ----------
-  const DEFAULT_W = 420, DEFAULT_H = 560;
-  function applySize(w, h) {
-    panel.style.width = Math.max(300, Math.min(w, innerWidth * 0.96)) + "px";
-    panel.style.height = Math.max(320, Math.min(h, innerHeight * 0.92)) + "px";
-  }
-  $(".tr-resize").addEventListener("mousedown", (e) => {
-    e.preventDefault();
-    const x0 = e.clientX, y0 = e.clientY,
-          w0 = panel.offsetWidth, h0 = panel.offsetHeight;
-    const move = (ev) => applySize(w0 + (x0 - ev.clientX),
-                                   h0 + (y0 - ev.clientY));
-    const up = () => {
-      removeEventListener("mousemove", move);
-      removeEventListener("mouseup", up);
-      chrome.storage.local.set({ panelW: panel.offsetWidth,
-                                 panelH: panel.offsetHeight });
-    };
-    addEventListener("mousemove", move);
-    addEventListener("mouseup", up);
-  });
-  $(".tr-resize").addEventListener("dblclick", () => {
-    applySize(DEFAULT_W, DEFAULT_H);
-    chrome.storage.local.set({ panelW: DEFAULT_W, panelH: DEFAULT_H });
-  });
-  $(".tr-send").onclick = sendFromPanel;
-  inputEl.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendFromPanel(); }
-  });
 
   function setStatus(t) { statusEl.textContent = t; }
 
-  function addMsg(who, text, media, kind) {
-    const div = document.createElement("div");
-    div.className = "tr-msg tr-" + (kind || "agent");
-    div.innerHTML = `<b></b><p></p>`;
-    div.querySelector("b").textContent = who;
-    div.querySelector("p").textContent = text;
-    for (const m of media || []) {
-      const url = cfg.relay + m.url;
-      let el;
-      if (m.kind === "image") { el = document.createElement("img"); el.src = url; }
-      else if (m.kind === "audio") { el = document.createElement("audio"); el.controls = true; el.src = url; }
-      else if (m.kind === "video") { el = document.createElement("video"); el.controls = true; el.src = url; }
-      else { el = document.createElement("a"); el.href = url; el.textContent = m.name || "附件"; el.target = "_blank"; }
-      el.className = "tr-media";
-      div.appendChild(el);
-    }
-    msgsEl.appendChild(div);
-    msgsEl.scrollTop = msgsEl.scrollHeight;
-  }
 
-  async function sendFromPanel() {
-    const text = inputEl.value.trim();
-    if (!text) return;
-    inputEl.value = "";
-    try {
-      await fetch(cfg.relay + "/message", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
-      });
-    } catch {
-      setStatus("连不上本地中继，先运行 relay/relay.py");
-    }
-  }
 
-  // 在线 Agent 列表：点名字把 @名字 插入输入框
-  async function refreshBots() {
-    try {
-      const { online } = await (await fetch(cfg.relay + "/state")).json();
-      botsEl.innerHTML = "";
-      for (const [name, isOn] of Object.entries(online || {})) {
-        const chip = document.createElement("button");
-        chip.className = "tr-chip" + (isOn ? " tr-on" : "");
-        chip.textContent = "@" + name;
-        chip.title = isOn ? "在线，点一下 @ 它" : "离线";
-        chip.onclick = () => {
-          inputEl.value = (inputEl.value + " @" + name + " ").trimStart();
-          inputEl.focus();
-        };
-        botsEl.appendChild(chip);
-      }
-    } catch { /* 中继没开 */ }
-  }
 
   // ---------- 旁路聊天绑定（不用主聊天） ----------
   function sameChat(urlA, urlB) {
@@ -385,24 +296,10 @@
     }
   }
 
-  function connectEvents() {
-    const es = new EventSource(cfg.relay + "/events");
-    es.onmessage = (e) => {
-      const ev = JSON.parse(e.data);
-      if (seen.has(ev.id)) return;
-      seen.add(ev.id);
-      addMsg(ev.who, ev.text, ev.media, ev.kind);
-    };
-    es.onerror = () => { es.close(); setTimeout(connectEvents, 3000); };
-  }
 
-  chrome.storage.local.get({ ...DEFAULTS, panelW: 0, panelH: 0 },
-    (loaded) => {
+  chrome.storage.local.get(DEFAULTS, (loaded) => {
     cfg = { ...DEFAULTS, ...loaded };
-    if (loaded.panelW && loaded.panelH)
-      applySize(loaded.panelW, loaded.panelH);
     $(".tr-role").textContent = "本机 Agent：" + cfg.role;
-    connectEvents();
     // 心跳独立于任务轮询：执行任务期间也保持在线，不再显示掉线
     const heartbeat = () => {
       if (onSideChat())
@@ -412,7 +309,5 @@
     heartbeat();
     setInterval(heartbeat, 3000);
     pollTasks();
-    refreshBots();
-    setInterval(refreshBots, 3000);
   });
 })();

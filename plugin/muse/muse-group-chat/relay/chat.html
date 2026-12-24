@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>多人群聊</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, sans-serif; background:#171310; color:#eee;
+         display:flex; flex-direction:column; height:100vh; }
+  header { padding:12px 16px; background:#2b2118; display:flex; gap:10px; align-items:center; }
+  header b { font-size:16px; }
+  .chip { border:1px solid #555; background:transparent; color:#eee; border-radius:999px;
+          padding:2px 10px; cursor:pointer; font-size:12px; opacity:.45; }
+  .chip.on { opacity:1; border-color:#e06060; }
+  #msgs { flex:1; overflow-y:auto; padding:14px 16px; }
+  .msg { margin:10px 0; max-width:820px; }
+  .msg b { font-size:12px; opacity:.8; }
+  .msg p { margin:2px 0 0; padding:9px 12px; border-radius:10px; background:#2a2a2a;
+           white-space:pre-wrap; word-break:break-word; }
+  .msg.user p { background:#24344d; }
+  .msg.system p { background:transparent; color:#999; font-size:12px; padding:2px 0; }
+  .media { max-width:100%; border-radius:8px; margin-top:4px; display:block; }
+  audio.media, video.media { width:100%; }
+  #bar { display:flex; gap:8px; padding:12px 16px; border-top:1px solid #333; }
+  #text { flex:1; resize:none; padding:9px; border-radius:8px; border:1px solid #444;
+          background:#2a2a2a; color:#eee; font:inherit; }
+  #send { background:#b03030; color:#fff; border:0; border-radius:8px; padding:0 20px; cursor:pointer; }
+</style>
+</head>
+<body>
+<header><b>多人群聊</b><span id="bots"></span></header>
+<div id="msgs"></div>
+<div id="bar">
+  <textarea id="text" rows="2" placeholder="@agent_a 只问一个；@agent_a @agent_b 一起问（随机顺序，第一个是发起人）；不 @ 则问全部在线 Agent；#并行 并行"></textarea>
+  <button id="send">发送</button>
+</div>
+<script>
+const msgs = document.getElementById("msgs"), text = document.getElementById("text"),
+      bots = document.getElementById("bots"), seen = new Set();
+function addMsg(ev) {
+  if (seen.has(ev.id)) return; seen.add(ev.id);
+  const div = document.createElement("div");
+  div.className = "msg " + (ev.kind || "agent");
+  div.innerHTML = "<b></b><p></p>";
+  div.querySelector("b").textContent = ev.who;
+  div.querySelector("p").textContent = ev.text;
+  for (const m of ev.media || []) {
+    let el;
+    if (m.kind === "image") { el = document.createElement("img"); el.src = m.url; }
+    else if (m.kind === "audio") { el = document.createElement("audio"); el.controls = true; el.src = m.url; }
+    else if (m.kind === "video") { el = document.createElement("video"); el.controls = true; el.src = m.url; }
+    else { el = document.createElement("a"); el.href = m.url; el.textContent = m.name || "附件"; el.target = "_blank"; }
+    el.className = "media"; div.appendChild(el);
+  }
+  msgs.appendChild(div); msgs.scrollTop = msgs.scrollHeight;
+}
+const es = new EventSource("/events");
+es.onmessage = (e) => addMsg(JSON.parse(e.data));
+async function refreshBots() {
+  try {
+    const { online } = await (await fetch("/state")).json();
+    bots.innerHTML = "";
+    for (const [name, on] of Object.entries(online || {})) {
+      const chip = document.createElement("button");
+      chip.className = "chip" + (on ? " on" : "");
+      chip.textContent = "@" + name;
+      chip.title = on ? "在线，点一下 @ 它" : "离线";
+      chip.onclick = () => { text.value = (text.value + " @" + name + " ").trimStart(); text.focus(); };
+      bots.appendChild(chip);
+    }
+  } catch {}
+}
+refreshBots(); setInterval(refreshBots, 3000);
+async function send() {
+  const t = text.value.trim(); if (!t) return;
+  text.value = "";
+  await fetch("/message", { method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: t }) }).catch(() => {});
+}
+document.getElementById("send").onclick = send;
+text.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+});
+</script>
+</body>
+</html>

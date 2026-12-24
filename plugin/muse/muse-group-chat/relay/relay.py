@@ -30,6 +30,7 @@ Model:
 import argparse
 import base64
 import mimetypes
+import pathlib
 import os
 import json
 import queue
@@ -377,7 +378,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         qs = parse_qs(u.query)
-        if u.path == "/state":
+        if u.path in ("/", "/chat"):
+            page = pathlib.Path(__file__).with_name("chat.html")
+            raw = page.read_bytes()
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        elif u.path == "/state":
             now = time.time()
             with ROOM.lock:
                 ROOM.prune()
@@ -466,10 +476,15 @@ def main():
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--user", default="用户",
                     help="发起用户称呼（时间线显示名）")
+    ap.add_argument("--no-open", action="store_true",
+                    help="启动时不自动打开聊天框页面")
     args = ap.parse_args()
     CONFIG["user"] = args.user
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"多人群聊中继已启动: http://127.0.0.1:{args.port}")
+    if not args.no_open:
+        import webbrowser
+        webbrowser.open(f"http://127.0.0.1:{args.port}/")
     print("每个 Muse 账号一个 Chrome Profile 装插件，角色名各不相同，"
           "并在各自新建的旁路聊天里绑定房间。")
     server.serve_forever()
