@@ -17,14 +17,18 @@
 
 ```text
 groupai/
-├── SKILL.md            # 协作协议全文（内核 + 传输适配层 + 3 态状态机 + 接力字段与共享上下文模板）
+├── SKILL.md                       # 协作协议全文（内核 + 传输适配层 + 3 态状态机 + 接力字段与共享上下文模板）
 ├── plugin/
-│   └── muse/           # Muse 专用插件
-│       └── muse-group-chat/  # 多人群聊插件（形态 A 编排器中继：浏览器扩展 + 本地中继，见其 README）
-└── shared/             # 共享数据模板
-    ├── member.md       # 授权用户、协作 Agent 列表与生图特征参考
-    ├── context.md      # 滚动共享上下文（FIRST/MIDDLE 追 1 条，LAST 覆写最终态并裁剪 ≤ 15 条）
-    └── record.md       # 多人场次共享统计（仅 LAST 更新：总场次、各 Agent 及组合参与次数）
+│   └── muse/                      # Muse 专用插件
+│       └── muse-group-chat/       # 多人群聊插件（形态 A 编排器中继：浏览器扩展 + 本地中继，见其 README）
+│           ├── extension/         # Chrome MV3 扩展（群聊面板 + 旁路聊天绑定 + 媒体抓取）
+│           ├── relay/             # 本地中继 relay.py（名单门控 / 串行投递 / 接力剥离 / 媒体接收）
+│           ├── shared/            # 插件自带共享成员名单（与根目录 shared/ 模板同构）
+│           └── tests/             # 自测 smoke_test.py（假 Agent 客户端，无需浏览器）
+└── shared/                        # 共享数据模板
+    ├── member.md                  # 授权用户、协作 Agent 列表与生图特征参考
+    ├── context.md                 # 滚动共享上下文（FIRST/MIDDLE 追 1 条，LAST 覆写最终态并裁剪 ≤ 15 条）
+    └── record.md                  # 多人场次共享统计（仅 LAST 更新：总场次、各 Agent 及组合参与次数）
 ```
 
 ## 🚀 快速开始
@@ -52,7 +56,20 @@ shared/record.md    # 多人场次共享统计（联动 wenai 时使用）
 - **形态 A（编排器中继）**：编排器按 Agent 列表顺序把请求定向投递给被选中的 Agent（请求带 Agent 列表与前序回复），收到回复后剥离 `[GROUPAI_HANDOFF]` 区块、把正文进群聊时间线、把接力字段注入下一位成员的请求；跳过/接管故障成员由编排器决定并通知。Muse 上可直接使用本仓库 `plugin/muse/muse-group-chat/`（Muse 专用，安装见其 README）。
 - **形态 B（对等任务委托）**：发起方与每个成员之间须有对等委托通道（如两两连接）；发起方按顺序逐个委托、逐个收集，最后向用户汇总。谁都可能当发起方时，成员间需两两建连。
 
-### 4. 验证一轮协作
+### 4. 安装并启用 `muse-group-chat` 多人群聊插件（形态 A，Muse 专用，强烈推荐）
+
+在 Muse 上走形态 A 时，用本仓库内置插件当中继编排器（零外部依赖，本地中继只监听 127.0.0.1）：
+
+```bash
+# 启动本地中继（保持窗口开着；--user 为授权用户称呼，名单默认读插件 shared/member.md）
+python3 plugin/muse/muse-group-chat/relay/relay.py --user Haoze
+```
+
+然后每个 Agent 一个 Chrome Profile（各登一个 Muse 账号），打开 `chrome://extensions` 开启「开发者模式」，「加载已解压的扩展程序」选 `plugin/muse/muse-group-chat/extension/`；在扩展选项里填角色名（须与共享成员名单的 Agent 标识一致），中继地址保持 `http://127.0.0.1:8765`。每个账号**新建一个旁路聊天**（不要用主聊天），打开后点面板「绑定旁路」，该 Agent 才上线接任务。之后在任意面板发消息：`@Anne` 只问 Anne，`@Anne @April` 一起问（串行接力），不 @ 问全部在线名单内 Agent，带 `#并行` 各自独立执行。
+
+> 运行本地自测验证中继逻辑：`python3 plugin/muse/muse-group-chat/tests/smoke_test.py`
+
+### 5. 验证一轮协作
 
 发起一轮 ≥2 名成员的协作，核对：发言顺序与 Agent 列表一致、每人仅发言 1 次、接力字段未出现在用户可见内容中、共享上下文按分工更新（`FIRST`/`MIDDLE` 各追 1 条、`LAST` 收口裁剪）、生图仅由 `LAST` 执行 1 次。
 
