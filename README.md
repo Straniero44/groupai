@@ -58,20 +58,39 @@ shared/record.md    # 多人场次共享统计（联动 wenai 时使用）
 
 ### 4. 安装并启用 `muse-group-chat` 多人群聊插件（形态 A，Muse 专用，强烈推荐）
 
-在 Muse 上走形态 A 时，用本仓库内置插件当中继编排器（零外部依赖，本地中继只监听 127.0.0.1）：
+在 Muse 上走形态 A 时，用本仓库内置插件当中继编排器（零外部依赖，无需编译；本地中继只监听 127.0.0.1）：
 
 ```bash
-# 启动本地中继（保持窗口开着；--user 为授权用户称呼，名单默认读插件 shared/member.md）
+# 启动本地中继（保持窗口开着）
 python3 plugin/muse/muse-group-chat/relay/relay.py --user Haoze
+
+# 可选参数
+#   --port 8765                                  中继端口（默认 8765）
+#   --member-file plugin/muse/muse-group-chat/shared/member.md
+#                                                共享成员名单路径（默认即此文件）
 ```
 
-然后每个 Agent 一个 Chrome Profile（各登一个 Muse 账号），打开 `chrome://extensions` 开启「开发者模式」，「加载已解压的扩展程序」选 `plugin/muse/muse-group-chat/extension/`；在扩展选项里填角色名（须与共享成员名单的 Agent 标识一致），中继地址保持 `http://127.0.0.1:8765`。每个账号**新建一个旁路聊天**（不要用主聊天），打开后点面板「绑定旁路」，该 Agent 才上线接任务。之后在任意面板发消息：`@Anne` 只问 Anne，`@Anne @April` 一起问（串行接力），不 @ 问全部在线名单内 Agent，带 `#并行` 各自独立执行。
+中继启动后，每个 Agent 一个 Chrome Profile（各登一个 Muse 账号）安装浏览器扩展：打开 `chrome://extensions`，开启「开发者模式」，「加载已解压的扩展程序」选 `plugin/muse/muse-group-chat/extension/`。安装完成后在扩展选项页填写配置，下方各项均为默认值，按需微调即可：
+
+```json5
+{
+  "role": "Anne",                       // 本机 Agent 角色名，须与共享成员名单的 Agent 标识一致
+  "relay": "http://127.0.0.1:8765",     // 本地中继地址
+  "sideChatUrl": "",                    // 绑定的旁路聊天 URL（点面板「绑定旁路」自动填入）
+  "composerSelector": "",               // 输入框选择器（留空自动识别，识别不到用面板「校准」点选）
+  "sendSelector": "",                   // 发送按钮选择器（留空自动识别）
+  "messageSelector": ""                 // 助手消息选择器（留空自动识别）
+}
+```
+
+配置完成后，每个账号**新建一个旁路聊天**（不要用主聊天），打开后点面板「绑定旁路」启用：不在绑定的旁路聊天页面时扩展绝不取任务，主聊天永不被打扰。绑定后在任意面板发消息即可：
+
+- `@Anne` 只问 Anne（单聊，不触发串行接力）；
+- `@Anne @April` 一起问，中继随机排 Agent 列表后串行接力；
+- 不 @ 任何人，全部在线的名单内 Agent 进场；
+- 带 `#并行` / `【并行】` / `#parallel`，全员各自独立并行执行。
 
 > 运行本地自测验证中继逻辑：`python3 plugin/muse/muse-group-chat/tests/smoke_test.py`
-
-### 5. 验证一轮协作
-
-发起一轮 ≥2 名成员的协作，核对：发言顺序与 Agent 列表一致、每人仅发言 1 次、接力字段未出现在用户可见内容中、共享上下文按分工更新（`FIRST`/`MIDDLE` 各追 1 条、`LAST` 收口裁剪）、生图仅由 `LAST` 执行 1 次。
 
 > **防脑裂与并行切换说明**：
 > - **默认无条件串行（防脑裂）**：只要收到带 Agent 列表且成员 ≥2 的协作请求（或单聊正文指明协作要求/顺序），且消息**不含**并行豁免标记，全体成员均无条件走串行接力（禁止模型按内容语义自行猜测“要不要合作”，避免一个静默等待、一个抢跑或不接力的脑裂问题）。
