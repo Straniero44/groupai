@@ -59,7 +59,7 @@ muse.ai 网页 DOM 发消息、读回复，网页改版可能失效，失效时�
 2. 每个 Agent 一个 Chrome Profile（或 Chromium 浏览器），各登一个 Muse 账号。
 
 3. 每个 Profile 里打开 `chrome://extensions`，开启“开发者模式”，
-   “加载已解压的扩展程序”，选本包的 `extension/` 目录。
+   先运行 `python3 extension/icons/decode_icons.py` 生成图标 PNG（仓库里图标是 base64 文本），再“加载已解压的扩展程序”，选本包的 `extension/` 目录。
 
 4. 点插件的“扩展程序选项”：角色名填该 Agent 的名字（@ 时用的名字），
    中继地址保持 `http://127.0.0.1:8765`，保存。

@@ -67,7 +67,7 @@ python3 plugin/muse/muse-group-chat/relay/relay.py --user <你的称呼>
 #   --port 8765                                  中继端口（默认 8765）
 ```
 
-中继启动后，每个 Agent 一个 Chrome Profile（各登一个 Muse 账号）安装浏览器扩展：打开 `chrome://extensions`，开启「开发者模式」，「加载已解压的扩展程序」选 `plugin/muse/muse-group-chat/extension/`。安装完成后在扩展选项页填写配置，下方各项均为默认值，按需微调即可：
+中继启动后，每个 Agent 一个 Chrome Profile（各登一个 Muse 账号）安装浏览器扩展：打开 `chrome://extensions`，开启「开发者模式」，先运行 `python3 plugin/muse/muse-group-chat/extension/icons/decode_icons.py` 生成图标 PNG（仓库里图标是 base64 文本），再「加载已解压的扩展程序」选 `plugin/muse/muse-group-chat/extension/`。安装完成后在扩展选项页填写配置，下方各项均为默认值，按需微调即可：
 
 ```json5
 {
