@@ -639,6 +639,12 @@ es.addEventListener("status", (e) => {
     renderBots();
   } catch {}
 });
+es.addEventListener("online", (e) => {
+  try {
+    lastOnlineMap = JSON.parse(e.data) || {};
+    renderBots();
+  } catch {}
+});
 
 function renderLiveStatus() {
   const entries = Object.entries(lastStatusMap || {});
@@ -682,7 +688,16 @@ function renderBots() {
       ? busyInfo.detail
       : (on ? `在线，点击插入 @${name}` : `${name} 当前离线（旁路页面未打开或未绑定）`);
     const tag = busyInfo ? "回复中…" : (on ? "在线" : "离线");
-    chip.innerHTML = `<span class="dot"></span><span>@${name}</span><span class="state-tag">${tag}</span>`;
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = "@" + name;
+    const tagSpan = document.createElement("span");
+    tagSpan.className = "state-tag";
+    tagSpan.textContent = tag;
+    chip.appendChild(dot);
+    chip.appendChild(nameSpan);
+    chip.appendChild(tagSpan);
     chip.onclick = () => {
       const cur = text.value;
       const prefix = cur && !cur.endsWith(" ") ? cur + " " : cur;
@@ -695,7 +710,7 @@ function renderBots() {
 
 async function refreshBots() {
   try {
-    const data = await (await fetch("/state")).json();
+    const data = await (await fetch("/state?lite=1")).json();
     connDot.className = "conn-dot ok";
     lastOnlineMap = data.online || {};
     if (data.status) lastStatusMap = data.status;
@@ -708,7 +723,7 @@ async function refreshBots() {
   }
 }
 refreshBots();
-setInterval(refreshBots, 2000);
+setInterval(refreshBots, 5000);
 setInterval(renderLiveStatus, 1000);
 
 async function send() {

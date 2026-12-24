@@ -16,10 +16,11 @@
     sendSelector: "",
     messageSelector: "",
   };
-  const EXT_VERSION = "0.7.5";
+  const EXT_VERSION = "0.8.0";
   let cfg = { ...DEFAULTS };
   const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let busy = false;
+  let fetchingTask = false;
   let currentCancelFn = null;
   let taskStream = null;
   let taskStreamUrl = "";
@@ -90,6 +91,7 @@
       return;
     cfg.sideChatUrl = url;
     chrome.storage.local.set({ sideChatUrl: url });
+    syncTaskStream();
     setStatus(cfg.role + " 已绑定旁路聊天：" + url);
   };
 
@@ -252,15 +254,23 @@
       !NON_SEND_RE.test(buttonHint(b)));
     if (labelled) { realClick(labelled); return true; }
     // 图标发送键（↑）没有文字标签：优先 type=submit，否则取输入框右下最近的非功能按钮
+    // 窗口最小化/隐藏时 rect 可能全为 0，改在输入框容器内部查找避免误点全页按钮
     const cr = composer.getBoundingClientRect();
-    const near = buttons
+    const hasRect = cr.width > 0 || cr.height > 0;
+    const composerBox = findComposerContainer(composer);
+    const scopeButtons = hasRect
+      ? buttons
+      : (composerBox ? [...composerBox.querySelectorAll("button")].filter((b) => isVisible(b) && !b.disabled) : []);
+    const near = scopeButtons
       .filter((b) => !NON_SEND_RE.test(buttonHint(b)))
       .map((b) => ({ b, r: b.getBoundingClientRect() }))
       .filter(({ r }) =>
-        r.left >= cr.left - 20 &&
-        r.right <= cr.right + 120 &&
-        r.top >= cr.top - 20 &&
-        r.bottom <= cr.bottom + 90)
+        !hasRect || (
+          r.left >= cr.left - 20 &&
+          r.right <= cr.right + 120 &&
+          r.top >= cr.top - 20 &&
+          r.bottom <= cr.bottom + 90
+        ))
       .sort((a, b2) =>
         ((b2.b.type === "submit") - (a.b.type === "submit")) ||
         (b2.r.right - a.r.right) ||
@@ -423,21 +433,37 @@
     return lines.join("\n").trim();
   }
 
-  function extractNewRegion(chatText, beforeChatText) {
-    if (!beforeChatText) return chatText;
-    if (chatText.startsWith(beforeChatText)) {
-      return chatText.slice(beforeChatText.length);
+  function countOccurrences(haystack, needle) {
+    if (!haystack || !needle) return 0;
+    let count = 0;
+    let pos = 0;
+    while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+      count++;
+      pos += needle.length;
     }
-    // 虚拟滚动导致头部裁剪时，用旧文本尾部定位新区域起点
-    const tail = beforeChatText.slice(-120);
-    const idx = tail.length >= 20 ? chatText.lastIndexOf(tail) : -1;
-    if (idx >= 0) return chatText.slice(idx + tail.length);
-    return chatText;
+    return count;
   }
 
-  function extractReplyAfterPrompt(chatText, beforeChatText, anchors) {
-    const region = extractNewRegion(chatText, beforeChatText);
+  function extractNewRegion(chatText, beforeChatText) {
+    if (!beforeChatText) return { region: chatText, matchedBoundary: true };
+    if (chatText.startsWith(beforeChatText)) {
+      return { region: chatText.slice(beforeChatText.length), matchedBoundary: true };
+    }
+    // 虚拟滚动或时间文案变化导致头部不匹配时，用旧文本尾部定位新区域起点
+    const tail = beforeChatText.slice(-120);
+    const idx = tail.length >= 20 ? chatText.lastIndexOf(tail) : -1;
+    if (idx >= 0) return { region: chatText.slice(idx + tail.length), matchedBoundary: true };
+    return { region: chatText, matchedBoundary: false };
+  }
+
+  function extractReplyAfterPrompt(chatText, beforeChatText, anchors, beforeAnchorCounts) {
+    const { region, matchedBoundary } = extractNewRegion(chatText, beforeChatText);
     for (const anchor of anchors) {
+      // 未能精确切出新区域时，要求该锚点出现次数严格大于发送前，防止误命中历史旧回复
+      if (!matchedBoundary && beforeAnchorCounts) {
+        const prevCount = beforeAnchorCounts.get(anchor) || 0;
+        if (countOccurrences(chatText, anchor) <= prevCount) continue;
+      }
       const idx = region.lastIndexOf(anchor);
       if (idx >= 0) {
         const tail = region.slice(idx + anchor.length);
@@ -589,10 +615,9 @@
     });
   }
 
-  function audioWidgetElements(chatRoot) {
-    const root = chatRoot || document.body;
-    return [...root.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')]
-      .filter((el) => !panel.contains(el));
+  function audioWidgetElements() {
+    return [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')]
+      .filter((el) => !panel.contains(el) && !el.closest("nav, aside"));
   }
 
   function extractAudioFromWidgets(indices, forceBytes = false) {
@@ -602,7 +627,7 @@
       const timer = setTimeout(() => {
         window.removeEventListener("muse-group-chat-extract-audio-result", onRes);
         resolve({ urls: [], blobs: [] });
-      }, 6000);
+      }, 8000);
       const onRes = (ev) => {
         if (!ev.detail || ev.detail.reqId !== reqId) return;
         clearTimeout(timer);
@@ -635,10 +660,13 @@
     });
   }
 
+  const CROSS_ORIGIN_SKIP_PAGE_FETCH_RE = /^https?:\/\/[^/]*\.metaaivm\.com\//i;
+
   async function captureMedia(chatRoot, beforeSrcs, sincePerfTime = 0, beforeAudioWidgetCount = 0) {
     const candidates = [];
     const seen = new Set();
     const out = [];
+    const deferredAudioFallbacks = [];
     for (const el of mediaElements(chatRoot)) {
       const src = mediaSrcOf(el);
       if (!src || beforeSrcs.has(src) || seen.has(src)) continue;
@@ -646,7 +674,7 @@
       candidates.push({ el, src, forcedKind: "" });
     }
     // 提取本次新出现的 Muse 自定义语音组件（hatch-chat-attachment-presentation-audio）
-    const allDocWidgets = [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')];
+    const allDocWidgets = audioWidgetElements();
     const debug = {
       ver: EXT_VERSION,
       newAudioWidgets: Math.max(0, allDocWidgets.length - beforeAudioWidgetCount),
@@ -690,13 +718,15 @@
       const kindHint = forcedKind || inferMediaKind(el, src, "");
       const name = src.split("/").pop().split("?")[0] || kindHint;
       try {
-        // 1. 尝试页面内直接 fetch（同源 / CORS 放行资源）
-        const blob = await fetchBlobSmart(src);
-        if (blob && blob.size > 0 && blob.size <= 25 * 1024 * 1024) {
-          const data_b64 = await blobToBase64(blob);
-          const mime = blob.type || (forcedKind === "audio" ? "audio/mpeg" : "application/octet-stream");
-          out.push({ kind: forcedKind || inferMediaKind(el, src, mime), mime, name, data_b64 });
-          continue;
+        // 1. 尝试页面内直接 fetch（跳过已知 CORS 必拒的跨源域名，避免白白重试）
+        if (!CROSS_ORIGIN_SKIP_PAGE_FETCH_RE.test(src)) {
+          const blob = await fetchBlobSmart(src);
+          if (blob && blob.size > 0 && blob.size <= 25 * 1024 * 1024) {
+            const data_b64 = await blobToBase64(blob);
+            const mime = blob.type || (forcedKind === "audio" ? "audio/mpeg" : "application/octet-stream");
+            out.push({ kind: forcedKind || inferMediaKind(el, src, mime), mime, name, data_b64 });
+            continue;
+          }
         }
         // 2. 跨域受保护资源（如 *.metaaivm.com 的语音/图片）：走 MV3 后台 Service Worker 无 CORS + 带 Cookie 下载
         if (/^https?:\/\//i.test(src)) {
@@ -708,14 +738,18 @@
             continue;
           }
           if (bg) debug.bgErrors.push(`${bg.status || bg.error || "fail"}`);
-          if (forcedKind === "audio") audioFailed = true;
-          // 3. 兜底交给本地 Python 中继下载
-          out.push({
-            kind: kindHint,
-            mime: forcedKind === "audio" ? "audio/mpeg" : "",
-            name,
-            source_url: src,
-          });
+          if (forcedKind === "audio") {
+            audioFailed = true;
+            // 暂缓放入 source_url，优先尝试第 4 层页面鉴权字节截获，避免重复语音与无谓后端下载超时
+            deferredAudioFallbacks.push({
+              kind: kindHint,
+              mime: "audio/mpeg",
+              name,
+              source_url: src,
+            });
+          } else {
+            out.push({ kind: kindHint, mime: "", name, source_url: src });
+          }
         }
       } catch { /* 抓不到的媒体跳过，不阻塞文字回复 */ }
     }
@@ -730,6 +764,10 @@
           out.push({ kind: "audio", mime: b.mime || "audio/mpeg", name, data_b64: b.data_b64 });
         }
       }
+    }
+    // 仅在第 4 层也未截获到字节时，才回退交给本地 Python 中继尝试下载
+    if (debug.hookBlobs === 0 && deferredAudioFallbacks.length > 0) {
+      out.push(...deferredAudioFallbacks);
     }
 
     debug.captured = out.length;
@@ -759,25 +797,33 @@
     const beforeMedia = new Set(
       mediaElements(chatRoot).map((el) => mediaSrcOf(el)).filter(Boolean)
     );
-    const beforeAudioWidgetCount = document.querySelectorAll(
-      '[data-testid="hatch-chat-attachment-presentation-audio"]'
-    ).length;
+    const beforeAudioWidgetCount = audioWidgetElements().length;
     const taskStartPerf = performance.now();
     const promptAnchors = buildPromptAnchors(task.prompt);
+    const beforeAnchorCounts = new Map(
+      promptAnchors.map((a) => [a, countOccurrences(beforeChatText, a)])
+    );
 
     setComposerText(composer, task.prompt);
-    await sleepFast(300);
+    await sleepFast(120);
     clickSend(composer);
-    // 发送成功后输入框会清空；没清空说明没点中，再试一次
-    await sleepFast(800);
-    if (composerValue(composer)) { clickSend(composer); await sleepFast(800); }
+    // 轮询输入框清空（通常 50~150ms 即清，不必死等 800ms）
+    for (let i = 0; i < 8 && composerValue(composer); i++) {
+      await sleepFast(100);
+    }
+    if (composerValue(composer)) {
+      clickSend(composer);
+      for (let i = 0; i < 8 && composerValue(composer); i++) {
+        await sleepFast(100);
+      }
+    }
     if (composerValue(composer)) {
       throw new Error("提示词填入了但没发出去：发送按钮没识别到，" +
                       "在扩展选项页填 sendSelector，或手动点一次发送");
     }
 
     setStatus(`${cfg.role} 已发送，等待回复…`);
-    const deadline = Date.now() + 230000;
+    const deadline = Date.now() + 290000;
     const needsHandoff = Array.isArray(task.queue) && task.queue.length > 0;
     const mayGenerateMedia =
       task.identity === "LAST" ||
@@ -785,18 +831,20 @@
       Boolean(task.parallel) ||
       (Array.isArray(task.bot_list) && task.bot_list.length <= 1);
 
-    // 使用 MutationObserver + 中继 2s SSE tick + 定时兜底，后台标签页不被 Chrome 60s 节流卡死
+    // 使用节流 MutationObserver + 中继 1s SSE tick + 定时兜底，后台标签页不被 Chrome 60s 节流卡死
     return await new Promise((resolve, reject) => {
       let settled = false;
       let last = "";
       let lastMediaCount = 0;
       let stableSince = Date.now();
       let checking = false;
+      let throttleTimer = null;
 
       const finish = async (result, err) => {
         if (settled) return;
         settled = true;
         currentCancelFn = null;
+        if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = null; }
         observer.disconnect();
         tickListeners.delete(check);
         clearInterval(timer);
@@ -827,7 +875,10 @@
         checking = true;
         try {
           if (Date.now() >= deadline) {
-            if (last) {
+            const hasHandoffAtTimeout = /\[\s*GROUPAI_HANDOFF\s*\]/.test(last);
+            if (needsHandoff && !hasHandoffAtTimeout) {
+              finish(null, new Error("等待 [GROUPAI_HANDOFF] 超时，未允许交棒"));
+            } else if (last) {
               finish(last, null);
             } else {
               finish(null, new Error("等待回复超时，请检查页面是否正常回复或在扩展选项页配置 messageSelector"));
@@ -846,10 +897,12 @@
             }
           }
 
-          // 策略 2：通用提示词尾锚点切片（仅在本次新增文本区域里、严格取刚发出提示词之后的新内容）
+          // 策略 2：通用提示词尾锚点切片（严格取刚发出提示词之后的新内容，杜绝误命中历史）
           if (!current) {
             const chatText = extractCleanChatText(chatRoot, composer);
-            const afterPrompt = extractReplyAfterPrompt(chatText, beforeChatText, promptAnchors);
+            const afterPrompt = extractReplyAfterPrompt(
+              chatText, beforeChatText, promptAnchors, beforeAnchorCounts
+            );
             if (afterPrompt && !looksLikePromptEcho(afterPrompt, task.prompt)) {
               current = afterPrompt;
             }
@@ -857,8 +910,7 @@
 
           const newAudioWidgets = Math.max(
             0,
-            document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]').length -
-              beforeAudioWidgetCount
+            audioWidgetElements().length - beforeAudioWidgetCount
           );
           const freshMediaCount = mediaElements(chatRoot)
             .filter((el) => !beforeMedia.has(mediaSrcOf(el))).length +
@@ -872,17 +924,24 @@
               lastMediaCount = freshMediaCount;
               stableSince = Date.now();
               setStatus(`${cfg.role} 接收回复中（${last.length} 字${freshMediaCount ? ` + ${freshMediaCount} 媒体` : ""}）…`);
-            } else if (generating && Date.now() - stableSince < 25000) {
-              // 仍在流式生成或调用工具（生图/语音），不提前截断（但最多等 25 秒无变化兜底防死等）
-              setStatus(`${cfg.role} 仍在生成/调用工具中（${last.length} 字）…`);
             } else {
               const hasHandoff = /\[\s*GROUPAI_HANDOFF\s*\]/.test(last);
-              if (needsHandoff && !hasHandoff) {
+              const idleMs = Date.now() - stableSince;
+              // 若非末位已完整稳定输出 [GROUPAI_HANDOFF] 超 3 秒，不被误判的 generating 拖死 18 秒
+              const stillBusyGenerating =
+                generating &&
+                idleMs < 18000 &&
+                !(needsHandoff && hasHandoff && idleMs >= 3000);
+              if (stillBusyGenerating) {
+                setStatus(`${cfg.role} 仍在生成/调用工具中（${last.length} 字）…`);
+              } else if (needsHandoff && !hasHandoff) {
                 // FIRST/MIDDLE 必须等到 [GROUPAI_HANDOFF] 才允许交棒，持续监听直到出现或全局超时/手动中断
                 setStatus(`${cfg.role} 已收到 ${last.length} 字，等待 [GROUPAI_HANDOFF]…`);
               } else {
-                const requiredStableMs = needsHandoff ? 3000 : (mayGenerateMedia ? 6000 : 3500);
-                if (Date.now() - stableSince >= requiredStableMs) {
+                const requiredStableMs = needsHandoff
+                  ? 1800
+                  : (mayGenerateMedia ? (freshMediaCount > 0 ? 2000 : 3500) : 2000);
+                if (idleMs >= requiredStableMs) {
                   finish(last, null);
                 }
               }
@@ -893,7 +952,15 @@
         }
       };
 
-      const observer = new MutationObserver(() => check());
+      const scheduleCheck = () => {
+        if (settled || throttleTimer) return;
+        throttleTimer = setTimeout(() => {
+          throttleTimer = null;
+          check();
+        }, 150);
+      };
+
+      const observer = new MutationObserver(() => scheduleCheck());
       observer.observe(chatRoot, { childList: true, subtree: true, characterData: true });
       tickListeners.add(check);
       const timer = setInterval(check, 1000);
@@ -901,48 +968,57 @@
     });
   }
 
-  // ---------- 中继连接（SSE 实时推任务 + 轮询兜底，防 Chrome 后台标签节流） ----------
+  // ---------- 中继连接（SSE 实时推任务为主；仅在 SSE 断线时降级轮询与心跳） ----------
+  const isStreamOpen = () => Boolean(taskStream && taskStream.readyState === EventSource.OPEN);
+
   async function tryFetchTask() {
-    if (busy || !onSideChat()) return;
+    if (busy || fetchingTask || !onSideChat()) return;
+    fetchingTask = true;
+    let task = null;
     try {
       const res = await fetch(
         `${cfg.relay}/next-task?role=${encodeURIComponent(cfg.role)}&client_id=${encodeURIComponent(CLIENT_ID)}&ver=${encodeURIComponent(EXT_VERSION)}`);
-      const { task } = await res.json();
-      if (!task) return;
-      busy = true;
-      const tag = task.is_initiator ? "（任务发起人）" : "";
-      setStatus(`${cfg.role}${tag} 正在回复… Agent 列表：` +
-                `[${(task.bot_list || []).join(", ")}]`);
-      try {
-        const { text, media, media_debug } = await runTask(task);
+      const data = await res.json();
+      task = data && data.task;
+    } catch {
+      /* 中继没开，静默重试 */
+    } finally {
+      fetchingTask = false;
+    }
+    if (!task || busy) return;
+    busy = true;
+    const tag = task.is_initiator ? "（任务发起人）" : "";
+    setStatus(`${cfg.role}${tag} 正在回复… Agent 列表：` +
+              `[${(task.bot_list || []).join(", ")}]`);
+    try {
+      const { text, media, media_debug } = await runTask(task);
+      await fetch(cfg.relay + "/reply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ task_id: task.task_id, role: cfg.role, text, media, media_debug }),
+      });
+      setStatus("");
+    } catch (err) {
+      if (err && err.isCancelled) {
+        busy = false;
+        setStatus("已手动中断");
+      } else {
+        const msg = String(err?.message || err);
+        busy = false;
+        setStatus("出错：" + msg);
+        // 上报 error 字段，触发中继真实故障跳过 / 末位接管机制，而非当成正常发言
         await fetch(cfg.relay + "/reply", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ task_id: task.task_id, role: cfg.role, text, media, media_debug }),
-        });
-        setStatus("");
-      } catch (err) {
-        if (err && err.isCancelled) {
-          busy = false;
-          setStatus("已手动中断");
-        } else {
-          const msg = String(err?.message || err);
-          busy = false;
-          setStatus("出错：" + msg);
-          // 上报 error 字段，触发中继真实故障跳过 / 末位接管机制，而非当成正常发言
-          await fetch(cfg.relay + "/reply", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: task.task_id, error: msg }),
-          }).catch(() => {});
-        }
-      } finally {
-        currentCancelFn = null;
-        busy = false;
-        // 若队列里还有下一条任务，立刻拉取
-        setTimeout(() => tryFetchTask(), 100);
+          body: JSON.stringify({ task_id: task.task_id, error: msg }),
+        }).catch(() => {});
       }
-    } catch { /* 中继没开，静默重试 */ }
+    } finally {
+      currentCancelFn = null;
+      busy = false;
+      // 若队列里还有下一条任务，立刻拉取
+      setTimeout(() => tryFetchTask(), 100);
+    }
   }
 
   function syncTaskStream() {
@@ -976,7 +1052,6 @@
         for (const fn of tickListeners) {
           try { fn(); } catch {}
         }
-        if (!busy) tryFetchTask();
       });
       es.onerror = () => {
         // 断线由 EventSource 自动重连；若关闭则下次 sync 重建
@@ -988,25 +1063,24 @@
     while (true) {
       syncTaskStream();
       if (!busy && onSideChat()) {
-        await tryFetchTask();
+        // SSE 连通期间由 ready/wakeup 实时触发，仅在 SSE 断线时降级轮询与保活
+        if (!isStreamOpen()) {
+          await tryFetchTask();
+          fetch(`${cfg.relay}/heartbeat?role=${encodeURIComponent(cfg.role)}&ver=${encodeURIComponent(EXT_VERSION)}`)
+            .catch(() => {});
+        }
       } else if (!busy) {
         setStatus(sideChatStatus());
       }
-      await sleep(2000);
+      await sleep(3000);
     }
   }
 
   chrome.storage.local.get(DEFAULTS, (loaded) => {
     cfg = { ...DEFAULTS, ...loaded };
+    cfg.relay = (cfg.relay || DEFAULTS.relay).replace(/\/+$/, "");
     $(".tr-role").textContent = "本机 Agent：" + cfg.role;
-    const heartbeat = () => {
-      syncTaskStream();
-      if (onSideChat())
-        fetch(`${cfg.relay}/heartbeat?role=${encodeURIComponent(cfg.role)}&ver=${encodeURIComponent(EXT_VERSION)}`)
-          .catch(() => {});
-    };
-    heartbeat();
-    setInterval(heartbeat, 3000);
+    syncTaskStream();
     pollTasks();
   });
 })();

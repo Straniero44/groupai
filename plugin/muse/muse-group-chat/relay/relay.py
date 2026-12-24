@@ -52,8 +52,8 @@ from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-REPLY_TIMEOUT = 240  # seconds to wait for one Muse reply
-ONLINE_WINDOW = 70   # seconds since last poll to count as online (tolerates background throttling)
+REPLY_TIMEOUT = 300  # seconds to wait for one Muse reply
+ONLINE_WINDOW = 25   # seconds since last poll to count as online (SSE streams stay online continuously)
 FORGET_AFTER = 120   # seconds offline before a role is forgotten entirely
 DISCONNECT_ABORT_GRACE = 8  # seconds after SSE drop before aborting in-flight task
 MENTION_RE = re.compile(r"@([A-Za-z0-9_\-\u4e00-\u9fff]+)")
@@ -85,6 +85,7 @@ class Room:
         self.turn_queue = queue.Queue()          # FIFO serial turn queue
         self._worker_started = False
         self.history_path = None                 # optional JSON file for persistent timeline
+        self._save_lock = threading.Lock()       # dedicated lock for disk persistence outside ROOM.lock
 
     def configure_history(self, path):
         self.history_path = path
@@ -100,24 +101,37 @@ class Room:
         except Exception:
             pass
 
-    def _save_history_locked(self):
-        if not self.history_path:
+    def _write_history(self, snapshot):
+        path = self.history_path
+        if not path:
             return
-        try:
-            parent = os.path.dirname(os.path.abspath(self.history_path))
-            os.makedirs(parent, exist_ok=True)
-            tmp = f"{self.history_path}.{os.getpid()}.tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"timeline": self.timeline}, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.history_path)
-        except Exception:
-            pass
+        with self._save_lock:
+            try:
+                parent = os.path.dirname(os.path.abspath(path))
+                os.makedirs(parent, exist_ok=True)
+                tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump({"timeline": snapshot}, f, ensure_ascii=False, indent=2)
+                for attempt in range(3):
+                    try:
+                        os.replace(tmp, path)
+                        break
+                    except PermissionError:
+                        if attempt < 2:
+                            time.sleep(0.05)
+                if os.path.exists(tmp):
+                    try:
+                        os.remove(tmp)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
 
     def clear_history(self, clear_media=True):
         with self.lock:
             self.timeline = []
-            self._save_history_locked()
             subs = list(self.subscribers)
+        self._write_history([])
         if clear_media and os.path.isdir(MEDIA_DIR):
             for name in os.listdir(MEDIA_DIR):
                 fp = os.path.join(MEDIA_DIR, name)
@@ -158,8 +172,9 @@ class Room:
               "media": media or [], "ts": int(time.time())}
         with self.lock:
             self.timeline.append(ev)
-            self._save_history_locked()
+            snapshot = list(self.timeline)
             subs = list(self.subscribers)
+        self._write_history(snapshot)
         for q in subs:
             q.put(("message", ev))
         return ev
@@ -182,12 +197,35 @@ class Room:
         for q in subs:
             q.put(("status", snapshot))
 
-    def register(self, role, version=""):
+    def _online_snapshot_locked(self):
+        now = time.time()
+        self.prune()
+        return {r: bool(self.task_streams.get(r)) or (now - ts < ONLINE_WINDOW)
+                for r, ts in self.online.items()}
+
+    def _broadcast_online(self):
         with self.lock:
-            self.online[role] = time.time()
+            snapshot = self._online_snapshot_locked()
+            subs = list(self.subscribers)
+        for q in subs:
+            q.put(("online", snapshot))
+
+    def register(self, role, version=""):
+        notify = False
+        with self.lock:
+            now = time.time()
+            prev_ts = self.online.get(role)
+            was_online = prev_ts is not None and (
+                bool(self.task_streams.get(role)) or (now - prev_ts < ONLINE_WINDOW)
+            )
+            self.online[role] = now
             self.known[role.lower()] = role
             if version:
                 self.versions[role] = version
+            if not was_online:
+                notify = True
+        if notify:
+            self._broadcast_online()
 
     def prune(self):
         now = time.time()
@@ -251,10 +289,11 @@ class Room:
                 if self.pending[r]:
                     self.pending[r].clear()
                     cancelled_any = True
-            # Wake up every blocked ask() with cancelled=True
+            # Wake up every blocked ask() with cancelled=True and clear replies map immediately
             reply_queues = list(self.replies.values())
             if reply_queues:
                 cancelled_any = True
+            self.replies.clear()
             # Notify all connected extension streams to abort runTask & click Stop
             all_streams = []
             for streams in self.task_streams.values():
@@ -317,11 +356,15 @@ class Room:
                 streams[:] = [(sq, cid) for sq, cid in streams if sq is not q]
             if streams is not None and not streams:
                 self.task_streams.pop(role, None)
-                # SSE 长连接断开后只留 4 秒重连宽限，避免关窗后假在线 70 秒
+                # SSE 长连接断开后只留 4 秒重连宽限，避免关窗后假在线
                 if role in self.online:
                     self.online[role] = min(
                         self.online[role], time.time() - ONLINE_WINDOW + 4
                     )
+                def _notify_offline_later():
+                    time.sleep(4.2)
+                    self._broadcast_online()
+                threading.Thread(target=_notify_offline_later, daemon=True).start()
             # If the disconnected client owned an in-flight task and has no remaining active stream,
             # schedule a short grace watchdog so browser crashes don't stall for 240s.
             cur = self.in_flight.get(role)
@@ -356,6 +399,7 @@ class Room:
                         self.task_streams.pop(role, None)
             if not self.task_streams.get(role) and role in self.online:
                 self.online[role] = 0
+        self._broadcast_online()
         self.abort_in_flight(
             role,
             "浏览器页面已关闭/刷新或解绑，任务中断",
@@ -408,7 +452,7 @@ def _download_source_url(url):
     try:
         import urllib.request
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=8) as resp:
             mime = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
             raw = resp.read(MEDIA_CAP + 1)
             if len(raw) > MEDIA_CAP:
@@ -418,7 +462,7 @@ def _download_source_url(url):
         return b"", ""
 
 
-def _sniff_media_mime(raw):
+def _sniff_media_mime(raw, kind_hint="", orig_mime=""):
     """Detect real MIME type from file header magic bytes for extensionless UUID URLs."""
     if not raw or len(raw) < 12:
         return ""
@@ -433,9 +477,13 @@ def _sniff_media_mime(raw):
     if raw[:4] == b"fLaC":
         return "audio/flac"
     if raw[4:8] == b"ftyp":
-        return "audio/mp4"
+        if kind_hint == "audio" or orig_mime.startswith("audio/"):
+            return "audio/mp4"
+        return "video/mp4"
     if raw[:4] == b"\x1a\x45\xdf\xa3":
-        return "audio/webm"
+        if kind_hint == "audio" or orig_mime.startswith("audio/"):
+            return "audio/webm"
+        return "video/webm"
     if raw[:8] == b"\x89PNG\r\n\x1a\n":
         return "image/png"
     if raw[:3] == b"\xff\xd8\xff":
@@ -451,6 +499,7 @@ def save_media(items):
     for it in items[:10]:
         raw = b""
         mime = str(it.get("mime") or "")
+        kind_hint = str(it.get("kind") or "")
         b64 = it.get("data_b64") or ""
         if b64:
             try:
@@ -465,15 +514,16 @@ def save_media(items):
             continue
         if hashlib.sha256(raw).hexdigest() in IGNORED_MEDIA_SHA256:
             continue
-        sniffed = _sniff_media_mime(raw)
+        sniffed = _sniff_media_mime(raw, kind_hint=kind_hint, orig_mime=mime)
         if sniffed and (not mime or mime == "application/octet-stream" or
-                        (sniffed.startswith("audio/") and not mime.startswith("audio/"))):
+                        (sniffed.startswith("audio/") and not mime.startswith(("audio/", "video/")))):
             mime = sniffed
         if not mime:
             mime = mimetypes.guess_type(str(it.get("name") or ""))[0] or "application/octet-stream"
         ext_map = {
             "audio/mpeg": ".mp3", "audio/ogg": ".ogg", "audio/wav": ".wav",
             "audio/mp4": ".m4a", "audio/webm": ".webm", "audio/flac": ".flac",
+            "video/mp4": ".mp4", "video/webm": ".webm",
             "image/webp": ".webp", "image/png": ".png", "image/jpeg": ".jpg",
         }
         ext = ext_map.get(mime) or mimetypes.guess_extension(mime) or \
@@ -716,7 +766,7 @@ def orchestrate(user_text):
         reply = ROOM.ask(role, single_prompt(role, cleaned),
                          {"role": role, "bot_list": targets,
                           "initiator": role, "is_initiator": True,
-                          "identity": "FIRST", "queue": []})
+                          "identity": "LAST", "queue": []})
         if reply and reply.get("cancelled"):
             ROOM.emit("系统", "已手动中断本轮任务。")
             return
@@ -884,19 +934,20 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw)
         elif u.path == "/state":
-            now = time.time()
+            lite = (qs.get("lite") or [""])[0] in ("1", "true")
             with ROOM.lock:
-                ROOM.prune()
-                online = {r: bool(ROOM.task_streams.get(r)) or (now - ts < ONLINE_WINDOW)
-                          for r, ts in ROOM.online.items()}
+                online = ROOM._online_snapshot_locked()
                 status = dict(ROOM.status)
                 versions = dict(ROOM.versions)
                 media_debug = dict(ROOM.last_media_debug)
                 handoff_debug = dict(ROOM.last_handoff_debug)
-            self._json({"timeline": ROOM.timeline, "online": online,
-                        "status": status, "versions": versions,
-                        "media_debug": media_debug, "handoff_debug": handoff_debug,
-                        "bots": sorted(online)})
+                timeline = None if lite else list(ROOM.timeline)
+            payload = {"online": online, "status": status, "versions": versions,
+                       "media_debug": media_debug, "handoff_debug": handoff_debug,
+                       "bots": sorted(online)}
+            if timeline is not None:
+                payload["timeline"] = timeline
+            self._json(payload)
         elif u.path.startswith("/media/"):
             name = os.path.basename(u.path)
             fpath = os.path.join(MEDIA_DIR, name)
@@ -967,6 +1018,7 @@ class Handler(BaseHTTPRequestHandler):
                 ROOM.subscribers.append(q)
                 backlog = list(ROOM.timeline)
                 cur_status = dict(ROOM.status)
+                cur_online = ROOM._online_snapshot_locked()
             self.send_response(200)
             self._cors()
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -976,12 +1028,15 @@ class Handler(BaseHTTPRequestHandler):
                 for ev in backlog:
                     self.wfile.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode())
                 self.wfile.write(f"event: status\ndata: {json.dumps(cur_status, ensure_ascii=False)}\n\n".encode())
+                self.wfile.write(f"event: online\ndata: {json.dumps(cur_online, ensure_ascii=False)}\n\n".encode())
                 self.wfile.flush()
                 while True:
                     try:
                         kind, payload = q.get(timeout=15)
                         if kind == "status":
                             self.wfile.write(f"event: status\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
+                        elif kind == "online":
+                            self.wfile.write(f"event: online\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
                         elif kind == "reset":
                             self.wfile.write(b"event: reset\ndata: {}\n\n")
                         else:
@@ -1011,13 +1066,13 @@ class Handler(BaseHTTPRequestHandler):
             ROOM.submit(str(data.get("text", "")))
             self._json({"ok": True})
         elif u.path == "/reply":
-            if data.get("role") and data.get("media_debug"):
-                with ROOM.lock:
-                    ROOM.last_media_debug[ROOM.canonical(str(data["role"]))] = data["media_debug"]
             ok = ROOM.deliver_reply(str(data.get("task_id", "")),
                                     str(data.get("text", "")),
                                     data.get("media") or [],
                                     error=data.get("error"))
+            if ok and data.get("role") and data.get("media_debug"):
+                with ROOM.lock:
+                    ROOM.last_media_debug[ROOM.canonical(str(data["role"]))] = data["media_debug"]
             self._json({"ok": ok})
         elif u.path == "/status":
             role = str(data.get("role", "")).strip()

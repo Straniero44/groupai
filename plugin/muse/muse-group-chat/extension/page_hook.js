@@ -7,12 +7,23 @@
   let captureActive = false;
   let capturedUrls = [];
   let capturedBlobs = [];
+  let onCaptureEvent = null;
   const blobUrlToData = new Map();
+  const MAX_BLOB_CACHE = 30;
+
+  function notifyCapture() {
+    if (onCaptureEvent) {
+      try { onCaptureEvent(); } catch {}
+    }
+  }
 
   function recordUrl(u) {
     if (!u || typeof u !== "string") return;
     if (!/^(https?:|blob:|\/api\/|\/files\/)/i.test(u)) return;
-    if (!capturedUrls.includes(u)) capturedUrls.push(u);
+    if (!capturedUrls.includes(u)) {
+      capturedUrls.push(u);
+      notifyCapture();
+    }
   }
 
   async function bufToBase64(buf) {
@@ -35,16 +46,21 @@
         mime: blob.type || "audio/mpeg",
         data_b64,
       });
+      notifyCapture();
     } catch {}
   }
 
-  // Track URL.createObjectURL for audio blobs
+  // Track URL.createObjectURL / revokeObjectURL for audio blobs (bounded FIFO cache to prevent leaks)
   const origCreateObjUrl = URL.createObjectURL.bind(URL);
   URL.createObjectURL = function (obj) {
     const u = origCreateObjUrl(obj);
     try {
       if (obj instanceof Blob && (!obj.type || obj.type.startsWith("audio/") || obj.type === "application/octet-stream")) {
         blobUrlToData.set(u, obj);
+        if (blobUrlToData.size > MAX_BLOB_CACHE) {
+          const oldest = blobUrlToData.keys().next().value;
+          blobUrlToData.delete(oldest);
+        }
         if (captureActive) {
           recordUrl(u);
           recordAudioBlob(obj, u);
@@ -53,12 +69,21 @@
     } catch {}
     return u;
   };
+  const origRevokeObjUrl = URL.revokeObjectURL.bind(URL);
+  URL.revokeObjectURL = function (u) {
+    blobUrlToData.delete(u);
+    return origRevokeObjUrl(u);
+  };
 
   // Hook window.Audio & HTMLMediaElement.prototype.play for silent lazy-audio capture
   const OrigAudio = window.Audio;
   if (typeof OrigAudio === "function") {
     window.Audio = function (src) {
-      if (captureActive && src) recordUrl(String(src));
+      if (captureActive && src) {
+        const s = String(src);
+        recordUrl(s);
+        if (blobUrlToData.has(s)) recordAudioBlob(blobUrlToData.get(s), s);
+      }
       const inst = new OrigAudio(src);
       if (captureActive) inst.muted = true;
       return inst;
@@ -70,7 +95,10 @@
   HTMLMediaElement.prototype.play = function (...args) {
     if (captureActive) {
       const s = this.currentSrc || this.src;
-      if (s) recordUrl(s);
+      if (s) {
+        recordUrl(s);
+        if (blobUrlToData.has(s)) recordAudioBlob(blobUrlToData.get(s), s);
+      }
       try {
         this.muted = true;
         this.pause();
@@ -87,7 +115,11 @@
       enumerable: srcDesc.enumerable,
       get: srcDesc.get,
       set(val) {
-        if (captureActive && val) recordUrl(String(val));
+        if (captureActive && val) {
+          const s = String(val);
+          recordUrl(s);
+          if (blobUrlToData.has(s)) recordAudioBlob(blobUrlToData.get(s), s);
+        }
         return srcDesc.set.call(this, val);
       },
     });
@@ -216,33 +248,60 @@
   }
 
   async function extractForWidget(widgetEl, forceCaptureBytes = false) {
-    // 1. Try zero-click React Fiber inspection first (unless caller asked for authenticated bytes)
-    if (!forceCaptureBytes) {
-      const fiberUrls = extractUrlsFromFiber(widgetEl);
-      if (fiberUrls.length > 0) return { urls: fiberUrls, blobs: [] };
+    // 1. Try zero-click React Fiber inspection first; if a cached blob: URL matches, return bytes immediately
+    const fiberUrls = extractUrlsFromFiber(widgetEl);
+    if (fiberUrls.length > 0) {
+      const cachedBlobs = [];
+      for (const u of fiberUrls) {
+        if (blobUrlToData.has(u)) {
+          const blob = blobUrlToData.get(u);
+          try {
+            if (blob && blob.size && blob.size <= 25 * 1024 * 1024) {
+              const data_b64 = await bufToBase64(await blob.arrayBuffer());
+              cachedBlobs.push({ url: u, mime: blob.type || "audio/mpeg", data_b64 });
+            }
+          } catch {}
+        }
+      }
+      if (!forceCaptureBytes || cachedBlobs.length > 0) {
+        return { urls: fiberUrls, blobs: cachedBlobs };
+      }
     }
 
     // 2. Silently click play button while Audio/fetch/XHR/createObjectURL hooks intercept & mute playback
     const playBtn = widgetEl.querySelector('button[aria-label*="播放"], button[aria-label*="Play" i], button');
-    if (!playBtn) return { urls: [], blobs: [] };
+    if (!playBtn) return { urls: fiberUrls, blobs: [] };
     capturedUrls = [];
     capturedBlobs = [];
     captureActive = true;
     try {
-      playBtn.click();
-      for (let i = 0; i < 20; i++) {
-        await new Promise((r) => setTimeout(r, 150));
-        if (capturedBlobs.length > 0) break;
-        if (!forceCaptureBytes && capturedUrls.length > 0) break;
-      }
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          onCaptureEvent = null;
+          resolve();
+        };
+        onCaptureEvent = () => {
+          if (capturedBlobs.length > 0) finish();
+          else if (!forceCaptureBytes && capturedUrls.length > 0) finish();
+        };
+        const timer = setTimeout(finish, 3500);
+        playBtn.click();
+        onCaptureEvent();
+      });
     } finally {
       captureActive = false;
+      onCaptureEvent = null;
       try {
         const pauseBtn = widgetEl.querySelector('button[aria-label*="暂停"], button[aria-label*="Pause" i]');
         if (pauseBtn) pauseBtn.click();
       } catch {}
     }
-    return { urls: [...capturedUrls], blobs: [...capturedBlobs] };
+    const mergedUrls = [...new Set([...fiberUrls, ...capturedUrls])];
+    return { urls: mergedUrls, blobs: [...capturedBlobs] };
   }
 
   window.addEventListener("muse-group-chat-extract-audio", async (ev) => {

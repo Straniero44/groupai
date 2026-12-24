@@ -412,9 +412,44 @@ def main():
         bots["agent_a"].reply_fn = None
         bots["agent_b"].reply_fn = None
 
-        print("ALL 13 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+        # 14) /state?lite=1 omits timeline & video/mp4 magic bytes are NOT misclassified as audio/mp4
+        lite = req("GET", "/state?lite=1")
+        assert "timeline" not in lite and "online" in lite and "status" in lite, lite
+
+        base_len = len(req("GET", "/state")["timeline"])
+        fake_mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00"
+        bots["agent_c"].reply_fn = None
+        # Directly test via agent_c single-chat reply with video/mp4 payload
+        orig_c_run = bots["agent_c"].reply_fn
+        req("GET", "/next-task?role=agent_video_test")
+        req("POST", "/message", {"text": "@agent_video_test 发个视频"})
+        vt = None
+        for _ in range(30):
+            vt = req("GET", "/next-task?role=agent_video_test")["task"]
+            if vt:
+                break
+            time.sleep(0.1)
+        assert vt, "agent_video_test must claim task"
+        req("POST", "/reply", {
+            "task_id": vt["task_id"],
+            "role": "agent_video_test",
+            "text": "视频好了",
+            "media": [{
+                "kind": "video",
+                "mime": "video/mp4",
+                "name": "clip.mp4",
+                "data_b64": base64.b64encode(fake_mp4).decode(),
+            }],
+        })
+        tl14 = wait_timeline(base_len + 2, timeout=5)
+        v_ev = [e for e in tl14[base_len:] if e["who"] == "agent_video_test"][-1]
+        assert v_ev["media"] and v_ev["media"][0]["mime"] == "video/mp4", v_ev
+        assert v_ev["media"][0]["kind"] == "video" and v_ev["media"][0]["url"].endswith(".mp4"), v_ev
+
+        print("ALL 14 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
               "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, "
-              "refresh/disconnect abort, persistent history+reset, manual /cancel, glued/raw handoff")
+              "refresh/disconnect abort, persistent history+reset, manual /cancel, glued/raw handoff, "
+              "lite state + video/mp4 mime")
     finally:
         for b in bots.values():
             b.stop_flag = True
