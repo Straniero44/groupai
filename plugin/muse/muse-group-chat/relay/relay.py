@@ -788,6 +788,11 @@ def run_chat_window(port):
               borderwidth=0, padx=18).pack(side="right", padx=(8, 0))
     entry.bind("<Return>", send)
     entry.focus_set()
+    # 防止从隐藏控制台/后台任务启动时首个窗口继承 Windows SW_HIDE 标志
+    root.withdraw()
+    root.update_idletasks()
+    root.deiconify()
+    root.lift()
     poll()
     root.mainloop()
 
