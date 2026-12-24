@@ -214,7 +214,7 @@ class Room:
             streams = [sq for sq, _ in self.task_streams.get(role, [])]
         self.set_status(role, f"等待 {role} 接单…")
         for sq in streams:
-            sq.put("wakeup")
+            sq.put(("wakeup", {}))
         try:
             return q.get(timeout=timeout)
         except queue.Empty:
@@ -228,6 +228,42 @@ class Room:
                 cur = self.in_flight.get(role)
                 if cur and cur.get("task_id") == task_id:
                     self.in_flight.pop(role, None)
+
+    def cancel_all(self):
+        """Immediately cancel all active/queued tasks and notify extensions to stop."""
+        cancelled_any = False
+        with self.lock:
+            # Drain queued future user turns
+            while True:
+                try:
+                    self.turn_queue.get_nowait()
+                    self.turn_queue.task_done()
+                    cancelled_any = True
+                except queue.Empty:
+                    break
+            # Clear pending per-role tasks
+            for r in list(self.pending.keys()):
+                if self.pending[r]:
+                    self.pending[r].clear()
+                    cancelled_any = True
+            # Wake up every blocked ask() with cancelled=True
+            reply_queues = list(self.replies.values())
+            if reply_queues:
+                cancelled_any = True
+            # Notify all connected extension streams to abort runTask & click Stop
+            all_streams = []
+            for streams in self.task_streams.values():
+                for sq, _ in streams:
+                    all_streams.append(sq)
+            self.in_flight.clear()
+            roles_with_status = list(self.status.keys())
+        for rq in reply_queues:
+            rq.put({"cancelled": True, "text": "", "media": []})
+        for sq in all_streams:
+            sq.put(("cancel", {}))
+        for r in roles_with_status:
+            self.set_status(r, "")
+        return cancelled_any
 
     def abort_in_flight(self, role, reason, expected_client_id=None, expected_task_id=None):
         """Immediately fail an in-flight task when its browser tab refreshes, unbinds, or disconnects."""
@@ -263,7 +299,7 @@ class Room:
                 abort_reason = "页面已刷新，旧任务已中断"
             self.task_streams[role].append((q, client_id))
             if self.pending[role]:
-                q.put("wakeup")
+                q.put(("wakeup", {}))
         if abort_tid:
             self.abort_in_flight(role, abort_reason, expected_task_id=abort_tid)
         return q
@@ -593,11 +629,15 @@ def orchestrate(user_text):
 
     if PARALLEL_RE.search(text):
         ROOM.emit("系统", f"并行豁免：{', '.join(targets)} 各自独立执行。")
+        cancelled_flag = [False]
 
         def run(role):
             reply = ROOM.ask(role, parallel_prompt(role, cleaned),
                              {"role": role, "bot_list": targets,
                               "initiator": targets[0], "parallel": True})
+            if reply and reply.get("cancelled"):
+                cancelled_flag[0] = True
+                return
             err = _reply_failure_reason(reply)
             if err:
                 ROOM.emit("系统", f"{role} {err}。")
@@ -611,6 +651,8 @@ def orchestrate(user_text):
             t.start()
         for t in threads:
             t.join()
+        if cancelled_flag[0]:
+            ROOM.emit("系统", "已手动中断本轮任务。")
         return
 
     if len(targets) == 1:
@@ -619,6 +661,9 @@ def orchestrate(user_text):
                          {"role": role, "bot_list": targets,
                           "initiator": role, "is_initiator": True,
                           "identity": "FIRST", "queue": []})
+        if reply and reply.get("cancelled"):
+            ROOM.emit("系统", "已手动中断本轮任务。")
+            return
         err = _reply_failure_reason(reply)
         if err:
             ROOM.emit("系统", f"{role} {err}（请检查旁路聊天绑定或选择器设置）。")
@@ -650,6 +695,9 @@ def orchestrate(user_text):
             prompt_for(role, cleaned, active_list, previous, carried, fault_note),
             meta,
         )
+        if reply and reply.get("cancelled"):
+            ROOM.emit("系统", "已手动中断本轮任务。")
+            return
         fault_note = ""
         remaining.pop(0)
         err = _reply_failure_reason(reply)
@@ -687,6 +735,9 @@ def orchestrate(user_text):
                         ),
                         tk_meta,
                     )
+                    if tk_reply and tk_reply.get("cancelled"):
+                        ROOM.emit("系统", "已手动中断本轮任务。")
+                        return
                     tk_err = _reply_failure_reason(tk_reply)
                     if tk_err:
                         ROOM.emit("系统", f"{fallback_role} 接管 LAST 失败（{tk_err}），本轮无成员接管生图。")
@@ -820,9 +871,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 while True:
                     try:
-                        q.get(timeout=1)
+                        ev_name, ev_data = q.get(timeout=1)
                         ROOM.register(role)
-                        self.wfile.write(b"event: wakeup\ndata: {}\n\n")
+                        self.wfile.write(
+                            f"event: {ev_name}\ndata: {json.dumps(ev_data, ensure_ascii=False)}\n\n".encode()
+                        )
                     except queue.Empty:
                         ROOM.register(role)
                         self.wfile.write(b"event: tick\ndata: {}\n\n")
@@ -902,6 +955,9 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/reset":
             ROOM.clear_history(clear_media=bool(data.get("clear_media", True)))
             self._json({"ok": True})
+        elif u.path == "/cancel":
+            cancelled = ROOM.cancel_all()
+            self._json({"ok": True, "cancelled": cancelled})
         else:
             self._json({"error": "not found"}, 404)
 

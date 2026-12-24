@@ -348,8 +348,34 @@ def main():
                 p2.terminate()
                 p2.wait(timeout=3)
 
-        print("ALL 11 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
-              "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, refresh/disconnect abort, persistent history+reset")
+        # 12) manual /cancel immediately interrupts a stuck/slow round without cascading to next agent
+        bots["agent_a"].delay_sec = 6.0
+        bots["agent_b"].delay_sec = 6.0
+        base_len = len(req("GET", "/state")["timeline"])
+        a_before = len(bots["agent_a"].tasks)
+        b_before = len(bots["agent_b"].tasks)
+        req("POST", "/message", {"text": "@agent_a @agent_b 测手动中断任务"})
+        time.sleep(0.5)
+        t_cancel = time.time()
+        c_res = req("POST", "/cancel", {})
+        assert c_res.get("ok") is True and c_res.get("cancelled") is True, c_res
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            seg = req("GET", "/state")["timeline"][base_len:]
+            if any("手动中断" in e["text"] for e in seg if e["kind"] == "system"):
+                break
+            time.sleep(0.1)
+        seg = req("GET", "/state")["timeline"][base_len:]
+        assert time.time() - t_cancel < 4, "Manual /cancel must abort immediately"
+        assert any("手动中断" in e["text"] for e in seg if e["kind"] == "system"), seg
+        # At most 1 agent (FIRST) received the task before cancel; the 2nd agent must NOT be dispatched
+        dispatched = (len(bots["agent_a"].tasks) - a_before) + (len(bots["agent_b"].tasks) - b_before)
+        assert dispatched <= 1, f"Second agent must not be dispatched after cancel (got {dispatched})"
+        bots["agent_a"].delay_sec = 0.0
+        bots["agent_b"].delay_sec = 0.0
+
+        print("ALL 12 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+              "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, refresh/disconnect abort, persistent history+reset, manual /cancel")
     finally:
         for b in bots.values():
             b.stop_flag = True

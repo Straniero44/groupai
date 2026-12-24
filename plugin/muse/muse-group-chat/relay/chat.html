@@ -175,6 +175,23 @@
   }
   #liveBar .live-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #liveBar .live-elapsed { color: #93c5fd; font-variant-numeric: tabular-nums; font-size: 12px; }
+  .cancel-btn {
+    border: 1px solid rgba(239, 68, 68, 0.55);
+    background: rgba(239, 68, 68, 0.2);
+    color: #fecaca;
+    border-radius: 8px;
+    padding: 4px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    flex-shrink: 0;
+    transition: all .15s ease;
+  }
+  .cancel-btn:hover {
+    background: rgba(239, 68, 68, 0.38);
+    color: #fff;
+  }
 
   /* Timeline */
   #msgs {
@@ -432,6 +449,7 @@
   <span class="pulse"></span>
   <span id="liveText" class="live-text"></span>
   <span id="liveElapsed" class="live-elapsed"></span>
+  <button id="cancelBtn" class="cancel-btn" title="立即中断当前卡住或进行中的任务">■ 中断</button>
 </div>
 
 <footer>
@@ -706,6 +724,13 @@ async function send() {
 }
 
 document.getElementById("send").onclick = send;
+document.getElementById("cancelBtn").onclick = async () => {
+  await fetch("/cancel", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  }).catch(() => {});
+};
 document.getElementById("resetBtn").onclick = async () => {
   if (!confirm("确定清空全部群聊历史记录和已缓存的媒体吗？清空后不可恢复。")) return;
   await fetch("/reset", {

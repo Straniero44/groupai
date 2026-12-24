@@ -19,6 +19,7 @@
   let cfg = { ...DEFAULTS };
   const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let busy = false;
+  let currentCancelFn = null;
   let taskStream = null;
   let taskStreamUrl = "";
   const tickListeners = new Set();
@@ -27,7 +28,7 @@
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
-    <div class="tr-head"><span>多人群聊 v0.6.6</span><span class="tr-role"></span>
+    <div class="tr-head"><span>多人群聊 v0.6.7</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
@@ -445,17 +446,20 @@
     return "";
   }
 
-  function isGenerating(composer, chatRoot) {
+  function findStopButton(composer) {
     const cr = composer ? composer.getBoundingClientRect() : null;
-    if (cr && cr.height > 0) {
-      const stopBtns = [...document.querySelectorAll("button")].filter((b) => {
-        if (!isVisible(b) || b.disabled) return false;
-        const r = b.getBoundingClientRect();
-        const nearComposer = r.top >= cr.top - 40 && r.bottom <= cr.bottom + 100;
-        return nearComposer && /\bstop(\s+generating)?\b|停止生成|停止回复|中止生成/i.test(buttonHint(b));
-      });
-      if (stopBtns.length) return true;
-    }
+    if (!cr || cr.height <= 0) return null;
+    const stopBtns = [...document.querySelectorAll("button")].filter((b) => {
+      if (!isVisible(b) || b.disabled) return false;
+      const r = b.getBoundingClientRect();
+      const nearComposer = r.top >= cr.top - 40 && r.bottom <= cr.bottom + 100;
+      return nearComposer && /\bstop(\s+generating)?\b|停止生成|停止回复|中止生成/i.test(buttonHint(b));
+    });
+    return stopBtns[0] || null;
+  }
+
+  function isGenerating(composer, chatRoot) {
+    if (findStopButton(composer)) return true;
     const root = chatRoot || document.body;
     const streamingEl = root.querySelector(
       '[data-streaming="true"], [data-status="streaming"]'
@@ -680,6 +684,7 @@
       const finish = async (result, err) => {
         if (settled) return;
         settled = true;
+        currentCancelFn = null;
         observer.disconnect();
         tickListeners.delete(check);
         clearInterval(timer);
@@ -693,6 +698,16 @@
             resolve({ text: result, media: [] });
           }
         }
+      };
+
+      currentCancelFn = () => {
+        try {
+          const stopBtn = findStopButton(composer);
+          if (stopBtn) realClick(stopBtn);
+        } catch {}
+        const err = new Error("CANCELLED");
+        err.isCancelled = true;
+        finish(null, err);
       };
 
       const check = () => {
@@ -785,15 +800,20 @@
         });
         setStatus("");
       } catch (err) {
-        const msg = String(err?.message || err);
-        setStatus("出错：" + msg);
-        // 上报 error 字段，触发中继真实故障跳过 / 末位接管机制，而非当成正常发言
-        await fetch(cfg.relay + "/reply", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ task_id: task.task_id, error: msg }),
-        }).catch(() => {});
+        if (err && err.isCancelled) {
+          setStatus("已手动中断");
+        } else {
+          const msg = String(err?.message || err);
+          setStatus("出错：" + msg);
+          // 上报 error 字段，触发中继真实故障跳过 / 末位接管机制，而非当成正常发言
+          await fetch(cfg.relay + "/reply", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ task_id: task.task_id, error: msg }),
+          }).catch(() => {});
+        }
       } finally {
+        currentCancelFn = null;
         busy = false;
         // 若队列里还有下一条任务，立刻拉取
         setTimeout(() => tryFetchTask(), 100);
@@ -825,6 +845,9 @@
       taskStream = es;
       es.addEventListener("ready", () => tryFetchTask());
       es.addEventListener("wakeup", () => tryFetchTask());
+      es.addEventListener("cancel", () => {
+        if (currentCancelFn) currentCancelFn();
+      });
       es.addEventListener("tick", () => {
         for (const fn of tickListeners) {
           try { fn(); } catch {}
