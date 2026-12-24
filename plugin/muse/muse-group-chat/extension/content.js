@@ -26,7 +26,7 @@
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
-    <div class="tr-head"><span>多人群聊 v0.6.2</span><span class="tr-role"></span>
+    <div class="tr-head"><span>多人群聊 v0.6.3</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
@@ -439,57 +439,142 @@
     });
   }
 
-  function mediaElements(chatRoot) {
-    const root = chatRoot || document.body;
-    return [...root.querySelectorAll("img, audio, video")]
-      .filter((el) => {
-        if (panel.contains(el)) return false;
-        if (el.closest("nav, aside")) return false;
-        const src = el.currentSrc || el.src;
-        if (!src || src.startsWith("data:image/svg")) return false;
-        if (el.tagName === "IMG") {
-          const alt = (el.getAttribute("alt") || "").trim();
-          if (/^(file|document|attachment|icon|avatar|文件|图标|头像)$/i.test(alt)) {
-            return false;
-          }
-          // 优先检查页面实际渲染尺寸（过滤 Muse 文件附件的 3D 文档小图标）
-          const r = el.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0 && r.width <= 96 && r.height <= 96) {
-            return false;
-          }
-          const nw = el.naturalWidth || 0;
-          const nh = el.naturalHeight || 0;
-          if (nw > 0 && nh > 0 && nw < 96 && nh < 96) return false;
-        }
-        return true;
-      });
+  const MEDIA_URL_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|mp3|wav|ogg|m4a|opus|aac|flac|mp4|webm|mov)(\?|$)/i;
+
+  function mediaSrcOf(el) {
+    if (!el) return "";
+    if (el.tagName === "A") return el.href || "";
+    const direct = el.currentSrc || el.src || el.getAttribute("data-src") || "";
+    if (direct) return direct;
+    const srcChild = el.querySelector && el.querySelector("source[src]");
+    return srcChild ? (srcChild.src || srcChild.getAttribute("src") || "") : "";
   }
 
-  async function captureMedia(chatRoot, beforeSrcs) {
-    const fresh = mediaElements(chatRoot)
-      .filter((el) => !beforeSrcs.has(el.currentSrc || el.src))
-      .slice(0, 10);
+  function inferMediaKind(el, src, mime) {
+    if (mime) {
+      if (mime.startsWith("image/")) return "image";
+      if (mime.startsWith("audio/")) return "audio";
+      if (mime.startsWith("video/")) return "video";
+    }
+    if (el) {
+      if (el.tagName === "IMG") return "image";
+      if (el.tagName === "AUDIO") return "audio";
+      if (el.tagName === "VIDEO") return "video";
+    }
+    if (/\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(src || "")) return "audio";
+    if (/\.(mp4|webm|mov)(\?|$)/i.test(src || "")) return "video";
+    if (/\.(png|jpe?g|webp|gif|bmp)(\?|$)/i.test(src || "")) return "image";
+    return "file";
+  }
+
+  function mediaElements(chatRoot) {
+    const root = chatRoot || document.body;
+    const found = [];
+    const seenSrc = new Set();
+    for (const el of root.querySelectorAll("img, audio, video, a[href]")) {
+      if (panel.contains(el)) continue;
+      if (el.closest("nav, aside")) continue;
+      const src = mediaSrcOf(el);
+      if (!src || src.startsWith("data:image/svg") || seenSrc.has(src)) continue;
+      if (el.tagName === "A") {
+        if (!MEDIA_URL_EXT_RE.test(src) && !el.hasAttribute("download")) continue;
+      } else if (el.tagName === "IMG") {
+        const alt = (el.getAttribute("alt") || "").trim();
+        if (/^(file|document|attachment|icon|avatar|文件|图标|头像)$/i.test(alt)) {
+          continue;
+        }
+        // 优先检查页面实际渲染尺寸（过滤 Muse 文件附件的 3D 文档小图标）
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.width <= 96 && r.height <= 96) {
+          continue;
+        }
+        const nw = el.naturalWidth || 0;
+        const nh = el.naturalHeight || 0;
+        if (nw > 0 && nh > 0 && nw < 96 && nh < 96) continue;
+      }
+      seenSrc.add(src);
+      found.push(el);
+    }
+    return found;
+  }
+
+  function recentPerfAudioUrls(sincePerfTime, beforeSrcs) {
+    try {
+      const entries = performance.getEntriesByType("resource") || [];
+      const urls = [];
+      for (const e of entries) {
+        if (e.startTime < sincePerfTime) continue;
+        const u = e.name || "";
+        if (!u || beforeSrcs.has(u) || u.startsWith(cfg.relay)) continue;
+        if (/\.(mp3|wav|ogg|m4a|opus|aac|flac|mp4|webm)(\?|$)/i.test(u) ||
+            /\/(tts|audio|voice)\b/i.test(u)) {
+          urls.push(u);
+        }
+      }
+      return [...new Set(urls)];
+    } catch {
+      return [];
+    }
+  }
+
+  async function fetchBlobSmart(src) {
+    // 1. 先带登录态拉取（适用于 muse.ai 同源受保护资源）
+    try {
+      const r1 = await fetch(src, { credentials: "include" });
+      if (r1.ok) return await r1.blob();
+    } catch { /* fall through */ }
+    // 2. 不带 cookie 重试（适用于带 Access-Control-Allow-Origin: * 的对象存储/CDN 签名 URL）
+    try {
+      const r2 = await fetch(src, { credentials: "omit" });
+      if (r2.ok) return await r2.blob();
+    } catch { /* fall through */ }
+    return null;
+  }
+
+  async function blobToBase64(blob) {
+    return await new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result).split(",")[1]);
+      fr.onerror = reject;
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  async function captureMedia(chatRoot, beforeSrcs, sincePerfTime = 0) {
+    const candidates = [];
+    const seen = new Set();
+    for (const el of mediaElements(chatRoot)) {
+      const src = mediaSrcOf(el);
+      if (!src || beforeSrcs.has(src) || seen.has(src)) continue;
+      seen.add(src);
+      candidates.push({ el, src });
+    }
+    for (const src of recentPerfAudioUrls(sincePerfTime, beforeSrcs)) {
+      if (seen.has(src)) continue;
+      seen.add(src);
+      candidates.push({ el: null, src });
+    }
+
     const out = [];
-    for (const el of fresh) {
+    for (const { el, src } of candidates.slice(0, 10)) {
+      const name = src.split("/").pop().split("?")[0] || inferMediaKind(el, src, "");
       try {
-        const src = el.currentSrc || el.src;
-        const resp = await fetch(src, { credentials: "include" });
-        const blob = await resp.blob();
-        if (!blob.size || blob.size > 25 * 1024 * 1024) continue;
-        const data_b64 = await new Promise((resolve, reject) => {
-          const fr = new FileReader();
-          fr.onload = () => resolve(String(fr.result).split(",")[1]);
-          fr.onerror = reject;
-          fr.readAsDataURL(blob);
-        });
-        const kind = el.tagName === "IMG" ? "image"
-          : el.tagName === "AUDIO" ? "audio" : "video";
-        out.push({
-          kind,
-          mime: blob.type || "application/octet-stream",
-          name: src.split("/").pop().split("?")[0] || kind,
-          data_b64,
-        });
+        const blob = await fetchBlobSmart(src);
+        if (blob && blob.size > 0 && blob.size <= 25 * 1024 * 1024) {
+          const data_b64 = await blobToBase64(blob);
+          const mime = blob.type || "application/octet-stream";
+          out.push({ kind: inferMediaKind(el, src, mime), mime, name, data_b64 });
+          continue;
+        }
+        // 3. 若浏览器跨域拦死但已是 https/http 签名直链，交给本地 Python 中继无 CORS 兜底下载
+        if (/^https?:\/\//i.test(src)) {
+          out.push({
+            kind: inferMediaKind(el, src, ""),
+            mime: "",
+            name,
+            source_url: src,
+          });
+        }
       } catch { /* 抓不到的媒体跳过，不阻塞文字回复 */ }
     }
     return out;
@@ -516,8 +601,9 @@
       : "";
     const beforeChatText = extractCleanChatText(chatRoot, composer);
     const beforeMedia = new Set(
-      mediaElements(chatRoot).map((el) => el.currentSrc || el.src)
+      mediaElements(chatRoot).map((el) => mediaSrcOf(el)).filter(Boolean)
     );
+    const taskStartPerf = performance.now();
     const promptAnchors = buildPromptAnchors(task.prompt);
 
     setComposerText(composer, task.prompt);
@@ -558,7 +644,7 @@
           reject(err);
         } else {
           try {
-            const media = await captureMedia(chatRoot, beforeMedia);
+            const media = await captureMedia(chatRoot, beforeMedia, taskStartPerf);
             resolve({ text: result, media });
           } catch {
             resolve({ text: result, media: [] });
@@ -600,7 +686,8 @@
           }
 
           const freshMediaCount = mediaElements(chatRoot)
-            .filter((el) => !beforeMedia.has(el.currentSrc || el.src)).length;
+            .filter((el) => !beforeMedia.has(mediaSrcOf(el))).length +
+            recentPerfAudioUrls(taskStartPerf, beforeMedia).length;
           const generating = isGenerating(composer, chatRoot);
 
           if (current || freshMediaCount > 0) {

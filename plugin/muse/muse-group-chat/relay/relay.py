@@ -203,25 +203,56 @@ IGNORED_MEDIA_SHA256 = {
 }
 
 
+def _download_source_url(url):
+    """Fallback backend download for signed CDN/S3 media URLs blocked by browser CORS."""
+    if not isinstance(url, str) or not re.match(r"^https?://", url, re.IGNORECASE):
+        return b"", ""
+    try:
+        import urllib.request
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            mime = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
+            raw = resp.read(MEDIA_CAP + 1)
+            if len(raw) > MEDIA_CAP:
+                return b"", ""
+            return raw, mime
+    except Exception:
+        return b"", ""
+
+
 def save_media(items):
-    """Save base64 media from a reply; return [{kind, mime, name, url}]."""
+    """Save base64 or backend-fetched media from a reply; return [{kind, mime, name, url}]."""
     saved = []
     for it in items[:10]:
-        try:
-            raw = base64.b64decode(it.get("data_b64", ""), validate=True)
-        except Exception:
-            continue
+        raw = b""
+        mime = str(it.get("mime") or "")
+        b64 = it.get("data_b64") or ""
+        if b64:
+            try:
+                raw = base64.b64decode(b64, validate=True)
+            except Exception:
+                raw = b""
+        elif it.get("source_url"):
+            raw, dl_mime = _download_source_url(it.get("source_url"))
+            if dl_mime and (not mime or mime == "application/octet-stream"):
+                mime = dl_mime
         if not raw or len(raw) > MEDIA_CAP:
             continue
         if hashlib.sha256(raw).hexdigest() in IGNORED_MEDIA_SHA256:
             continue
-        mime = str(it.get("mime") or "application/octet-stream")
-        ext = mimetypes.guess_extension(mime) or ".bin"
+        if not mime:
+            mime = mimetypes.guess_type(str(it.get("name") or ""))[0] or "application/octet-stream"
+        ext = mimetypes.guess_extension(mime) or pathlib.Path(str(it.get("name") or "")).suffix or ".bin"
         name = uuid.uuid4().hex[:12] + ext
         os.makedirs(MEDIA_DIR, exist_ok=True)
         with open(os.path.join(MEDIA_DIR, name), "wb") as f:
             f.write(raw)
-        saved.append({"kind": str(it.get("kind") or "file"), "mime": mime,
+        kind = str(it.get("kind") or "")
+        if not kind:
+            kind = "image" if mime.startswith("image/") else \
+                "audio" if mime.startswith("audio/") else \
+                "video" if mime.startswith("video/") else "file"
+        saved.append({"kind": kind, "mime": mime,
                       "name": str(it.get("name") or name),
                       "url": f"/media/{name}"})
     return saved
