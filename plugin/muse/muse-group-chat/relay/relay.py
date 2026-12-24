@@ -943,7 +943,13 @@ class Handler(BaseHTTPRequestHandler):
             role = str(data.get("role", "")).strip()
             if not role:
                 return self._json({"error": "role required"}, 400)
-            ROOM.set_status(role, str(data.get("detail", "")).strip())
+            detail = str(data.get("detail", "")).strip()
+            canon = ROOM.canonical(role)
+            with ROOM.lock:
+                has_active = canon in ROOM.in_flight or bool(ROOM.pending.get(canon))
+            # 仅当该角色仍有在途任务时才接受非空进度上报，防止中断/完成后延迟请求复活计时器
+            if not detail or has_active:
+                ROOM.set_status(canon, detail)
             self._json({"ok": True})
         elif u.path == "/offline":
             qs = parse_qs(u.query)

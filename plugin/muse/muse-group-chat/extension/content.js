@@ -28,7 +28,7 @@
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
-    <div class="tr-head"><span>多人群聊 v0.6.7</span><span class="tr-role"></span>
+    <div class="tr-head"><span>多人群聊 v0.6.8</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
@@ -801,9 +801,11 @@
         setStatus("");
       } catch (err) {
         if (err && err.isCancelled) {
+          busy = false;
           setStatus("已手动中断");
         } else {
           const msg = String(err?.message || err);
+          busy = false;
           setStatus("出错：" + msg);
           // 上报 error 字段，触发中继真实故障跳过 / 末位接管机制，而非当成正常发言
           await fetch(cfg.relay + "/reply", {

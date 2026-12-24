@@ -371,6 +371,9 @@ def main():
         # At most 1 agent (FIRST) received the task before cancel; the 2nd agent must NOT be dispatched
         dispatched = (len(bots["agent_a"].tasks) - a_before) + (len(bots["agent_b"].tasks) - b_before)
         assert dispatched <= 1, f"Second agent must not be dispatched after cancel (got {dispatched})"
+        # A stale POST /status after cancel must NOT resurrect the live timer/status bar!
+        req("POST", "/status", {"role": "agent_a", "detail": "已手动中断"})
+        assert req("GET", "/state").get("status") == {}, "Stale /status after cancel must be ignored"
         bots["agent_a"].delay_sec = 0.0
         bots["agent_b"].delay_sec = 0.0
 
