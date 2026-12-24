@@ -80,6 +80,7 @@ class Room:
         self.known = {}                          # lower name -> canonical role
         self.status = {}                         # role -> {detail, ts} (live busy status)
         self.last_media_debug = {}               # role -> last media capture debug info
+        self.last_handoff_debug = {}             # role -> last handoff parse debug info
         self.task_streams = defaultdict(list)    # role -> [(queue.Queue, client_id)]
         self.turn_queue = queue.Queue()          # FIFO serial turn queue
         self._worker_started = False
@@ -528,17 +529,29 @@ def split_handoff(reply):
     return visible, handoff.strip()
 
 
+HANDOFF_INLINE_KEY_RE = re.compile(
+    r"(?<!\n)(?:^|\s|\*{0,2})\b(" + "|".join(HANDOFF_FIELDS) + r")\*{0,2}\s*[:：]",
+    re.IGNORECASE,
+)
+
+
 def parse_handoff(block):
-    """Parse single-line and multi-line YAML-like fields from [GROUPAI_HANDOFF]."""
+    """Parse single-line, multi-line, bolded, or inline-glued fields from [GROUPAI_HANDOFF]."""
+    if not block:
+        return {}
+    # Normalize cases where DOM text extraction glued multiple fields onto one line
+    normalized = re.sub(r"^\[\s*GROUPAI_HANDOFF\s*\]\s*", "", block.strip())
+    normalized = HANDOFF_INLINE_KEY_RE.sub(lambda m: f"\n{m.group(1).lower()}: ", normalized)
+
     buckets = {}
     current_key = None
-    for raw_line in block.splitlines():
+    for raw_line in normalized.splitlines():
         stripped = raw_line.strip()
         if not stripped or stripped == "[GROUPAI_HANDOFF]" or stripped.startswith("```"):
             continue
-        m = re.match(r"^\s*(\w+)\s*[:：]\s*(.*)$", raw_line)
-        if m and m.group(1) in HANDOFF_FIELDS:
-            current_key = m.group(1)
+        m = re.match(r"^\s*(?:[-*•]\s*)?\*{0,2}(\w+)\*{0,2}\s*[:：]\s*(.*)$", raw_line)
+        if m and m.group(1).lower() in HANDOFF_FIELDS:
+            current_key = m.group(1).lower()
             val = m.group(2).strip()
             buckets[current_key] = [val] if val else []
         elif current_key is not None:
@@ -567,14 +580,16 @@ def _append_carried_lines(lines, carried):
     present = [(k, carried[k]) for k in (
         "task_plan", "prev_turns", "handoff", "prompt_parts", "shared_snapshot")
         if carried.get(k)]
-    if not present:
-        return
-    lines.append("前序接力字段（内部协议，不给用户看）：")
-    for k, val in present:
-        if "\n" in val:
-            lines.append(f"{k}:\n{val}")
-        else:
-            lines.append(f"{k}: {val}")
+    if present:
+        lines.append("前序接力字段（内部协议，不给用户看）：")
+        for k, val in present:
+            if "\n" in val:
+                lines.append(f"{k}:\n{val}")
+            else:
+                lines.append(f"{k}: {val}")
+    elif carried.get("_raw_handoff"):
+        lines.append("前序接力字段（内部协议，不给用户看）：")
+        lines.append(carried["_raw_handoff"])
 
 
 def prompt_for(role, user_text, bot_list, previous, carried, note=""):
@@ -795,10 +810,23 @@ def orchestrate(user_text):
         ROOM.emit(role, visible, reply["media"])
         previous.append((role, visible, handoff))
         fields = parse_handoff(handoff)
+        with ROOM.lock:
+            ROOM.last_handoff_debug[role] = {
+                "raw_len": len(handoff),
+                "parsed_keys": sorted(fields.keys()),
+                "preview": handoff[:240],
+            }
+        updated_any = False
         for k in ("task_plan", "prev_turns", "handoff", "prompt_parts",
                   "shared_snapshot"):
             if fields.get(k):
                 carried[k] = fields[k]
+                updated_any = True
+        if updated_any:
+            carried.pop("_raw_handoff", None)
+        elif handoff:
+            # Never silently drop a non-empty [GROUPAI_HANDOFF] block even if keys weren't parsed
+            carried["_raw_handoff"] = handoff
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -864,9 +892,11 @@ class Handler(BaseHTTPRequestHandler):
                 status = dict(ROOM.status)
                 versions = dict(ROOM.versions)
                 media_debug = dict(ROOM.last_media_debug)
+                handoff_debug = dict(ROOM.last_handoff_debug)
             self._json({"timeline": ROOM.timeline, "online": online,
                         "status": status, "versions": versions,
-                        "media_debug": media_debug, "bots": sorted(online)})
+                        "media_debug": media_debug, "handoff_debug": handoff_debug,
+                        "bots": sorted(online)})
         elif u.path.startswith("/media/"):
             name = os.path.basename(u.path)
             fpath = os.path.join(MEDIA_DIR, name)

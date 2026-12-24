@@ -6,12 +6,36 @@
 
   let captureActive = false;
   let capturedUrls = [];
+  let capturedBlobs = [];
   const blobUrlToData = new Map();
 
   function recordUrl(u) {
     if (!u || typeof u !== "string") return;
     if (!/^(https?:|blob:|\/api\/|\/files\/)/i.test(u)) return;
     if (!capturedUrls.includes(u)) capturedUrls.push(u);
+  }
+
+  async function bufToBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  async function recordAudioBlob(blob, urlHint) {
+    try {
+      if (!blob || !blob.size || blob.size > 25 * 1024 * 1024) return;
+      const buf = await blob.arrayBuffer();
+      const data_b64 = await bufToBase64(buf);
+      capturedBlobs.push({
+        url: urlHint || "",
+        mime: blob.type || "audio/mpeg",
+        data_b64,
+      });
+    } catch {}
   }
 
   // Track URL.createObjectURL for audio blobs
@@ -21,7 +45,10 @@
     try {
       if (obj instanceof Blob && (!obj.type || obj.type.startsWith("audio/") || obj.type === "application/octet-stream")) {
         blobUrlToData.set(u, obj);
-        if (captureActive) recordUrl(u);
+        if (captureActive) {
+          recordUrl(u);
+          recordAudioBlob(obj, u);
+        }
       }
     } catch {}
     return u;
@@ -84,11 +111,39 @@
              !ct.includes("javascript") && !ct.startsWith("image/") && /file|media|audio|voice|attachment|storage|blob/i.test(url));
           if (isAudioOrBinary) {
             recordUrl(url);
+            resp.clone().blob().then((b) => recordAudioBlob(b, url)).catch(() => {});
           }
         } catch {}
       }).catch(() => {});
     }
     return p;
+  };
+
+  // Also hook XMLHttpRequest for audio arraybuffer/blob downloads during silent capture
+  const origXhrOpen = XMLHttpRequest.prototype.open;
+  const origXhrSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    this.__museUrl = String(url || "");
+    return origXhrOpen.call(this, method, url, ...rest);
+  };
+  XMLHttpRequest.prototype.send = function (...args) {
+    if (captureActive) {
+      this.addEventListener("load", () => {
+        try {
+          const url = this.__museUrl || "";
+          const ct = (this.getResponseHeader("content-type") || "").toLowerCase();
+          if (ct.startsWith("audio/") || /\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(url)) {
+            recordUrl(url);
+            if (this.response instanceof Blob) {
+              recordAudioBlob(this.response, url);
+            } else if (this.response instanceof ArrayBuffer) {
+              recordAudioBlob(new Blob([this.response], { type: ct || "audio/mpeg" }), url);
+            }
+          }
+        } catch {}
+      });
+    }
+    return origXhrSend.apply(this, args);
   };
 
   function isLikelyAudioUrl(str, keyHint) {
@@ -160,55 +215,58 @@
     return [...found];
   }
 
-  async function extractForWidget(widgetEl) {
-    // 1. Try zero-click React Fiber inspection first
-    const fiberUrls = extractUrlsFromFiber(widgetEl);
-    if (fiberUrls.length > 0) return fiberUrls;
+  async function extractForWidget(widgetEl, forceCaptureBytes = false) {
+    // 1. Try zero-click React Fiber inspection first (unless caller asked for authenticated bytes)
+    if (!forceCaptureBytes) {
+      const fiberUrls = extractUrlsFromFiber(widgetEl);
+      if (fiberUrls.length > 0) return { urls: fiberUrls, blobs: [] };
+    }
 
-    // 2. Fallback: silently click play button while Audio/fetch hooks intercept & mute playback
+    // 2. Silently click play button while Audio/fetch/XHR/createObjectURL hooks intercept & mute playback
     const playBtn = widgetEl.querySelector('button[aria-label*="播放"], button[aria-label*="Play" i], button');
-    if (!playBtn) return [];
+    if (!playBtn) return { urls: [], blobs: [] };
     capturedUrls = [];
+    capturedBlobs = [];
     captureActive = true;
     try {
       playBtn.click();
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < 20; i++) {
         await new Promise((r) => setTimeout(r, 150));
-        if (capturedUrls.length > 0) break;
-        const again = extractUrlsFromFiber(widgetEl);
-        if (again.length > 0) {
-          for (const u of again) recordUrl(u);
-          break;
-        }
+        if (capturedBlobs.length > 0) break;
+        if (!forceCaptureBytes && capturedUrls.length > 0) break;
       }
     } finally {
       captureActive = false;
-      // If a pause button appeared, click it to reset UI cleanly
       try {
         const pauseBtn = widgetEl.querySelector('button[aria-label*="暂停"], button[aria-label*="Pause" i]');
         if (pauseBtn) pauseBtn.click();
       } catch {}
     }
-    return [...capturedUrls];
+    return { urls: [...capturedUrls], blobs: [...capturedBlobs] };
   }
 
   window.addEventListener("muse-group-chat-extract-audio", async (ev) => {
     const reqId = ev.detail && ev.detail.reqId;
     const indices = (ev.detail && ev.detail.indices) || [];
+    const forceBytes = Boolean(ev.detail && ev.detail.forceBytes);
     const widgets = [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')];
     const results = [];
+    const blobs = [];
     for (const idx of indices) {
       const w = widgets[idx];
       if (!w) continue;
       try {
-        const urls = await extractForWidget(w);
-        for (const u of urls) {
+        const res = await extractForWidget(w, forceBytes);
+        for (const u of res.urls) {
           if (!results.includes(u)) results.push(u);
+        }
+        for (const b of res.blobs) {
+          blobs.push(b);
         }
       } catch {}
     }
     window.dispatchEvent(new CustomEvent("muse-group-chat-extract-audio-result", {
-      detail: { reqId, urls: results },
+      detail: { reqId, urls: results, blobs },
     }));
   });
 })();

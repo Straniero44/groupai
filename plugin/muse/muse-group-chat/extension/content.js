@@ -16,7 +16,7 @@
     sendSelector: "",
     messageSelector: "",
   };
-  const EXT_VERSION = "0.7.4";
+  const EXT_VERSION = "0.7.5";
   let cfg = { ...DEFAULTS };
   const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let busy = false;
@@ -595,23 +595,26 @@
       .filter((el) => !panel.contains(el));
   }
 
-  function extractAudioUrlsFromWidgets(indices) {
-    if (!indices || !indices.length) return Promise.resolve([]);
+  function extractAudioFromWidgets(indices, forceBytes = false) {
+    if (!indices || !indices.length) return Promise.resolve({ urls: [], blobs: [] });
     return new Promise((resolve) => {
       const reqId = Math.random().toString(36).slice(2);
       const timer = setTimeout(() => {
         window.removeEventListener("muse-group-chat-extract-audio-result", onRes);
-        resolve([]);
-      }, 4500);
+        resolve({ urls: [], blobs: [] });
+      }, 6000);
       const onRes = (ev) => {
         if (!ev.detail || ev.detail.reqId !== reqId) return;
         clearTimeout(timer);
         window.removeEventListener("muse-group-chat-extract-audio-result", onRes);
-        resolve(Array.isArray(ev.detail.urls) ? ev.detail.urls : []);
+        resolve({
+          urls: Array.isArray(ev.detail.urls) ? ev.detail.urls : [],
+          blobs: Array.isArray(ev.detail.blobs) ? ev.detail.blobs : [],
+        });
       };
       window.addEventListener("muse-group-chat-extract-audio-result", onRes);
       window.dispatchEvent(new CustomEvent("muse-group-chat-extract-audio", {
-        detail: { reqId, indices },
+        detail: { reqId, indices, forceBytes },
       }));
     });
   }
@@ -620,14 +623,14 @@
     return new Promise((resolve) => {
       try {
         chrome.runtime.sendMessage({ type: "fetch_media", url }, (res) => {
-          if (chrome.runtime.lastError || !res || !res.ok || !res.data_b64) {
-            resolve(null);
+          if (chrome.runtime.lastError) {
+            resolve({ ok: false, error: chrome.runtime.lastError.message });
             return;
           }
-          resolve(res);
+          resolve(res || { ok: false, error: "empty_response" });
         });
-      } catch {
-        resolve(null);
+      } catch (e) {
+        resolve({ ok: false, error: String(e?.message || e) });
       }
     });
   }
@@ -635,6 +638,7 @@
   async function captureMedia(chatRoot, beforeSrcs, sincePerfTime = 0, beforeAudioWidgetCount = 0) {
     const candidates = [];
     const seen = new Set();
+    const out = [];
     for (const el of mediaElements(chatRoot)) {
       const src = mediaSrcOf(el);
       if (!src || beforeSrcs.has(src) || seen.has(src)) continue;
@@ -649,15 +653,24 @@
       widgetUrls: [],
       captured: 0,
       bgFetched: 0,
+      bgErrors: [],
+      hookBlobs: 0,
     };
+    const newIndices = [];
     if (allDocWidgets.length > beforeAudioWidgetCount) {
-      const newIndices = [];
       for (let i = beforeAudioWidgetCount; i < allDocWidgets.length; i++) {
         newIndices.push(i);
       }
-      const widgetUrls = await extractAudioUrlsFromWidgets(newIndices);
-      debug.widgetUrls = widgetUrls.slice(0, 5);
-      for (const rawUrl of widgetUrls) {
+      const extracted = await extractAudioFromWidgets(newIndices, false);
+      debug.widgetUrls = extracted.urls.slice(0, 5);
+      for (const b of extracted.blobs) {
+        if (b && b.data_b64) {
+          debug.hookBlobs++;
+          const name = (b.url || "").split("/").pop().split("?")[0] || "voice.mp3";
+          out.push({ kind: "audio", mime: b.mime || "audio/mpeg", name, data_b64: b.data_b64 });
+        }
+      }
+      for (const rawUrl of extracted.urls) {
         let src = rawUrl;
         try { src = new URL(rawUrl, location.href).href; } catch {}
         if (!src || beforeSrcs.has(src) || seen.has(src)) continue;
@@ -671,8 +684,9 @@
       candidates.push({ el: null, src, forcedKind: "audio" });
     }
 
-    const out = [];
+    let audioFailed = false;
     for (const { el, src, forcedKind } of candidates.slice(0, 10)) {
+      if (forcedKind === "audio" && debug.hookBlobs > 0) continue;
       const kindHint = forcedKind || inferMediaKind(el, src, "");
       const name = src.split("/").pop().split("?")[0] || kindHint;
       try {
@@ -687,12 +701,14 @@
         // 2. 跨域受保护资源（如 *.metaaivm.com 的语音/图片）：走 MV3 后台 Service Worker 无 CORS + 带 Cookie 下载
         if (/^https?:\/\//i.test(src)) {
           const bg = await fetchViaBackground(src);
-          if (bg && bg.data_b64) {
+          if (bg && bg.ok && bg.data_b64) {
             debug.bgFetched++;
             const mime = bg.mime || (forcedKind === "audio" ? "audio/mpeg" : "application/octet-stream");
             out.push({ kind: forcedKind || inferMediaKind(el, src, mime), mime, name, data_b64: bg.data_b64 });
             continue;
           }
+          if (bg) debug.bgErrors.push(`${bg.status || bg.error || "fail"}`);
+          if (forcedKind === "audio") audioFailed = true;
           // 3. 兜底交给本地 Python 中继下载
           out.push({
             kind: kindHint,
@@ -703,6 +719,19 @@
         }
       } catch { /* 抓不到的媒体跳过，不阻塞文字回复 */ }
     }
+
+    // 4. 若语音链接直连和后台 fetch 均失败（需要页面内鉴权 Token），静音点播直接截获已鉴权的响应字节
+    if (audioFailed && newIndices.length > 0 && debug.hookBlobs === 0) {
+      const forced = await extractAudioFromWidgets(newIndices, true);
+      for (const b of forced.blobs) {
+        if (b && b.data_b64) {
+          debug.hookBlobs++;
+          const name = (b.url || "").split("/").pop().split("?")[0] || "voice.mp3";
+          out.push({ kind: "audio", mime: b.mime || "audio/mpeg", name, data_b64: b.data_b64 });
+        }
+      }
+    }
+
     debug.captured = out.length;
     return { items: out, debug };
   }

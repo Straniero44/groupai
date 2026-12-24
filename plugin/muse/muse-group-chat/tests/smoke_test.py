@@ -48,6 +48,7 @@ class FakeBot(threading.Thread):
         self.stop_flag = False
         self.fail_next_error = None
         self.delay_sec = 0.0
+        self.reply_fn = None
 
     def run(self):
         while not self.stop_flag:
@@ -65,7 +66,10 @@ class FakeBot(threading.Thread):
                     req("POST", "/reply", {"task_id": task["task_id"], "error": err})
                     time.sleep(0.05)
                     continue
-                if task.get("takeover_last"):
+                custom_txt = self.reply_fn(task) if self.reply_fn else None
+                if custom_txt is not None:
+                    body = {"task_id": task["task_id"], "text": custom_txt}
+                elif task.get("takeover_last"):
                     body = {
                         "task_id": task["task_id"],
                         "text": f"{self.role}已接管LAST收口",
@@ -377,8 +381,40 @@ def main():
         bots["agent_a"].delay_sec = 0.0
         bots["agent_b"].delay_sec = 0.0
 
-        print("ALL 12 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
-              "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, refresh/disconnect abort, persistent history+reset, manual /cancel")
+        # 13) inline-glued/bold handoff & non-standard raw handoff fallback never drop handoff!
+        base_len = len(req("GET", "/state")["timeline"])
+        glued = (
+            "正文回答\n[GROUPAI_HANDOFF] **participants**: [agent_a, agent_b] "
+            "**task_plan**: 并排分工 **handoff**: 请接力收口 **prompt_parts**: - first: side_by_side"
+        )
+        bots["agent_a"].reply_fn = lambda t: glued if "测粘连加粗接力" in t["prompt"] else None
+        bots["agent_b"].reply_fn = lambda t: glued if "测粘连加粗接力" in t["prompt"] else None
+        req("POST", "/message", {"text": "@agent_a @agent_b 测粘连加粗接力"})
+        wait_timeline(base_len + 6, timeout=15)
+        order13 = bots["agent_a"].tasks[-1]["bot_list"]
+        second13 = bots[order13[1]].tasks[-1]
+        assert "task_plan: 并排分工" in second13["prompt"], second13["prompt"]
+        assert "handoff: 请接力收口" in second13["prompt"], second13["prompt"]
+        assert "prompt_parts: - first: side_by_side" in second13["prompt"], second13["prompt"]
+        hd = req("GET", "/state").get("handoff_debug", {})
+        assert order13[0] in hd and "handoff" in hd[order13[0]].get("parsed_keys", []), hd
+
+        # 13b) non-standard custom fields inside [GROUPAI_HANDOFF] still forwarded via raw fallback
+        base_len = len(req("GET", "/state")["timeline"])
+        raw_weird = "正文回答2\n[GROUPAI_HANDOFF]\n自定义备注：一定要保留这段原始接力内容"
+        bots["agent_a"].reply_fn = lambda t: raw_weird if "测原始接力兜底" in t["prompt"] else None
+        bots["agent_b"].reply_fn = lambda t: raw_weird if "测原始接力兜底" in t["prompt"] else None
+        req("POST", "/message", {"text": "@agent_a @agent_b 测原始接力兜底"})
+        wait_timeline(base_len + 6, timeout=15)
+        order13b = bots["agent_a"].tasks[-1]["bot_list"]
+        second13b = bots[order13b[1]].tasks[-1]
+        assert "自定义备注：一定要保留这段原始接力内容" in second13b["prompt"], second13b["prompt"]
+        bots["agent_a"].reply_fn = None
+        bots["agent_b"].reply_fn = None
+
+        print("ALL 13 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+              "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, "
+              "refresh/disconnect abort, persistent history+reset, manual /cancel, glued/raw handoff")
     finally:
         for b in bots.values():
             b.stop_flag = True
