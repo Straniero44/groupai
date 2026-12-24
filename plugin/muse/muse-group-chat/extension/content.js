@@ -16,7 +16,7 @@
     sendSelector: "",
     messageSelector: "",
   };
-  const EXT_VERSION = "0.7.3";
+  const EXT_VERSION = "0.7.4";
   let cfg = { ...DEFAULTS };
   const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let busy = false;
@@ -848,13 +848,14 @@
               setStatus(`${cfg.role} 仍在生成/调用工具中（${last.length} 字）…`);
             } else {
               const hasHandoff = /\[\s*GROUPAI_HANDOFF\s*\]/.test(last);
-              // FIRST/MIDDLE 尚未输出 [GROUPAI_HANDOFF] 前等待 45s（留足 tts + context.md 工具耗时），一旦出现则 3s 快速交棒
-              const requiredStableMs =
-                needsHandoff
-                  ? (hasHandoff ? 3000 : 45000)
-                  : (mayGenerateMedia ? 6000 : 3500);
-              if (Date.now() - stableSince >= requiredStableMs) {
-                finish(last, null);
+              if (needsHandoff && !hasHandoff) {
+                // FIRST/MIDDLE 必须等到 [GROUPAI_HANDOFF] 才允许交棒，持续监听直到出现或全局超时/手动中断
+                setStatus(`${cfg.role} 已收到 ${last.length} 字，等待 [GROUPAI_HANDOFF]…`);
+              } else {
+                const requiredStableMs = needsHandoff ? 3000 : (mayGenerateMedia ? 6000 : 3500);
+                if (Date.now() - stableSince >= requiredStableMs) {
+                  finish(last, null);
+                }
               }
             }
           }
