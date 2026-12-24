@@ -26,7 +26,7 @@
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
-    <div class="tr-head"><span>多人群聊 v0.6.1</span><span class="tr-role"></span>
+    <div class="tr-head"><span>多人群聊 v0.6.2</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
@@ -120,7 +120,13 @@
   function isVisible(el) {
     if (!el || panel.contains(el)) return false;
     const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
+    if (r.width > 0 && r.height > 0) return true;
+    // Chrome 最小化/后台遮挡时布局尺寸可能为 0，改用 computedStyle 兜底
+    if (document.hidden) {
+      const cs = getComputedStyle(el);
+      return cs.display !== "none" && cs.visibility !== "hidden" && cs.opacity !== "0";
+    }
+    return false;
   }
 
   function findComposer() {
@@ -346,13 +352,28 @@
   }
 
   const TRAILING_UI_LINE_RE =
-    /^(copy|copied|regenerate|retry|stop|like|dislike|share|edit|复制|已复制|重新生成|重试|停止生成|点赞|踩|分享|编辑)$/i;
+    /^(copy|copied|regenerate|retry|stop|like|dislike|share|edit|复制|已复制|重新生成|重试|停止生成|点赞|踩|分享|编辑|\d{1,2}:\d{2}(?:\s*\/\s*\d{1,2}:\d{2})?)$/i;
+
+  const TRANSIENT_STATUS_RE =
+    /^(仍在发送中|发送中\.{0,3}|正在发送\.{0,3}|sending\.{0,3}|思考中\.{0,3}|正在思考\.{0,3}|thinking\.{0,3}|生成中\.{0,3}|generating\.{0,3}|加载中\.{0,3}|loading\.{0,3})$/i;
 
   function cleanTrailingUiNoise(text) {
-    const lines = String(text || "").split(/\r?\n/);
+    const lines = String(text || "")
+      .split(/\r?\n/)
+      .filter((line) => {
+        const s = line.trim();
+        if (!s) return true;
+        // 剔除 Muse 语音播放器时长（0:00）与发送/思考过渡态文案（仍在发送中）
+        if (/^\d{1,2}:\d{2}(?:\s*\/\s*\d{1,2}:\d{2})?$/.test(s)) return false;
+        if (TRANSIENT_STATUS_RE.test(s)) return false;
+        return true;
+      });
     while (lines.length && (!lines[lines.length - 1].trim() ||
            TRAILING_UI_LINE_RE.test(lines[lines.length - 1].trim()))) {
       lines.pop();
+    }
+    while (lines.length && !lines[0].trim()) {
+      lines.shift();
     }
     return lines.join("\n").trim();
   }
@@ -383,24 +404,40 @@
 
   function isGenerating(composer, chatRoot) {
     const cr = composer ? composer.getBoundingClientRect() : null;
-    if (cr) {
+    if (cr && cr.height > 0) {
       const stopBtns = [...document.querySelectorAll("button")].filter((b) => {
         if (!isVisible(b) || b.disabled) return false;
         const r = b.getBoundingClientRect();
         const nearComposer = r.top >= cr.top - 40 && r.bottom <= cr.bottom + 100;
-        return nearComposer && /\b(stop|cancel)\b|停止|中止/i.test(buttonHint(b));
+        return nearComposer && /\bstop(\s+generating)?\b|停止生成|停止回复|中止生成/i.test(buttonHint(b));
       });
       if (stopBtns.length) return true;
     }
     const root = chatRoot || document.body;
-    const busyEl = root.querySelector(
-      '[aria-busy="true"], [data-streaming="true"], [data-status="streaming"]'
+    const streamingEl = root.querySelector(
+      '[data-streaming="true"], [data-status="streaming"]'
     );
-    if (busyEl && isVisible(busyEl)) return true;
+    if (streamingEl && isVisible(streamingEl)) return true;
     return false;
   }
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // 最小化/后台标签页下 setTimeout 会被 Chrome 节流到 60s，借助中继 1s SSE tick 尽快唤醒
+  function sleepFast(ms) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        tickListeners.delete(finish);
+        resolve();
+      };
+      const t = setTimeout(finish, ms);
+      if (document.hidden) tickListeners.add(finish);
+    });
+  }
 
   function mediaElements(chatRoot) {
     const root = chatRoot || document.body;
@@ -411,9 +448,18 @@
         const src = el.currentSrc || el.src;
         if (!src || src.startsWith("data:image/svg")) return false;
         if (el.tagName === "IMG") {
-          const w = el.naturalWidth || el.getBoundingClientRect().width;
-          const h = el.naturalHeight || el.getBoundingClientRect().height;
-          if (w > 0 && h > 0 && w < 64 && h < 64) return false;
+          const alt = (el.getAttribute("alt") || "").trim();
+          if (/^(file|document|attachment|icon|avatar|文件|图标|头像)$/i.test(alt)) {
+            return false;
+          }
+          // 优先检查页面实际渲染尺寸（过滤 Muse 文件附件的 3D 文档小图标）
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0 && r.width <= 96 && r.height <= 96) {
+            return false;
+          }
+          const nw = el.naturalWidth || 0;
+          const nh = el.naturalHeight || 0;
+          if (nw > 0 && nh > 0 && nw < 96 && nh < 96) return false;
         }
         return true;
       });
@@ -475,11 +521,11 @@
     const promptAnchors = buildPromptAnchors(task.prompt);
 
     setComposerText(composer, task.prompt);
-    await sleep(300);
+    await sleepFast(300);
     clickSend(composer);
     // 发送成功后输入框会清空；没清空说明没点中，再试一次
-    await sleep(800);
-    if (composerValue(composer)) { clickSend(composer); await sleep(800); }
+    await sleepFast(800);
+    if (composerValue(composer)) { clickSend(composer); await sleepFast(800); }
     if (composerValue(composer)) {
       throw new Error("提示词填入了但没发出去：发送按钮没识别到，" +
                       "在扩展选项页填 sendSelector，或手动点一次发送");
@@ -563,9 +609,8 @@
               lastMediaCount = freshMediaCount;
               stableSince = Date.now();
               setStatus(`${cfg.role} 接收回复中（${last.length} 字${freshMediaCount ? ` + ${freshMediaCount} 媒体` : ""}）…`);
-            } else if (generating) {
-              // 仍在流式生成或调用工具（生图/语音），不提前截断
-              stableSince = Date.now();
+            } else if (generating && Date.now() - stableSince < 25000) {
+              // 仍在流式生成或调用工具（生图/语音），不提前截断（但最多等 25 秒无变化兜底防死等）
               setStatus(`${cfg.role} 仍在生成/调用工具中（${last.length} 字）…`);
             } else {
               const requiredStableMs =

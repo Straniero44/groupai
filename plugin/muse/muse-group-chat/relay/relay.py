@@ -34,6 +34,7 @@ Model:
 """
 import argparse
 import base64
+import hashlib
 import json
 import mimetypes
 import os
@@ -193,6 +194,10 @@ class Room:
 MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                          "media")
 MEDIA_CAP = 25 * 1024 * 1024
+# Muse static 3D document/file attachment placeholder icon (rendered when agent reads/writes .md files)
+IGNORED_MEDIA_SHA256 = {
+    "ff3273268c9a8f48ddedbba7f0a915086445fcf195049d41654e92d6568216f2",
+}
 
 
 def save_media(items):
@@ -204,6 +209,8 @@ def save_media(items):
         except Exception:
             continue
         if not raw or len(raw) > MEDIA_CAP:
+            continue
+        if hashlib.sha256(raw).hexdigest() in IGNORED_MEDIA_SHA256:
             continue
         mime = str(it.get("mime") or "application/octet-stream")
         ext = mimetypes.guess_extension(mime) or ".bin"
@@ -309,8 +316,10 @@ def prompt_for(role, user_text, bot_list, previous, carried, note=""):
     ident_label = f"{identity}/image_owner" if identity == "LAST" else identity
     queue_str = f"[{', '.join(queue_after)}]" if queue_after else "NONE"
     lines = [
-        f"[多人群聊|形态A|支持媒体] participants: [{', '.join(bot_list)}] | "
-        f"你是: {role}（{ident_label}）| queue: {queue_str}",
+        "[多人群聊] 形态A（支持媒体）",
+        f"participants: [{', '.join(bot_list)}]",
+        f"你是: {role}（{ident_label}）",
+        f"queue: {queue_str}",
     ]
     if note:
         lines.append(note)
@@ -321,8 +330,7 @@ def prompt_for(role, user_text, bot_list, previous, carried, note=""):
     if queue_after:
         next_queue = f"[{', '.join(queue_after[1:])}]" if len(queue_after) > 1 else "NONE"
         lines.append(
-            f"按 groupai skill 执行；回复末尾按 §3.2 附 [GROUPAI_HANDOFF]"
-            f"（中继剥离不给用户看，queue 填 {next_queue}）。"
+            f"按 groupai skill 执行；回复末尾按 §3.2 附 [GROUPAI_HANDOFF]（queue 填 {next_queue}）。"
         )
     else:
         lines.append("按 groupai skill 执行。")
@@ -331,8 +339,10 @@ def prompt_for(role, user_text, bot_list, previous, carried, note=""):
 
 def takeover_last_prompt(role, user_text, bot_list, failed_role, previous, carried):
     lines = [
-        f"[多人群聊|形态A|末位接管] participants: [{', '.join(bot_list)}] | "
-        f"你是: {role}（临时接管 LAST/image_owner）| queue: NONE",
+        "[多人群聊] 形态A（末位接管）",
+        f"participants: [{', '.join(bot_list)}]",
+        f"你是: {role}（临时接管 LAST/image_owner）",
+        "queue: NONE",
         f"故障通知：{failed_role} 未响应已跳过，由你按 groupai skill §4.3/§5 完成末位收口与生图"
         "（缺失片段不编造，勿重复已发正文）。",
     ]
@@ -345,14 +355,16 @@ def takeover_last_prompt(role, user_text, bot_list, failed_role, previous, carri
 
 def single_prompt(role, user_text):
     return (
-        f"[多人群聊|单聊] 你是: {role}（本轮仅你一人，按单聊规则直接回复）。\n"
+        "[多人群聊] 单聊\n"
+        f"你是: {role}（本轮仅你一人，按单聊规则直接回复）\n"
         f"{CONFIG['user']} 说：{user_text}"
     )
 
 
 def parallel_prompt(role, user_text):
     return (
-        f"[多人群聊|并行豁免] 你是: {role}（全员退出串行接力，各自独立执行，不共享 image_owner）。\n"
+        "[多人群聊] 并行豁免\n"
+        f"你是: {role}（全员退出串行接力，各自独立执行，不共享 image_owner）\n"
         f"{CONFIG['user']} 说：{user_text}"
     )
 
@@ -608,7 +620,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 while True:
                     try:
-                        q.get(timeout=2)
+                        q.get(timeout=1)
                         ROOM.register(role)
                         self.wfile.write(b"event: wakeup\ndata: {}\n\n")
                     except queue.Empty:
@@ -687,12 +699,18 @@ def run_chat_window(port):
     bots_frame = tk.Frame(top, bg="#2b2118")
     bots_frame.pack(side="left", padx=6, fill="x", expand=True)
     view = scrolledtext.ScrolledText(root, wrap="word", state="disabled",
-                                     bg="#171310", fg="#eee", borderwidth=0)
-    view.pack(fill="both", expand=True, padx=8, pady=8)
+                                     bg="#171310", fg="#eee", borderwidth=0,
+                                     font=("Microsoft YaHei UI", 10))
+    view.pack(fill="both", expand=True, padx=10, pady=8)
+    view.tag_configure("who_user", foreground="#7cb3ff", font=("Microsoft YaHei UI", 9, "bold"))
+    view.tag_configure("who_agent", foreground="#f0a870", font=("Microsoft YaHei UI", 9, "bold"))
+    view.tag_configure("sys", foreground="#888", font=("Microsoft YaHei UI", 9))
+    view.tag_configure("body", foreground="#eee", font=("Microsoft YaHei UI", 10))
+    view.tag_configure("media", foreground="#7cd4a0", font=("Microsoft YaHei UI", 9))
     bar = tk.Frame(root, bg="#171310")
-    bar.pack(fill="x", padx=8, pady=8)
-    entry = tk.Text(bar, height=2, bg="#2a2a2a", fg="#eee",
-                    insertbackground="#eee")
+    bar.pack(fill="x", padx=10, pady=8)
+    entry = tk.Text(bar, height=3, bg="#2a2a2a", fg="#eee",
+                    insertbackground="#eee", font=("Microsoft YaHei UI", 10))
     entry.pack(side="left", fill="x", expand=True)
 
     seen = set()
@@ -730,9 +748,16 @@ def run_chat_window(port):
             return
         seen.add(ev["id"])
         view.configure(state="normal")
-        view.insert("end", f"{ev['who']}\n{ev['text']}\n\n")
-        for m in ev.get("media") or []:
-            view.insert("end", f"[媒体] http://127.0.0.1:{port}{m['url']}\n")
+        kind = ev.get("kind", "agent")
+        if kind == "system":
+            view.insert("end", f"[系统] {ev['text']}\n\n", "sys")
+        else:
+            tag = "who_user" if kind == "user" else "who_agent"
+            view.insert("end", f"{ev['who']}\n", tag)
+            view.insert("end", f"{ev['text']}\n", "body")
+            for m in ev.get("media") or []:
+                view.insert("end", f"[媒体] http://127.0.0.1:{port}{m['url']}\n", "media")
+            view.insert("end", "\n")
         view.configure(state="disabled")
         view.see("end")
 
@@ -747,9 +772,11 @@ def run_chat_window(port):
             render_chips(state.get("online", {}))
         except Exception:
             pass
-        root.after(1000, poll)
+        root.after(800, poll)
 
-    def send(_event=None):
+    def send(event=None):
+        if event and (event.state & 0x0001):  # Shift+Enter inserts newline
+            return None
         text = entry.get("1.0", "end").strip()
         if not text:
             return "break"

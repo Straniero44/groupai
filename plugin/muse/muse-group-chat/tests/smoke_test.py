@@ -151,7 +151,9 @@ def main():
         second_t = bots[second_role].tasks[-1]
         assert "queue: [] NONE" not in first_t["prompt"], first_t["prompt"]
         assert "queue 填 NONE" in first_t["prompt"], first_t["prompt"]
+        assert "中继剥离" not in first_t["prompt"], "Must not include unnecessary relay-stripping wording"
         assert "task_plan: <" not in first_t["prompt"], "Must not repeat verbose handoff template"
+        assert f"\nparticipants: [{', '.join(first_t['bot_list'])}]\n" in first_t["prompt"], first_t["prompt"]
         assert bot_list_of(first_t["prompt"]) == first_t["bot_list"]
         assert f"你是: {initiator}（FIRST）" in first_t["prompt"]
         reply_who = [e["who"] for e in tl if e["who"] in first_t["bot_list"]][-2:]
