@@ -62,7 +62,7 @@ shared/record.md    # 多人场次共享统计（联动 wenai 时使用）
 
 ```bash
 # 启动本地中继（保持窗口开着）
-python3 plugin/muse/muse-group-chat/relay/relay.py --user Haoze
+python3 plugin/muse/muse-group-chat/relay/relay.py --user <你的称呼>
 
 # 可选参数
 #   --port 8765                                  中继端口（默认 8765）
@@ -74,7 +74,7 @@ python3 plugin/muse/muse-group-chat/relay/relay.py --user Haoze
 
 ```json5
 {
-  "role": "Anne",                       // 本机 Agent 角色名，须与共享成员名单的 Agent 标识一致
+  "role": "agent_a",                       // 本机 Agent 角色名，须与共享成员名单的 Agent 标识一致
   "relay": "http://127.0.0.1:8765",     // 本地中继地址
   "sideChatUrl": "",                    // 绑定的旁路聊天 URL（点面板「绑定旁路」自动填入）
   "composerSelector": "",               // 输入框选择器（留空自动识别，识别不到用面板「校准」点选）
@@ -85,8 +85,8 @@ python3 plugin/muse/muse-group-chat/relay/relay.py --user Haoze
 
 配置完成后，每个账号**新建一个旁路聊天**（不要用主聊天），打开后点面板「绑定旁路」启用：不在绑定的旁路聊天页面时扩展绝不取任务，主聊天永不被打扰。绑定后在任意面板发消息即可：
 
-- `@Anne` 只问 Anne（单聊，不触发串行接力）；
-- `@Anne @April` 一起问，中继随机排 Agent 列表后串行接力；
+- `@agent_a` 只问 agent_a（单聊，不触发串行接力）；
+- `@agent_a @agent_b` 一起问，中继随机排 Agent 列表后串行接力；
 - 不 @ 任何人，全部在线的名单内 Agent 进场；
 - 带 `#并行` / `【并行】` / `#parallel`，全员各自独立并行执行。
 

@@ -2,22 +2,22 @@
 
 > 本插件为 **Muse 专用**：实现 groupai skill 形态 A（编排器中继）在 Muse 上的传输适配，靠操作 muse.ai 网页 DOM 工作，不适用于其他应用。
 
-Haoze + N 个 Muse 在一个群聊里聊天。除了 Haoze，其他参与者都是
-Muse：3 个人（Haoze + Anne + April）、4 个、5 个……原理一样，
+用户 + N 个 Muse 在一个群聊里聊天。除了用户，其他参与者都是
+Muse：3 个人（用户 + 2 个 Agent）、4 个、5 个……原理一样，
 每个 Agent 一个 Muse 账号、一个 Chrome Profile。
 
 这是界面层模拟，不是 Muse 官方功能：没有官方聊天 API，插件靠操作
 muse.ai 网页 DOM 发消息、读回复，网页改版可能失效，失效时用面板
 “校准”重新点选输入框，或在插件设置页填选择器。
 
-## 规则（按 Haoze 的规格）
+## 规则
 
 1. **不用主聊天，用新的旁路聊天。** 每个 Agent 账号新建一个旁路聊天，
    在那个旁路聊天页面点面板“绑定旁路”。不在绑定的旁路聊天页面时，
    插件绝不取任务、绝不往输入框填字——主聊天永远不会被打扰，
    任务留在中继队列里，回到旁路聊天才执行。
 2. **单独 @ 一个时，只有那个 Agent 收到会话请求。**
-   例：`@April 只问你` → 只有 April 的旁路聊天收到消息。
+   例：`@agent_b 只问你` → 只有 agent_b 的旁路聊天收到消息。
 3. **一起 @ 多个时走 groupai 串行接力（形态 A）。** 中继把被 @ 的 Agent
    随机排成 Agent 列表（首位任务发起人 `FIRST`、末位 `LAST`/`image_owner`、
    其余 `MIDDLE`），依次投递；每份请求带 `participants` / `queue` / 身份 /
@@ -25,7 +25,7 @@ muse.ai 网页 DOM 发消息、读回复，网页改版可能失效，失效时�
    `prompt_parts` / `shared_snapshot`）。回复末尾的 `[GROUPAI_HANDOFF]`
    区块由中继剥离，时间线只显示发言正文，接力字段只注入下一位。
 4. **成员/授权门控。** `shared/member.md` 登记授权用户与协作 Agent 列表
-   （已预填 Haoze / Anne / April）；只有名单内 Agent 能注册上线、被 @
+   （使用前按实际成员填写）；只有名单内 Agent 能注册上线、被 @
    进场，名单外 @ 会被忽略并提示；名单不可读或未填写时整轮不启动。
    加成员：先把 Agent 标识写进名单，再加账号 + Profile，角色名与名单
    标识一致。不 @ 任何人时，全部在线的名单内 Agent 进场。
@@ -47,7 +47,7 @@ muse.ai 网页 DOM 发消息、读回复，网页改版可能失效，失效时�
 - `relay/relay.py` — 本地中继（Python 标准库，零依赖，只监听 127.0.0.1:8765）
   负责名单门控、@ 解析、随机 Agent 列表与 3 态身份、串行投递、接力字段
   解析/剥离/注入、故障跳过、广播时间线。参数：`--user` 发起用户称呼
-  （默认 Haoze）、`--member-file` 名单路径（默认 `shared/member.md`）。
+  （须与名单授权用户称呼一致）、`--member-file` 名单路径（默认 `shared/member.md`）。
 - `shared/member.md` — 共享成员名单（授权用户 + 协作 Agent 列表），
   与 groupai skill 的模板同构；各 Agent 的 skill 也读同一份名单过门控。
 - `extension/` — Chrome MV3 插件，注入 muse.ai 页面：
@@ -66,13 +66,13 @@ muse.ai 网页 DOM 发消息、读回复，网页改版可能失效，失效时�
 3. 每个 Profile 里打开 `chrome://extensions`，开启“开发者模式”，
    “加载已解压的扩展程序”，选本包的 `extension/` 目录。
 
-4. 点插件的“扩展程序选项”：角色名填该 Agent 的名字（Anne / April / …），
+4. 点插件的“扩展程序选项”：角色名填该 Agent 的标识（与名单一致），
    中继地址保持 `http://127.0.0.1:8765`，保存。
 
 5. **每个账号新建一个旁路聊天**（不要用主聊天），打开它，
    点右下角面板的“绑定旁路”。绑定后该 Agent 才上线接任务。
 
-6. 在任意一个面板里发消息：`@Anne` 只问 Anne，`@Anne @April` 一起问，
+6. 在任意一个面板里发消息：`@agent_a` 只问 agent_a，`@agent_a @agent_b` 一起问，
    不 @ 问全部在线 Agent。所有面板看到同一条时间线。
 
 ## 已知限制（原型）
@@ -96,7 +96,7 @@ muse.ai 网页 DOM 发消息、读回复，网页改版可能失效，失效时�
 python3 tests/smoke_test.py
 ```
 
-用假的 Anne/April/Carol/Dana 客户端验证：单独 @ 只达一人、多 @ 的
+用假的 agent_a/agent_b/agent_c/agent_d 客户端验证：单独 @ 只达一人、多 @ 的
 Agent 列表/发起人/3 态身份/queue、发言顺序与接力注入、4 个 Agent
 一起 @、名单门控忽略名单外 Agent、并行豁免、媒体接收与回放。
 旁路聊天绑定在插件端强制，自测覆盖不到，需在真实页面验证。
