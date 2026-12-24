@@ -1,26 +1,32 @@
-// Muse 多人群聊（原型 v2）content script
+// Muse 多人群聊（groupai 形态 A）content script
 // - 用户 + N 个 Muse：每个 Agent 一个 Chrome Profile / 账号，各装一份插件
 // - 每个 Agent 绑定一个新建的旁路聊天（不用主聊天）：不在绑定的旁路聊天页面时，
 //   插件绝不取任务、绝不往输入框填字，任务留在中继队列里等回到旁路聊天
-// - 面板里 @ 单个 Agent 只有它收到；@ 多个时中继随机排 Agent 列表，
-//   列表第一位是任务发起人，列表与发起人写进每个 Agent 的请求提示词
-// - DOM 识别用启发式 + 可校准选择器；网页改版时点面板“校准”重新点选输入框
+// - 回复抓取采用「显式助手选择器优先 + 提示词尾锚点切片兜底」，绝不回抓刚发出的提示词；
+//   流式输出 / 工具调用（生图、语音）期间通过停止按钮与 busy 状态避免 3 秒误截断
 (() => {
   if (window.__museGroupChat) return;
   window.__museGroupChat = true;
 
-  const DEFAULTS = { role: "agent_a", relay: "http://127.0.0.1:8765",
-                     sideChatUrl: "", composerSelector: "",
-                     sendSelector: "", messageSelector: "" };
+  const DEFAULTS = {
+    role: "agent_a",
+    relay: "http://127.0.0.1:8765",
+    sideChatUrl: "",
+    composerSelector: "",
+    sendSelector: "",
+    messageSelector: "",
+  };
   let cfg = { ...DEFAULTS };
-  const seen = new Set();
   let busy = false;
+  let taskStream = null;
+  let taskStreamUrl = "";
+  const tickListeners = new Set();
 
   // ---------- 面板 UI ----------
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
-    <div class="tr-head"><span>多人群聊</span><span class="tr-role"></span>
+    <div class="tr-head"><span>多人群聊 v0.6.1</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
@@ -32,11 +38,7 @@
 
   $(".tr-toggle").onclick = () => panel.classList.toggle("tr-collapsed");
 
-
   function setStatus(t) { statusEl.textContent = t; }
-
-
-
 
   // ---------- 旁路聊天绑定（不用主聊天） ----------
   function sameChat(urlA, urlB) {
@@ -115,15 +117,29 @@
   }
 
   // ---------- DOM 自动化 ----------
+  function isVisible(el) {
+    if (!el || panel.contains(el)) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
   function findComposer() {
     if (cfg.composerSelector) {
       const el = document.querySelector(cfg.composerSelector);
-      if (el) return el;
+      if (el && isVisible(el)) return el;
     }
     const candidates = [...document.querySelectorAll(
       'textarea, [contenteditable="true"], [role="textbox"]')]
-      .filter((el) => !panel.contains(el) && el.offsetParent !== null);
+      .filter((el) => isVisible(el));
     return candidates[candidates.length - 1] || null;
+  }
+
+  function composerValue(el) {
+    if (!el) return "";
+    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+      return (el.value || "").trim();
+    }
+    return (el.innerText || el.textContent || "").trim();
   }
 
   function setComposerText(el, text) {
@@ -132,74 +148,281 @@
       const proto = el.tagName === "TEXTAREA"
         ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new InputEvent("input", {
+        bubbles: true, cancelable: true, inputType: "insertText", data: text,
+      }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
     } else {
       document.execCommand("selectAll", false, null);
       document.execCommand("insertText", false, text);
+      if (!composerValue(el)) {
+        el.textContent = text;
+        el.dispatchEvent(new InputEvent("input", {
+          bubbles: true, cancelable: true, inputType: "insertText", data: text,
+        }));
+      }
     }
   }
 
   function realClick(el) {
     const r = el.getBoundingClientRect();
-    const opts = { bubbles: true, cancelable: true,
-                   clientX: r.left + r.width / 2,
-                   clientY: r.top + r.height / 2 };
+    const opts = {
+      bubbles: true,
+      cancelable: true,
+      clientX: r.left + r.width / 2,
+      clientY: r.top + r.height / 2,
+    };
     for (const type of ["pointerdown", "mousedown", "pointerup",
                         "mouseup", "click"])
       el.dispatchEvent(new MouseEvent(type, opts));
   }
 
+  const NON_SEND_RE =
+    /attach|upload|file|image|photo|mic|voice|record|audio|emoji|new|close|stop|cancel|附件|上传|图片|语音|麦克风|新建|关闭|停止|取消|表情/i;
+
+  function buttonHint(b) {
+    return [
+      b.getAttribute("aria-label"),
+      b.getAttribute("title"),
+      b.getAttribute("data-testid"),
+      b.textContent,
+    ].filter(Boolean).join(" ").trim();
+  }
+
   function clickSend(composer) {
     if (cfg.sendSelector) {
       const btn = document.querySelector(cfg.sendSelector);
-      if (btn) { realClick(btn); return true; }
+      if (btn && !btn.disabled) { realClick(btn); return true; }
     }
     const buttons = [...document.querySelectorAll("button")]
-      .filter((b) => !panel.contains(b) && b.offsetParent !== null &&
-                     !b.disabled);
+      .filter((b) => isVisible(b) && !b.disabled);
     const labelled = buttons.find((b) =>
-      /send|发送/i.test(b.getAttribute("aria-label") || b.textContent || ""));
+      /\b(send|submit)\b|发送/i.test(buttonHint(b)) &&
+      !NON_SEND_RE.test(buttonHint(b)));
     if (labelled) { realClick(labelled); return true; }
-    // 图标发送键（↑）没有文字标签：取输入框右下最近的按钮
+    // 图标发送键（↑）没有文字标签：优先 type=submit，否则取输入框右下最近的非功能按钮
     const cr = composer.getBoundingClientRect();
     const near = buttons
+      .filter((b) => !NON_SEND_RE.test(buttonHint(b)))
       .map((b) => ({ b, r: b.getBoundingClientRect() }))
-      .filter(({ r }) => r.left >= cr.left && r.top >= cr.top - 10 &&
-                         r.bottom <= cr.bottom + 80)
-      .sort((a, b2) => (b2.r.right - a.r.right) ||
-                        (b2.r.bottom - a.r.bottom));
+      .filter(({ r }) =>
+        r.left >= cr.left - 20 &&
+        r.right <= cr.right + 120 &&
+        r.top >= cr.top - 20 &&
+        r.bottom <= cr.bottom + 90)
+      .sort((a, b2) =>
+        ((b2.b.type === "submit") - (a.b.type === "submit")) ||
+        (b2.r.right - a.r.right) ||
+        (b2.r.bottom - a.r.bottom));
     if (near.length) { realClick(near[0].b); return true; }
     for (const type of ["keydown", "keypress", "keyup"])
-      composer.dispatchEvent(new KeyboardEvent(type,
-        { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+      composer.dispatchEvent(new KeyboardEvent(type, {
+        key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true,
+      }));
     return true;
   }
 
-  function assistantTexts() {
-    let nodes = [];
-    if (cfg.messageSelector) nodes = [...document.querySelectorAll(cfg.messageSelector)];
-    if (!nodes.length) {
-      nodes = [...document.querySelectorAll(
-        '[data-message-author-role="assistant"], [data-role="assistant"], .assistant-message')];
+  function findChatRoot(composer) {
+    const main = document.querySelector("main");
+    if (main && isVisible(main)) return main;
+    // 从 composer 向上找包含消息列表的最近大容器（不含侧边栏）
+    let node = composer ? composer.parentElement : null;
+    while (node && node !== document.body) {
+      const r = node.getBoundingClientRect();
+      if (r.height > window.innerHeight * 0.55 && r.width > 360) {
+        return node;
+      }
+      node = node.parentElement;
     }
-    if (!nodes.length) {
-      const blocks = [...document.querySelectorAll("main p, main li")]
-        .filter((el) => !panel.contains(el) && el.innerText.trim().length > 1);
-      return blocks.length ? [blocks.map((b) => b.innerText).join("\n")] : [];
+    return document.body;
+  }
+
+  function findComposerContainer(composer) {
+    if (!composer) return null;
+    const form = composer.closest("form");
+    if (form) return form;
+    let node = composer;
+    while (node.parentElement && node.parentElement !== document.body) {
+      const r = node.parentElement.getBoundingClientRect();
+      if (r.height > 260) break;
+      node = node.parentElement;
     }
-    return nodes.map((n) => n.innerText.trim()).filter(Boolean);
+    return node;
+  }
+
+  function assistantNodes(chatRoot) {
+    if (cfg.messageSelector) {
+      return [...document.querySelectorAll(cfg.messageSelector)]
+        .filter((el) => !panel.contains(el));
+    }
+    const root = chatRoot || document;
+    const sels = [
+      '[data-message-author-role="assistant"]',
+      '[data-role="assistant"]',
+      '[data-author="assistant"]',
+      '.assistant-message',
+    ];
+    for (const sel of sels) {
+      const found = [...root.querySelectorAll(sel)]
+        .filter((el) => !panel.contains(el));
+      if (found.length) return found;
+    }
+    return [];
+  }
+
+  const BLOCK_TAGS = new Set([
+    "ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "DD", "DETAILS",
+    "DIALOG", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE",
+    "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR",
+    "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TBODY",
+    "TD", "TFOOT", "TH", "THEAD", "TR", "UL",
+  ]);
+
+  function nearestBlock(el, root) {
+    let node = el;
+    while (node && node !== root) {
+      if (BLOCK_TAGS.has(node.tagName)) return node;
+      node = node.parentElement;
+    }
+    return root;
+  }
+
+  function extractCleanChatText(chatRoot, composer) {
+    const root = chatRoot || document.body;
+    const composerBox = findComposerContainer(composer);
+    const skipTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEXTAREA", "INPUT"]);
+    let out = "";
+    let lastBlock = null;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const el = node.parentElement;
+        if (!el) return NodeFilter.FILTER_REJECT;
+        if (panel.contains(el)) return NodeFilter.FILTER_REJECT;
+        if (composerBox && composerBox.contains(el)) return NodeFilter.FILTER_REJECT;
+        if (skipTags.has(el.tagName)) return NodeFilter.FILTER_REJECT;
+        if (el.closest("nav, aside")) return NodeFilter.FILTER_REJECT;
+        return node.nodeValue
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_SKIP;
+      },
+    });
+    let n;
+    while ((n = walker.nextNode())) {
+      const el = n.parentElement;
+      const inPre = Boolean(el.closest("pre, code"));
+      const raw = n.nodeValue;
+      if (!inPre && !raw.trim()) continue;
+      if (inPre && !raw.trim() && !raw.includes("\n")) {
+        if (out && !out.endsWith(" ") && !out.endsWith("\n")) out += " ";
+        continue;
+      }
+      const blk = nearestBlock(el, root);
+      if (lastBlock && blk !== lastBlock && out && !out.endsWith("\n")) {
+        out += "\n";
+      }
+      out += inPre ? raw : raw.replace(/[ \t]+/g, " ");
+      lastBlock = blk;
+    }
+    return out.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  function buildPromptAnchors(promptText) {
+    const lines = String(promptText || "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 6);
+    const anchors = [];
+    // 优先使用最后几行（最靠近助手回复起点），并兼容 Markdown 渲染去掉列表符/尖括号后的文本
+    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 6); i--) {
+      const line = lines[i];
+      anchors.push(line);
+      if (line.length > 36) anchors.push(line.slice(-36));
+      const noBullet = line.replace(/^[-*]\s+/, "").trim();
+      if (noBullet && noBullet !== line && noBullet.length >= 6) anchors.push(noBullet);
+      const noAngles = noBullet.replace(/<[^>]*>/g, "").trim();
+      if (noAngles && noAngles !== noBullet && noAngles.length >= 6) anchors.push(noAngles);
+    }
+    return [...new Set(anchors)];
+  }
+
+  const TRAILING_UI_LINE_RE =
+    /^(copy|copied|regenerate|retry|stop|like|dislike|share|edit|复制|已复制|重新生成|重试|停止生成|点赞|踩|分享|编辑)$/i;
+
+  function cleanTrailingUiNoise(text) {
+    const lines = String(text || "").split(/\r?\n/);
+    while (lines.length && (!lines[lines.length - 1].trim() ||
+           TRAILING_UI_LINE_RE.test(lines[lines.length - 1].trim()))) {
+      lines.pop();
+    }
+    return lines.join("\n").trim();
+  }
+
+  function extractNewRegion(chatText, beforeChatText) {
+    if (!beforeChatText) return chatText;
+    if (chatText.startsWith(beforeChatText)) {
+      return chatText.slice(beforeChatText.length);
+    }
+    // 虚拟滚动导致头部裁剪时，用旧文本尾部定位新区域起点
+    const tail = beforeChatText.slice(-120);
+    const idx = tail.length >= 20 ? chatText.lastIndexOf(tail) : -1;
+    if (idx >= 0) return chatText.slice(idx + tail.length);
+    return chatText;
+  }
+
+  function extractReplyAfterPrompt(chatText, beforeChatText, anchors) {
+    const region = extractNewRegion(chatText, beforeChatText);
+    for (const anchor of anchors) {
+      const idx = region.lastIndexOf(anchor);
+      if (idx >= 0) {
+        const tail = region.slice(idx + anchor.length);
+        return cleanTrailingUiNoise(tail);
+      }
+    }
+    return "";
+  }
+
+  function isGenerating(composer, chatRoot) {
+    const cr = composer ? composer.getBoundingClientRect() : null;
+    if (cr) {
+      const stopBtns = [...document.querySelectorAll("button")].filter((b) => {
+        if (!isVisible(b) || b.disabled) return false;
+        const r = b.getBoundingClientRect();
+        const nearComposer = r.top >= cr.top - 40 && r.bottom <= cr.bottom + 100;
+        return nearComposer && /\b(stop|cancel)\b|停止|中止/i.test(buttonHint(b));
+      });
+      if (stopBtns.length) return true;
+    }
+    const root = chatRoot || document.body;
+    const busyEl = root.querySelector(
+      '[aria-busy="true"], [data-streaming="true"], [data-status="streaming"]'
+    );
+    if (busyEl && isVisible(busyEl)) return true;
+    return false;
   }
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  function mediaElements() {
-    return [...document.querySelectorAll("main img, main audio, main video")]
-      .filter((el) => !panel.contains(el) && (el.currentSrc || el.src));
+  function mediaElements(chatRoot) {
+    const root = chatRoot || document.body;
+    return [...root.querySelectorAll("img, audio, video")]
+      .filter((el) => {
+        if (panel.contains(el)) return false;
+        if (el.closest("nav, aside")) return false;
+        const src = el.currentSrc || el.src;
+        if (!src || src.startsWith("data:image/svg")) return false;
+        if (el.tagName === "IMG") {
+          const w = el.naturalWidth || el.getBoundingClientRect().width;
+          const h = el.naturalHeight || el.getBoundingClientRect().height;
+          if (w > 0 && h > 0 && w < 64 && h < 64) return false;
+        }
+        return true;
+      });
   }
 
-  async function captureMedia(beforeSrcs) {
-    const fresh = mediaElements()
-      .filter((el) => !beforeSrcs.has(el.currentSrc || el.src)).slice(0, 10);
+  async function captureMedia(chatRoot, beforeSrcs) {
+    const fresh = mediaElements(chatRoot)
+      .filter((el) => !beforeSrcs.has(el.currentSrc || el.src))
+      .slice(0, 10);
     const out = [];
     for (const el of fresh) {
       try {
@@ -215,104 +438,247 @@
         });
         const kind = el.tagName === "IMG" ? "image"
           : el.tagName === "AUDIO" ? "audio" : "video";
-        out.push({ kind, mime: blob.type || "application/octet-stream",
-                   name: src.split("/").pop().split("?")[0] || kind,
-                   data_b64 });
+        out.push({
+          kind,
+          mime: blob.type || "application/octet-stream",
+          name: src.split("/").pop().split("?")[0] || kind,
+          data_b64,
+        });
       } catch { /* 抓不到的媒体跳过，不阻塞文字回复 */ }
     }
     return out;
+  }
+
+  function looksLikePromptEcho(text, promptText) {
+    if (!text) return true;
+    const t = text.trim();
+    const p = String(promptText || "").trim();
+    if (t === p || t.endsWith(p)) return true;
+    if (t.startsWith("[多人群聊]") && p.startsWith("[多人群聊]")) return true;
+    return false;
   }
 
   async function runTask(task) {
     if (!onSideChat()) throw new Error("不在绑定的旁路聊天，已拒绝执行");
     const composer = findComposer();
     if (!composer) throw new Error("找不到 Muse 输入框，点面板“校准”重新点选");
-    const before = assistantTexts();
-    const beforeLast = before[before.length - 1] || "";
-    const beforeMedia = new Set(mediaElements().map((el) => el.currentSrc || el.src));
+    const chatRoot = findChatRoot(composer);
+
+    const beforeNodes = assistantNodes(chatRoot);
+    const beforeLastNodeText = beforeNodes.length
+      ? (beforeNodes[beforeNodes.length - 1].innerText || "").trim()
+      : "";
+    const beforeChatText = extractCleanChatText(chatRoot, composer);
+    const beforeMedia = new Set(
+      mediaElements(chatRoot).map((el) => el.currentSrc || el.src)
+    );
+    const promptAnchors = buildPromptAnchors(task.prompt);
+
     setComposerText(composer, task.prompt);
     await sleep(300);
     clickSend(composer);
     // 发送成功后输入框会清空；没清空说明没点中，再试一次
     await sleep(800);
-    const left = (composer.value ?? composer.innerText ?? "").trim();
-    if (left) { clickSend(composer); await sleep(800); }
-    if ((composer.value ?? composer.innerText ?? "").trim())
+    if (composerValue(composer)) { clickSend(composer); await sleep(800); }
+    if (composerValue(composer)) {
       throw new Error("提示词填入了但没发出去：发送按钮没识别到，" +
                       "在扩展选项页填 sendSelector，或手动点一次发送");
-    let last = "", stableSince = Date.now();
-    const deadline = Date.now() + 240000;
-    while (Date.now() < deadline) {
-      await sleep(1000);
-      const texts = assistantTexts();
-      let current = texts[texts.length - 1] || "";
-      // 兜底抓取会把整页文本拼进来：只取接力区块前最后一段新发言
-      const bodyText = document.body.innerText || "";
-      const handoffAt = bodyText.lastIndexOf("[GROUPAI_HANDOFF]");
-      if (handoffAt > 0 && !current.includes("[GROUPAI_HANDOFF]")) {
-        const seg = bodyText.slice(Math.max(0, handoffAt - 4000),
-                                   handoffAt + 2000);
-        if (seg.includes(task.prompt.slice(0, 40)) ||
-            seg.length > current.length)
-          current = seg;
-      }
-      const isNew = texts.length > before.length || current !== beforeLast;
-      if (isNew && current && current !== task.prompt &&
-          !current.endsWith(task.prompt)) {
-        if (current !== last) { last = current; stableSince = Date.now(); }
-        else if (Date.now() - stableSince >= 3000) {
-          return { text: last, media: await captureMedia(beforeMedia) };
-        }
-      }
     }
-    if (last) return { text: last, media: await captureMedia(beforeMedia) };
-    throw new Error("等待回复超时，可能消息选择器不对，在设置页填助手消息选择器");
+
+    setStatus(`${cfg.role} 已发送，等待回复…`);
+    const deadline = Date.now() + 230000;
+    const needsHandoff = Array.isArray(task.queue) && task.queue.length > 0;
+    const mayGenerateMedia =
+      task.identity === "LAST" ||
+      Boolean(task.takeover_last) ||
+      Boolean(task.parallel) ||
+      (Array.isArray(task.bot_list) && task.bot_list.length <= 1);
+
+    // 使用 MutationObserver + 中继 2s SSE tick + 定时兜底，后台标签页不被 Chrome 60s 节流卡死
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let last = "";
+      let lastMediaCount = 0;
+      let stableSince = Date.now();
+      let checking = false;
+
+      const finish = async (result, err) => {
+        if (settled) return;
+        settled = true;
+        observer.disconnect();
+        tickListeners.delete(check);
+        clearInterval(timer);
+        if (err) {
+          reject(err);
+        } else {
+          try {
+            const media = await captureMedia(chatRoot, beforeMedia);
+            resolve({ text: result, media });
+          } catch {
+            resolve({ text: result, media: [] });
+          }
+        }
+      };
+
+      const check = () => {
+        if (settled || checking) return;
+        checking = true;
+        try {
+          if (Date.now() >= deadline) {
+            if (last) {
+              finish(last, null);
+            } else {
+              finish(null, new Error("等待回复超时，请检查页面是否正常回复或在扩展选项页配置 messageSelector"));
+            }
+            return;
+          }
+
+          let current = "";
+          // 策略 1：结构化助手消息节点（若命中）
+          const nodes = assistantNodes(chatRoot);
+          if (nodes.length > 0) {
+            const latest = (nodes[nodes.length - 1].innerText || "").trim();
+            const isNewNode = nodes.length > beforeNodes.length || latest !== beforeLastNodeText;
+            if (isNewNode && !looksLikePromptEcho(latest, task.prompt)) {
+              current = cleanTrailingUiNoise(latest);
+            }
+          }
+
+          // 策略 2：通用提示词尾锚点切片（仅在本次新增文本区域里、严格取刚发出提示词之后的新内容）
+          if (!current) {
+            const chatText = extractCleanChatText(chatRoot, composer);
+            const afterPrompt = extractReplyAfterPrompt(chatText, beforeChatText, promptAnchors);
+            if (afterPrompt && !looksLikePromptEcho(afterPrompt, task.prompt)) {
+              current = afterPrompt;
+            }
+          }
+
+          const freshMediaCount = mediaElements(chatRoot)
+            .filter((el) => !beforeMedia.has(el.currentSrc || el.src)).length;
+          const generating = isGenerating(composer, chatRoot);
+
+          if (current || freshMediaCount > 0) {
+            if (current !== last || freshMediaCount !== lastMediaCount) {
+              last = current;
+              lastMediaCount = freshMediaCount;
+              stableSince = Date.now();
+              setStatus(`${cfg.role} 接收回复中（${last.length} 字${freshMediaCount ? ` + ${freshMediaCount} 媒体` : ""}）…`);
+            } else if (generating) {
+              // 仍在流式生成或调用工具（生图/语音），不提前截断
+              stableSince = Date.now();
+              setStatus(`${cfg.role} 仍在生成/调用工具中（${last.length} 字）…`);
+            } else {
+              const requiredStableMs =
+                (needsHandoff && last.includes("[GROUPAI_HANDOFF]")) ? 3000 :
+                mayGenerateMedia ? 5000 : 3500;
+              if (Date.now() - stableSince >= requiredStableMs) {
+                finish(last, null);
+              }
+            }
+          }
+        } finally {
+          checking = false;
+        }
+      };
+
+      const observer = new MutationObserver(() => check());
+      observer.observe(chatRoot, { childList: true, subtree: true, characterData: true });
+      tickListeners.add(check);
+      const timer = setInterval(check, 1000);
+      check();
+    });
   }
 
-  // ---------- 中继连接 ----------
+  // ---------- 中继连接（SSE 实时推任务 + 轮询兜底，防 Chrome 后台标签节流） ----------
+  async function tryFetchTask() {
+    if (busy || !onSideChat()) return;
+    try {
+      const res = await fetch(
+        `${cfg.relay}/next-task?role=${encodeURIComponent(cfg.role)}`);
+      const { task } = await res.json();
+      if (!task) return;
+      busy = true;
+      const tag = task.is_initiator ? "（任务发起人）" : "";
+      setStatus(`${cfg.role}${tag} 正在回复… Agent 列表：` +
+                `[${(task.bot_list || []).join(", ")}]`);
+      try {
+        const { text, media } = await runTask(task);
+        await fetch(cfg.relay + "/reply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ task_id: task.task_id, text, media }),
+        });
+        setStatus("");
+      } catch (err) {
+        const msg = String(err?.message || err);
+        setStatus("出错：" + msg);
+        // 上报 error 字段，触发中继真实故障跳过 / 末位接管机制，而非当成正常发言
+        await fetch(cfg.relay + "/reply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ task_id: task.task_id, error: msg }),
+        }).catch(() => {});
+      } finally {
+        busy = false;
+        // 若队列里还有下一条任务，立刻拉取
+        setTimeout(() => tryFetchTask(), 100);
+      }
+    } catch { /* 中继没开，静默重试 */ }
+  }
+
+  function syncTaskStream() {
+    if (!onSideChat()) {
+      if (taskStream) {
+        taskStream.close();
+        taskStream = null;
+        taskStreamUrl = "";
+      }
+      if (!busy) setStatus(sideChatStatus());
+      return;
+    }
+    const url = `${cfg.relay}/task-stream?role=${encodeURIComponent(cfg.role)}`;
+    if (taskStream && taskStreamUrl === url && taskStream.readyState !== EventSource.CLOSED) {
+      return;
+    }
+    if (taskStream) {
+      taskStream.close();
+      taskStream = null;
+    }
+    taskStreamUrl = url;
+    try {
+      const es = new EventSource(url);
+      taskStream = es;
+      es.addEventListener("ready", () => tryFetchTask());
+      es.addEventListener("wakeup", () => tryFetchTask());
+      es.addEventListener("tick", () => {
+        for (const fn of tickListeners) {
+          try { fn(); } catch {}
+        }
+        if (!busy) tryFetchTask();
+      });
+      es.onerror = () => {
+        // 断线由 EventSource 自动重连；若关闭则下次 sync 重建
+      };
+    } catch { /* 静默降级到轮询 */ }
+  }
+
   async function pollTasks() {
     while (true) {
-      // 不在绑定的旁路聊天时不取任务：任务留在中继队列，主聊天永不被打扰
+      syncTaskStream();
       if (!busy && onSideChat()) {
-        try {
-          const res = await fetch(
-            `${cfg.relay}/next-task?role=${encodeURIComponent(cfg.role)}`);
-          const { task } = await res.json();
-          if (task) {
-            busy = true;
-            const tag = task.is_initiator ? "（任务发起人）" : "";
-            setStatus(`${cfg.role}${tag} 正在回复… Agent 列表：` +
-                      `[${(task.bot_list || []).join(", ")}]`);
-            try {
-              const { text, media } = await runTask(task);
-              await fetch(cfg.relay + "/reply", {
-                method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ task_id: task.task_id, text, media }),
-              });
-              setStatus("");
-            } catch (err) {
-              setStatus(String(err.message || err));
-              await fetch(cfg.relay + "/reply", {
-                method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ task_id: task.task_id,
-                                       text: "（" + cfg.role + " 这边出错：" + err.message + "）" }),
-              }).catch(() => {});
-            } finally { busy = false; }
-          }
-        } catch { /* 中继没开，静默重试 */ }
+        await tryFetchTask();
       } else if (!busy) {
         setStatus(sideChatStatus());
       }
-      await sleep(1000);
+      await sleep(2000);
     }
   }
-
 
   chrome.storage.local.get(DEFAULTS, (loaded) => {
     cfg = { ...DEFAULTS, ...loaded };
     $(".tr-role").textContent = "本机 Agent：" + cfg.role;
-    // 心跳独立于任务轮询：执行任务期间也保持在线，不再显示掉线
     const heartbeat = () => {
+      syncTaskStream();
       if (onSideChat())
         fetch(`${cfg.relay}/heartbeat?role=${encodeURIComponent(cfg.role)}`)
           .catch(() => {});

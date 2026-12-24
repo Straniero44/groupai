@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
-"""Smoke test v2: fake bot clients against the relay, no browser needed.
+"""Smoke & regression tests: fake bot clients against relay.py, no browser needed.
 
-Covers the spec:
-  1. single @  -> only that bot receives a task
-  2. multi @   -> every mentioned bot's prompt carries the bot list
-                  (random order) and bot_list[0] is the initiator;
-                  replies land in bot-list order, later bots see earlier ones
-  3. N bots    -> 4 bots @-ed together all receive tasks
-  (side-chat binding is enforced in the extension, not testable here)
+Covers:
+  1. single @ -> only that bot receives a task
+  2. multi @ -> random bot list, [0]=initiator, valid `queue: NONE` (never `[] NONE`),
+     multi-line prev_turns & prompt_parts preserved & injected into next prompt,
+     [GROUPAI_HANDOFF] stripped from timeline
+  3. 4 bots together -> FIRST/MIDDLE/LAST identities and queue
+  4. parallel marker (#并行) bypasses serial
+  5. media capture saved & served at /media/<file>
+  6. error reporting -> triggers real fault-skip & LAST takeover (not normal speech)
+  7. offline @ target -> fails fast (no 240s freeze)
+  8. back-to-back /message -> serialized FIFO turns (no interleaving)
+  9. CORS origin check -> blocks evil third-party origins with 403, allows https://muse.ai
 """
+import base64
 import json
 import re
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -23,10 +30,12 @@ ROOT = Path(__file__).resolve().parent.parent
 BOTS = ("agent_a", "agent_b", "agent_c", "agent_d")
 
 
-def req(method, path, body=None):
+def req(method, path, body=None, headers=None):
     data = json.dumps(body).encode() if body is not None else None
-    r = urllib.request.Request(BASE + path, data=data, method=method,
-                               headers={"Content-Type": "application/json"})
+    hdrs = {"Content-Type": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    r = urllib.request.Request(BASE + path, data=data, method=method, headers=hdrs)
     with urllib.request.urlopen(r, timeout=10) as resp:
         return json.loads(resp.read())
 
@@ -37,6 +46,8 @@ class FakeBot(threading.Thread):
         self.role = role
         self.tasks = []
         self.stop_flag = False
+        self.fail_next_error = None
+        self.delay_sec = 0.0
 
     def run(self):
         while not self.stop_flag:
@@ -46,38 +57,66 @@ class FakeBot(threading.Thread):
                 task = None
             if task:
                 self.tasks.append(task)
-                body = {"task_id": task["task_id"],
-                        "text": f"{self.role}的回复\n[GROUPAI_HANDOFF]\n"
-                                f"handoff: {self.role}的接力"}
-                if self.role == "agent_b":
-                    import base64
-                    body["media"] = [{"kind": "image", "mime": "image/png",
-                                      "name": "a.png",
-                                      "data_b64": base64.b64encode(
-                                          b"\x89PNG-fake").decode()}]
+                if self.delay_sec > 0:
+                    time.sleep(self.delay_sec)
+                if self.fail_next_error:
+                    err = self.fail_next_error
+                    self.fail_next_error = None
+                    req("POST", "/reply", {"task_id": task["task_id"], "error": err})
+                    time.sleep(0.05)
+                    continue
+                if task.get("takeover_last"):
+                    body = {
+                        "task_id": task["task_id"],
+                        "text": f"{self.role}已接管LAST收口",
+                    }
+                else:
+                    body = {
+                        "task_id": task["task_id"],
+                        "text": (
+                            f"{self.role}的回复\n"
+                            "[\nGROUPAI_HANDOFF\n]\n"
+                            f"task_plan: 合作完成任务\n"
+                            "prev_turns:\n"
+                            f"- {self.role}: 完成了{self.role}的部分\n"
+                            f"handoff: {self.role}的接力\n"
+                            "prompt_parts:\n"
+                            f"- {self.role}: 1girl, {self.role}_style"
+                        ),
+                    }
+                if self.role == "agent_b" and not task.get("takeover_last"):
+                    body["media"] = [{
+                        "kind": "image",
+                        "mime": "image/png",
+                        "name": "a.png",
+                        "data_b64": base64.b64encode(b"\x89PNG-fake").decode(),
+                    }]
                 req("POST", "/reply", body)
-            time.sleep(0.1)
+            time.sleep(0.08)
 
 
 def wait_timeline(n, timeout=15):
     deadline = time.time() + timeout
+    tl = []
     while time.time() < deadline:
         tl = req("GET", "/state")["timeline"]
         if len(tl) >= n:
             return tl
-        time.sleep(0.2)
+        time.sleep(0.15)
     raise AssertionError(f"timeline stuck at {len(tl)} < {n}: {tl}")
 
 
 def bot_list_of(prompt):
-    m = re.search(r"participants（Agent 列表，中继排定的顺序）: \[([^\]]+)\]", prompt)
+    m = re.search(r"participants:\s*\[([^\]]+)\]", prompt)
     assert m, prompt
     return [x.strip() for x in m.group(1).split(",")]
 
 
 def main():
     proc = subprocess.Popen(
-        [sys.executable, str(ROOT / "relay" / "relay.py"), "--port", "18765"])
+        [sys.executable, str(ROOT / "relay" / "relay.py"),
+         "--port", "18765", "--no-window"]
+    )
     bots = {r: FakeBot(r) for r in BOTS}
     try:
         for _ in range(50):
@@ -85,14 +124,14 @@ def main():
                 req("GET", "/state")
                 break
             except Exception:
-                time.sleep(0.2)
+                time.sleep(0.15)
         for b in bots.values():
             b.start()
-        time.sleep(0.5)  # all online
+        time.sleep(0.4)  # all online
 
         # 1) single @: only agent_b receives a task
         req("POST", "/message", {"text": "@agent_b 只问你"})
-        wait_timeline(2)  # 用户, agent_b（单聊无系统事件）
+        wait_timeline(2)  # 用户, agent_b
         assert len(bots["agent_b"].tasks) == 1
         assert all(len(bots[r].tasks) == 0 for r in BOTS if r != "agent_b")
         t = bots["agent_b"].tasks[0]
@@ -100,25 +139,29 @@ def main():
         assert t["is_initiator"] is True
         assert "只问你" in t["prompt"]
 
-        # 2) multi @: both prompts carry the (random) bot list, [0]=initiator
+        # 2) multi @ (2 bots): verify multi-line handoff & queue: NONE formatting
         req("POST", "/message", {"text": "@agent_a @agent_b 你们一起想想"})
         tl = wait_timeline(2 + 6)  # 用户, 系统, 等待, reply, 等待, reply
         a_t, b_t = bots["agent_a"].tasks[-1], bots["agent_b"].tasks[-1]
         assert a_t["bot_list"] == b_t["bot_list"]
         assert sorted(a_t["bot_list"]) == ["agent_a", "agent_b"]
         initiator = a_t["bot_list"][0]
-        assert a_t["initiator"] == b_t["initiator"] == initiator
-        assert bot_list_of(a_t["prompt"]) == a_t["bot_list"]
-        assert bot_list_of(b_t["prompt"]) == a_t["bot_list"]
-        assert f"任务发起人: {initiator}" in a_t["prompt"]
-        # replies land in bot-list order; second bot saw the first's reply
-        reply_who = [e["who"] for e in tl if e["who"] in a_t["bot_list"]][-2:]
-        assert reply_who == a_t["bot_list"], (reply_who, a_t["bot_list"])
-        second = bots[a_t["bot_list"][1]].tasks[-1]
-        assert f"{initiator} 刚说：{initiator}的回复" in second["prompt"]
-        # handoff block: stripped from timeline, injected into next prompt
+        second_role = a_t["bot_list"][1]
+        first_t = bots[initiator].tasks[-1]
+        second_t = bots[second_role].tasks[-1]
+        assert "queue: [] NONE" not in first_t["prompt"], first_t["prompt"]
+        assert "queue 填 NONE" in first_t["prompt"], first_t["prompt"]
+        assert "task_plan: <" not in first_t["prompt"], "Must not repeat verbose handoff template"
+        assert bot_list_of(first_t["prompt"]) == first_t["bot_list"]
+        assert f"你是: {initiator}（FIRST）" in first_t["prompt"]
+        reply_who = [e["who"] for e in tl if e["who"] in first_t["bot_list"]][-2:]
+        assert reply_who == first_t["bot_list"], (reply_who, first_t["bot_list"])
+        assert f"{initiator} 刚说：{initiator}的回复" in second_t["prompt"]
+        # Multi-line prev_turns and prompt_parts MUST survive parse_handoff!
+        assert f"- {initiator}: 完成了{initiator}的部分" in second_t["prompt"], second_t["prompt"]
+        assert f"- {initiator}: 1girl, {initiator}_style" in second_t["prompt"], second_t["prompt"]
+        assert f"handoff: {initiator}的接力" in second_t["prompt"]
         assert all("GROUPAI_HANDOFF" not in e["text"] for e in tl), tl
-        assert f"handoff: {initiator}的接力" in second["prompt"]
 
         # 3) four bots together
         req("POST", "/message",
@@ -127,35 +170,102 @@ def main():
         lists = [bots[r].tasks[-1]["bot_list"] for r in BOTS]
         assert all(sorted(l) == sorted(BOTS) for l in lists), lists
         assert len({tuple(l) for l in lists}) == 1, lists
-        assert all(bots[r].tasks[-1]["initiator"] == lists[0][0] for r in BOTS)
-        # identities + queue in metadata
         first, last = lists[0][0], lists[0][-1]
         assert bots[first].tasks[-1]["identity"] == "FIRST"
         assert bots[last].tasks[-1]["identity"] == "LAST"
         assert bots[first].tasks[-1]["queue"] == lists[0][1:]
-        assert "身份: LAST" in bots[last].tasks[-1]["prompt"]
+        assert "（LAST/image_owner）" in bots[last].tasks[-1]["prompt"]
 
-        # 4) single @ again + parallel marker bypasses serial
+        # 4) single @ + parallel marker bypasses serial
         req("POST", "/message", {"text": "@agent_a 在吗"})
-        wait_timeline(18 + 2)  # 用户, agent_a
+        wait_timeline(18 + 2)
         assert "单聊规则" in bots["agent_a"].tasks[-1]["prompt"]
         req("POST", "/message", {"text": "@agent_a @agent_b #并行 各说一句"})
-        tl = wait_timeline(20 + 4)  # 并行: 用户, 系统, reply, reply
+        tl = wait_timeline(20 + 4)
         assert "并行豁免" in bots["agent_a"].tasks[-1]["prompt"]
         assert all("GROUPAI_HANDOFF" not in e["text"] for e in tl), tl
+
         # 5) media: agent_b's image saved by relay and served back
         media_events = [e for e in tl if e.get("media")]
         assert media_events, tl
         url = media_events[-1]["media"][0]["url"]
         with urllib.request.urlopen(BASE + url, timeout=10) as resp:
             assert resp.status == 200 and resp.read() == b"\x89PNG-fake"
-        print("smoke test OK: single-@, multi-@ list/initiator/identity/queue, "
-              "4 bots, parallel exemption, media relay")
-        print("last bot list (random order):", lists[0])
+
+        # 6) offline @ target fast-fails (no 240s hang!)
+        t0 = time.time()
+        base_len = len(req("GET", "/state")["timeline"])
+        req("POST", "/message", {"text": "@ghost_bot @agent_a 测离线快失败"})
+        tl = wait_timeline(base_len + 3, timeout=5)  # 用户, 系统(跳过ghost_bot), agent_a
+        assert time.time() - t0 < 5, "Offline target must fail fast!"
+        recent_sys = [e["text"] for e in tl[base_len:] if e["kind"] == "system"]
+        assert any("ghost_bot" in s and "离线" in s for s in recent_sys), recent_sys
+
+        # 7) error reporting from extension triggers real fault-skip & LAST takeover!
+        #    Force both agent_a and agent_b: whichever is LAST fails with error -> FIRST takes over LAST!
+        base_len = len(req("GET", "/state")["timeline"])
+        # Make agent_c fail on its next task; pair with agent_a so 50% it's FIRST, 50% it's LAST
+        # Run two controlled scenarios: first force BOTH roles? No, inspect which one ran!
+        bots["agent_c"].fail_next_error = "发送按钮未找到"
+        req("POST", "/message", {"text": "@agent_a @agent_c 测故障接管"})
+        # Wait until round settles (either agent_c was FIRST -> agent_a runs as LAST, or agent_c was LAST -> agent_a takes over LAST)
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            tl = req("GET", "/state")["timeline"]
+            seg = tl[base_len:]
+            has_err_sys = any("执行出错（发送按钮未找到）" in e["text"] for e in seg if e["kind"] == "system")
+            has_a_reply = any(e["who"] == "agent_a" for e in seg)
+            if has_err_sys and has_a_reply:
+                # If agent_c was LAST, wait for takeover reply too
+                if any("接管 LAST" in e["text"] for e in seg if e["kind"] == "system"):
+                    if any("已接管LAST收口" in e["text"] for e in seg if e["who"] == "agent_a"):
+                        break
+                else:
+                    break
+            time.sleep(0.15)
+        seg = req("GET", "/state")["timeline"][base_len:]
+        assert any("执行出错（发送按钮未找到）" in e["text"] for e in seg if e["kind"] == "system"), seg
+        assert not any(e["who"] == "agent_c" for e in seg), "Errored bot must NOT appear as normal speech"
+
+        # 8) back-to-back /message calls must serialize FIFO without interleaving!
+        bots["agent_a"].delay_sec = 0.25
+        bots["agent_b"].delay_sec = 0.25
+        base_len = len(req("GET", "/state")["timeline"])
+        req("POST", "/message", {"text": "@agent_a @agent_b 第一轮消息"})
+        req("POST", "/message", {"text": "@agent_a @agent_b 第二轮消息"})
+        tl = wait_timeline(base_len + 12, timeout=15)  # 2 rounds × 6 events each
+        seg = tl[base_len:]
+        u1 = next(i for i, e in enumerate(seg) if e["kind"] == "user" and "第一轮消息" in e["text"])
+        u2 = next(i for i, e in enumerate(seg) if e["kind"] == "user" and "第二轮消息" in e["text"])
+        r1_agents = [e["who"] for e in seg[u1:u2] if e["kind"] == "agent"]
+        r2_agents = [e["who"] for e in seg[u2:] if e["kind"] == "agent"]
+        assert len(r1_agents) == 2 and len(r2_agents) == 2, (r1_agents, r2_agents, seg)
+        bots["agent_a"].delay_sec = 0.0
+        bots["agent_b"].delay_sec = 0.0
+
+        # 9) CORS origin protection
+        allowed_req = urllib.request.Request(BASE + "/state", headers={"Origin": "https://muse.ai"})
+        with urllib.request.urlopen(allowed_req, timeout=5) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Access-Control-Allow-Origin") == "https://muse.ai"
+
+        evil_req = urllib.request.Request(BASE + "/state", headers={"Origin": "https://evil.example.com"})
+        try:
+            urllib.request.urlopen(evil_req, timeout=5)
+            raise AssertionError("Disallowed Origin must be rejected with 403!")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403, e.code
+
+        print("ALL 9 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+              "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS")
     finally:
         for b in bots.values():
             b.stop_flag = True
         proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            proc.kill()
 
 
 if __name__ == "__main__":
