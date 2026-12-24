@@ -42,6 +42,9 @@ import pathlib
 import queue
 import random
 import re
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -797,6 +800,54 @@ def run_chat_window(port):
     root.mainloop()
 
 
+def find_app_browser():
+    """Locate Edge (preferred on Windows so it stays isolated from Muse Chrome profiles) or Chrome."""
+    candidates = []
+    if os.name == "nt":
+        for env_key in ("ProgramFiles(x86)", "ProgramFiles", "LocalAppData"):
+            base = os.environ.get(env_key)
+            if not base:
+                continue
+            candidates.append(os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"))
+        for env_key in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
+            base = os.environ.get(env_key)
+            if not base:
+                continue
+            candidates.append(os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"))
+    else:
+        for name in ("microsoft-edge", "google-chrome", "chromium", "chromium-browser"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(found)
+        for mac_path in (
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ):
+            candidates.append(mac_path)
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
+def launch_app_window(port):
+    """Open chat.html in a clean standalone desktop app window (no address bar, no browser tabs)."""
+    browser = find_app_browser()
+    if not browser:
+        return None
+    profile_dir = os.path.join(tempfile.gettempdir(), f"muse-group-chat-ui-{port}")
+    os.makedirs(profile_dir, exist_ok=True)
+    cmd = [
+        browser,
+        f"--app=http://127.0.0.1:{port}/",
+        "--window-size=900,740",
+        f"--user-data-dir={profile_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+    ]
+    return subprocess.Popen(cmd)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
@@ -804,6 +855,8 @@ def main():
                     help="发起用户称呼（时间线显示名）")
     ap.add_argument("--no-window", action="store_true",
                     help="不打开独立聊天窗口（只跑中继服务）")
+    ap.add_argument("--window", choices=("app", "tk"), default="app",
+                    help="独立窗口模式：app（Edge/Chrome 无地址栏独立应用窗口，默认）或 tk（Tkinter 兜底）")
     args = ap.parse_args()
     CONFIG["user"] = args.user
     ROOM.start_worker()
@@ -815,6 +868,14 @@ def main():
         server.serve_forever()
         return
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    if args.window == "app":
+        try:
+            proc = launch_app_window(args.port)
+            if proc is not None:
+                proc.wait()
+                return
+        except Exception as exc:
+            print(f"App 独立窗口启动失败（{exc}），尝试回退 Tkinter 窗口…")
     try:
         run_chat_window(args.port)
     except Exception as exc:  # 无图形环境时退回纯服务

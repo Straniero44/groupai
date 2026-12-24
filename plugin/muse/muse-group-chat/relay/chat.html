@@ -2,86 +2,613 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>多人群聊</title>
 <style>
+  :root {
+    --bg: #0d1017;
+    --surface: #151923;
+    --surface-2: #1c2230;
+    --border: rgba(255, 255, 255, 0.08);
+    --text: #eef1f7;
+    --muted: #8b95a7;
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --user-bg: #2457c5;
+    --green: #22c55e;
+    --green-soft: rgba(34, 197, 94, 0.14);
+    --amber: #f59e0b;
+    --red: #ef4444;
+  }
   * { box-sizing: border-box; }
-  body { margin:0; font-family: system-ui, sans-serif; background:#171310; color:#eee;
-         display:flex; flex-direction:column; height:100vh; }
-  header { padding:12px 16px; background:#2b2118; display:flex; gap:10px; align-items:center; }
-  header b { font-size:16px; }
-  .chip { border:1px solid #555; background:transparent; color:#eee; border-radius:999px;
-          padding:2px 10px; cursor:pointer; font-size:12px; opacity:.45; }
-  .chip.on { opacity:1; border-color:#e06060; }
-  #msgs { flex:1; overflow-y:auto; padding:14px 16px; }
-  .msg { margin:10px 0; max-width:820px; }
-  .msg b { font-size:12px; opacity:.8; }
-  .msg p { margin:2px 0 0; padding:9px 12px; border-radius:10px; background:#2a2a2a;
-           white-space:pre-wrap; word-break:break-word; }
-  .msg.user p { background:#24344d; }
-  .msg.system p { background:transparent; color:#999; font-size:12px; padding:2px 0; }
-  .media { max-width:100%; border-radius:8px; margin-top:4px; display:block; }
-  audio.media, video.media { width:100%; }
-  #bar { display:flex; gap:8px; padding:12px 16px; border-top:1px solid #333; }
-  #text { flex:1; resize:none; padding:9px; border-radius:8px; border:1px solid #444;
-          background:#2a2a2a; color:#eee; font:inherit; }
-  #send { background:#b03030; color:#fff; border:0; border-radius:8px; padding:0 20px; cursor:pointer; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Header */
+  header {
+    padding: 12px 18px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    user-select: none;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+  }
+  .conn-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--amber);
+    transition: background .2s, box-shadow .2s;
+  }
+  .conn-dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(34, 197, 94, 0.65); }
+  .conn-dot.err { background: var(--red); box-shadow: 0 0 8px rgba(239, 68, 68, 0.65); }
+  .summary {
+    font-size: 12px;
+    color: var(--muted);
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+  }
+  .summary.has-online {
+    color: #86efac;
+    background: var(--green-soft);
+    border-color: rgba(34, 197, 94, 0.35);
+  }
+  #bots {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-left: auto;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--muted);
+    border-radius: 999px;
+    padding: 5px 12px;
+    cursor: pointer;
+    font-size: 12.5px;
+    font-family: inherit;
+    transition: all .15s ease;
+  }
+  .chip:hover {
+    background: rgba(255, 255, 255, 0.09);
+    transform: translateY(-1px);
+  }
+  .chip .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #556070;
+    flex-shrink: 0;
+  }
+  .chip .state-tag {
+    font-size: 11px;
+    opacity: 0.78;
+  }
+  .chip.on {
+    color: #f0fdf4;
+    background: var(--green-soft);
+    border-color: rgba(34, 197, 94, 0.45);
+  }
+  .chip.on .dot {
+    background: var(--green);
+    box-shadow: 0 0 7px rgba(34, 197, 94, 0.85);
+  }
+  .chip.on .state-tag { color: #86efac; }
+  .empty-bots {
+    font-size: 12px;
+    color: var(--amber);
+    opacity: 0.9;
+  }
+
+  /* Timeline */
+  #msgs {
+    flex: 1;
+    overflow-y: auto;
+    padding: 18px 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  #msgs::-webkit-scrollbar { width: 7px; }
+  #msgs::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+  }
+  .empty-hint {
+    margin: auto;
+    text-align: center;
+    color: var(--muted);
+    max-width: 420px;
+    line-height: 1.7;
+    font-size: 13.5px;
+  }
+  .empty-hint b { color: var(--text); font-size: 15px; display: block; margin-bottom: 6px; }
+
+  .row {
+    display: flex;
+    gap: 10px;
+    max-width: 84%;
+    animation: fadeIn .16s ease;
+  }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .row.user {
+    align-self: flex-end;
+    flex-direction: row-reverse;
+  }
+  .row.agent { align-self: flex-start; }
+  .row.system {
+    align-self: center;
+    max-width: 92%;
+  }
+
+  .avatar {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 14px;
+    color: #fff;
+    flex-shrink: 0;
+    margin-top: 2px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.28);
+  }
+  .bubble-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .row.user .bubble-wrap { align-items: flex-end; }
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
+    padding: 0 2px;
+  }
+  .meta b { color: #d5dce8; font-weight: 600; }
+  .bubble {
+    padding: 11px 14px;
+    border-radius: 14px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    line-height: 1.62;
+    font-size: 14px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+  }
+  .row.agent .bubble { border-top-left-radius: 4px; }
+  .row.user .bubble {
+    background: linear-gradient(135deg, #2b63dc, #1e4bb5);
+    border-color: rgba(255, 255, 255, 0.12);
+    border-top-right-radius: 4px;
+    color: #fff;
+  }
+  .sys-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+    padding: 4px 12px;
+    border-radius: 999px;
+  }
+  .sys-pill.waiting .pulse {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: pulse 1.2s infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.75); }
+  }
+
+  .media-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .media-img {
+    max-width: 360px;
+    max-height: 360px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    cursor: zoom-in;
+    display: block;
+    object-fit: cover;
+  }
+  audio.media-av, video.media-av {
+    width: 320px;
+    max-width: 100%;
+    border-radius: 8px;
+  }
+  .media-file {
+    color: #93c5fd;
+    font-size: 13px;
+    text-decoration: none;
+  }
+  .media-file:hover { text-decoration: underline; }
+
+  /* Composer */
+  footer {
+    padding: 12px 18px 16px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+  .composer-box {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 8px 10px 8px 14px;
+    transition: border-color .15s;
+  }
+  .composer-box:focus-within {
+    border-color: rgba(59, 130, 246, 0.65);
+  }
+  #text {
+    flex: 1;
+    resize: none;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font: 14px/1.55 inherit;
+    max-height: 140px;
+    padding: 4px 0;
+  }
+  #text::placeholder { color: #677285; }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tool-btn {
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--muted);
+    border-radius: 9px;
+    padding: 7px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    font-family: inherit;
+    white-space: nowrap;
+  }
+  .tool-btn:hover { background: rgba(255, 255, 255, 0.1); color: var(--text); }
+  #send {
+    background: var(--accent);
+    color: #fff;
+    border: 0;
+    border-radius: 10px;
+    padding: 8px 18px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    transition: background .15s;
+  }
+  #send:hover { background: var(--accent-hover); }
+  .hint-bar {
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: #677285;
+    display: flex;
+    justify-content: space-between;
+    padding: 0 4px;
+  }
+
+  /* Lightbox */
+  #lightbox {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.85);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 9999;
+    cursor: zoom-out;
+    padding: 24px;
+  }
+  #lightbox.open { display: flex; }
+  #lightbox img {
+    max-width: 94vw;
+    max-height: 92vh;
+    border-radius: 10px;
+    box-shadow: 0 12px 48px rgba(0, 0, 0, 0.6);
+  }
 </style>
 </head>
 <body>
-<header><b>多人群聊</b><span id="bots"></span></header>
-<div id="msgs"></div>
-<div id="bar">
-  <textarea id="text" rows="2" placeholder="@agent_a 只问一个；@agent_a @agent_b 一起问（随机顺序，第一个是发起人）；不 @ 则问全部在线 Agent；#并行 并行"></textarea>
-  <button id="send">发送</button>
+<header>
+  <div class="brand">
+    <span id="connDot" class="conn-dot" title="中继连接状态"></span>
+    <span>多人群聊</span>
+  </div>
+  <span id="summary" class="summary">连接中…</span>
+  <div id="bots"></div>
+</header>
+
+<div id="msgs">
+  <div id="emptyHint" class="empty-hint">
+    <b>准备就绪</b>
+    点击右上角绿色在线成员可插入 <code>@名字</code>；<br>
+    不 @ 任何人则默认让全部在线 Agent 依次串行接力，带 <code>#并行</code> 可同时并行回复。
+  </div>
 </div>
+
+<footer>
+  <div class="composer-box">
+    <textarea id="text" rows="2" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"></textarea>
+    <div class="actions">
+      <button id="parallelBtn" class="tool-btn" title="插入 #并行 豁免标记">#并行</button>
+      <button id="send">发送</button>
+    </div>
+  </div>
+  <div class="hint-bar">
+    <span>@单个 = 单聊 · @多个或不 @ = 串行接力 · #并行 = 独立并行</span>
+    <span id="connText">127.0.0.1</span>
+  </div>
+</footer>
+
+<div id="lightbox"><img id="lightboxImg" alt=""></div>
+
 <script>
-const msgs = document.getElementById("msgs"), text = document.getElementById("text"),
-      bots = document.getElementById("bots"), seen = new Set();
-function addMsg(ev) {
-  if (seen.has(ev.id)) return; seen.add(ev.id);
-  const div = document.createElement("div");
-  div.className = "msg " + (ev.kind || "agent");
-  div.innerHTML = "<b></b><p></p>";
-  div.querySelector("b").textContent = ev.who;
-  div.querySelector("p").textContent = ev.text;
-  for (const m of ev.media || []) {
-    let el;
-    if (m.kind === "image") { el = document.createElement("img"); el.src = m.url; }
-    else if (m.kind === "audio") { el = document.createElement("audio"); el.controls = true; el.src = m.url; }
-    else if (m.kind === "video") { el = document.createElement("video"); el.controls = true; el.src = m.url; }
-    else { el = document.createElement("a"); el.href = m.url; el.textContent = m.name || "附件"; el.target = "_blank"; }
-    el.className = "media"; div.appendChild(el);
-  }
-  msgs.appendChild(div); msgs.scrollTop = msgs.scrollHeight;
+const msgs = document.getElementById("msgs");
+const emptyHint = document.getElementById("emptyHint");
+const text = document.getElementById("text");
+const bots = document.getElementById("bots");
+const summary = document.getElementById("summary");
+const connDot = document.getElementById("connDot");
+const connText = document.getElementById("connText");
+const lightbox = document.getElementById("lightbox");
+const lightboxImg = document.getElementById("lightboxImg");
+const seen = new Set();
+let activeWaitPill = null;
+
+connText.textContent = location.host || "127.0.0.1";
+lightbox.onclick = () => lightbox.classList.remove("open");
+
+function avatarColor(name) {
+  const palette = ["#ec4899", "#8b5cf6", "#06b6d4", "#f97316", "#10b981", "#6366f1"];
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length];
 }
+
+function fmtTime(ts) {
+  const d = ts ? new Date(ts * 1000) : new Date();
+  return d.toTimeString().slice(0, 5);
+}
+
+function clearWaitingPulse() {
+  if (activeWaitPill) {
+    activeWaitPill.classList.remove("waiting");
+    const p = activeWaitPill.querySelector(".pulse");
+    if (p) p.remove();
+    activeWaitPill = null;
+  }
+}
+
+function addMsg(ev) {
+  if (seen.has(ev.id)) return;
+  seen.add(ev.id);
+  if (emptyHint) emptyHint.remove();
+
+  const kind = ev.kind || "agent";
+  if (kind !== "system" || !/^等待\s+.+\s+回复/.test(ev.text || "")) {
+    clearWaitingPulse();
+  }
+
+  const row = document.createElement("div");
+  row.className = "row " + kind;
+
+  if (kind === "system") {
+    const pill = document.createElement("div");
+    const isWait = /^等待\s+.+\s+回复/.test(ev.text || "");
+    pill.className = "sys-pill" + (isWait ? " waiting" : "");
+    if (isWait) {
+      clearWaitingPulse();
+      const dot = document.createElement("span");
+      dot.className = "pulse";
+      pill.appendChild(dot);
+      activeWaitPill = pill;
+    }
+    const span = document.createElement("span");
+    span.textContent = ev.text;
+    pill.appendChild(span);
+    row.appendChild(pill);
+  } else {
+    if (kind === "agent") {
+      const av = document.createElement("div");
+      av.className = "avatar";
+      av.style.background = avatarColor(ev.who || "A");
+      av.textContent = (ev.who || "A").slice(0, 1).toUpperCase();
+      row.appendChild(av);
+    }
+
+    const wrap = document.createElement("div");
+    wrap.className = "bubble-wrap";
+
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const nameEl = document.createElement("b");
+    nameEl.textContent = ev.who;
+    const timeEl = document.createElement("span");
+    timeEl.textContent = fmtTime(ev.ts);
+    meta.appendChild(nameEl);
+    meta.appendChild(timeEl);
+    wrap.appendChild(meta);
+
+    if (ev.text) {
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.textContent = ev.text;
+      wrap.appendChild(bubble);
+    }
+
+    if (ev.media && ev.media.length) {
+      const mList = document.createElement("div");
+      mList.className = "media-list";
+      for (const m of ev.media) {
+        if (m.kind === "image") {
+          const img = document.createElement("img");
+          img.className = "media-img";
+          img.src = m.url;
+          img.alt = m.name || "image";
+          img.onclick = () => {
+            lightboxImg.src = m.url;
+            lightbox.classList.add("open");
+          };
+          mList.appendChild(img);
+        } else if (m.kind === "audio") {
+          const audio = document.createElement("audio");
+          audio.className = "media-av";
+          audio.controls = true;
+          audio.src = m.url;
+          mList.appendChild(audio);
+        } else if (m.kind === "video") {
+          const video = document.createElement("video");
+          video.className = "media-av";
+          video.controls = true;
+          video.src = m.url;
+          mList.appendChild(video);
+        } else {
+          const a = document.createElement("a");
+          a.className = "media-file";
+          a.href = m.url;
+          a.textContent = "📎 " + (m.name || "附件");
+          a.target = "_blank";
+          mList.appendChild(a);
+        }
+      }
+      wrap.appendChild(mList);
+    }
+    row.appendChild(wrap);
+  }
+
+  msgs.appendChild(row);
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
 const es = new EventSource("/events");
+es.onopen = () => {
+  connDot.className = "conn-dot ok";
+  connText.textContent = "中继已连接 · " + (location.host || "127.0.0.1");
+};
+es.onerror = () => {
+  connDot.className = "conn-dot err";
+  connText.textContent = "中继断开，正在重连…";
+};
 es.onmessage = (e) => addMsg(JSON.parse(e.data));
+
 async function refreshBots() {
   try {
     const { online } = await (await fetch("/state")).json();
+    connDot.className = "conn-dot ok";
+    const entries = Object.entries(online || {}).sort((a, b) => Number(b[1]) - Number(a[1]) || a[0].localeCompare(b[0]));
+    const onlineCount = entries.filter(([, on]) => on).length;
+    summary.textContent = onlineCount > 0 ? `${onlineCount}/${entries.length} 在线` : "0 在线";
+    summary.className = "summary" + (onlineCount > 0 ? " has-online" : "");
+
     bots.innerHTML = "";
-    for (const [name, on] of Object.entries(online || {})) {
+    if (!entries.length) {
+      const empty = document.createElement("span");
+      empty.className = "empty-bots";
+      empty.textContent = "暂无 Agent 在线（请在 Muse 旁路页面绑定）";
+      bots.appendChild(empty);
+      return;
+    }
+    for (const [name, on] of entries) {
       const chip = document.createElement("button");
       chip.className = "chip" + (on ? " on" : "");
-      chip.textContent = "@" + name;
-      chip.title = on ? "在线，点一下 @ 它" : "离线";
-      chip.onclick = () => { text.value = (text.value + " @" + name + " ").trimStart(); text.focus(); };
+      chip.title = on ? `在线，点击插入 @${name}` : `${name} 当前离线（旁路页面未打开或未绑定）`;
+      chip.innerHTML = `<span class="dot"></span><span>@${name}</span><span class="state-tag">${on ? "在线" : "离线"}</span>`;
+      chip.onclick = () => {
+        const cur = text.value;
+        const prefix = cur && !cur.endsWith(" ") ? cur + " " : cur;
+        text.value = prefix + "@" + name + " ";
+        text.focus();
+      };
       bots.appendChild(chip);
     }
-  } catch {}
+  } catch {
+    connDot.className = "conn-dot err";
+    summary.textContent = "未连接";
+    summary.className = "summary";
+  }
 }
-refreshBots(); setInterval(refreshBots, 3000);
+refreshBots();
+setInterval(refreshBots, 2000);
+
 async function send() {
-  const t = text.value.trim(); if (!t) return;
+  const t = text.value.trim();
+  if (!t) return;
   text.value = "";
-  await fetch("/message", { method: "POST",
+  text.style.height = "auto";
+  await fetch("/message", {
+    method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text: t }) }).catch(() => {});
+    body: JSON.stringify({ text: t }),
+  }).catch(() => {});
 }
+
 document.getElementById("send").onclick = send;
+document.getElementById("parallelBtn").onclick = () => {
+  if (!text.value.includes("#并行")) {
+    text.value = ("#并行 " + text.value).trimStart();
+  }
+  text.focus();
+};
 text.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    send();
+  }
 });
+text.addEventListener("input", () => {
+  text.style.height = "auto";
+  text.style.height = Math.min(text.scrollHeight, 140) + "px";
+});
+text.focus();
 </script>
 </body>
 </html>
