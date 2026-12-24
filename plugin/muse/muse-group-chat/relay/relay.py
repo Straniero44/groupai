@@ -44,6 +44,7 @@ from urllib.parse import urlparse, parse_qs
 
 REPLY_TIMEOUT = 240  # seconds to wait for one Muse reply
 ONLINE_WINDOW = 10   # seconds since last poll to count as online
+FORGET_AFTER = 60    # seconds offline before a role is forgotten entirely
 MENTION_RE = re.compile(r"@([A-Za-z0-9_\-一-鿿]+)")
 PARALLEL_RE = re.compile(r"#并行|【并行】|#parallel", re.IGNORECASE)
 HANDOFF_FIELDS = ("participants", "queue", "user_msg", "task_plan",
@@ -53,7 +54,7 @@ CONFIG = {"user": "用户"}
 
 class Room:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.timeline = []                       # [{id, who, text, ts}]
         self.subscribers = []                    # [queue.Queue]
         self.pending = defaultdict(list)         # role -> [task]
@@ -78,6 +79,15 @@ class Room:
         with self.lock:
             self.online[role] = time.time()
             self.known[role.lower()] = role
+
+    def prune(self):
+        now = time.time()
+        with self.lock:
+            stale = [r for r, ts in self.online.items()
+                     if now - ts >= FORGET_AFTER]
+            for r in stale:
+                del self.online[r]
+                self.known.pop(r.lower(), None)
 
     def online_roles(self):
         now = time.time()
@@ -370,6 +380,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/state":
             now = time.time()
             with ROOM.lock:
+                ROOM.prune()
                 online = {r: now - ts < ONLINE_WINDOW
                           for r, ts in ROOM.online.items()}
             self._json({"timeline": ROOM.timeline, "online": online,
