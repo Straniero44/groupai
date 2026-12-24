@@ -28,7 +28,7 @@
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
-    <div class="tr-head"><span>多人群聊 v0.6.9</span><span class="tr-role"></span>
+    <div class="tr-head"><span>多人群聊 v0.7.0</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
@@ -587,37 +587,81 @@
     });
   }
 
-  async function captureMedia(chatRoot, beforeSrcs, sincePerfTime = 0) {
+  function audioWidgetElements(chatRoot) {
+    const root = chatRoot || document.body;
+    return [...root.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')]
+      .filter((el) => !panel.contains(el));
+  }
+
+  function extractAudioUrlsFromWidgets(indices) {
+    if (!indices || !indices.length) return Promise.resolve([]);
+    return new Promise((resolve) => {
+      const reqId = Math.random().toString(36).slice(2);
+      const timer = setTimeout(() => {
+        window.removeEventListener("muse-group-chat-extract-audio-result", onRes);
+        resolve([]);
+      }, 4500);
+      const onRes = (ev) => {
+        if (!ev.detail || ev.detail.reqId !== reqId) return;
+        clearTimeout(timer);
+        window.removeEventListener("muse-group-chat-extract-audio-result", onRes);
+        resolve(Array.isArray(ev.detail.urls) ? ev.detail.urls : []);
+      };
+      window.addEventListener("muse-group-chat-extract-audio-result", onRes);
+      window.dispatchEvent(new CustomEvent("muse-group-chat-extract-audio", {
+        detail: { reqId, indices },
+      }));
+    });
+  }
+
+  async function captureMedia(chatRoot, beforeSrcs, sincePerfTime = 0, beforeAudioWidgetCount = 0) {
     const candidates = [];
     const seen = new Set();
     for (const el of mediaElements(chatRoot)) {
       const src = mediaSrcOf(el);
       if (!src || beforeSrcs.has(src) || seen.has(src)) continue;
       seen.add(src);
-      candidates.push({ el, src });
+      candidates.push({ el, src, forcedKind: "" });
+    }
+    // 提取本次新出现的 Muse 自定义语音组件（hatch-chat-attachment-presentation-audio）
+    const allDocWidgets = [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')];
+    if (allDocWidgets.length > beforeAudioWidgetCount) {
+      const newIndices = [];
+      for (let i = beforeAudioWidgetCount; i < allDocWidgets.length; i++) {
+        newIndices.push(i);
+      }
+      const widgetUrls = await extractAudioUrlsFromWidgets(newIndices);
+      for (const rawUrl of widgetUrls) {
+        let src = rawUrl;
+        try { src = new URL(rawUrl, location.href).href; } catch {}
+        if (!src || beforeSrcs.has(src) || seen.has(src)) continue;
+        seen.add(src);
+        candidates.push({ el: null, src, forcedKind: "audio" });
+      }
     }
     for (const src of recentPerfAudioUrls(sincePerfTime, beforeSrcs)) {
       if (seen.has(src)) continue;
       seen.add(src);
-      candidates.push({ el: null, src });
+      candidates.push({ el: null, src, forcedKind: "audio" });
     }
 
     const out = [];
-    for (const { el, src } of candidates.slice(0, 10)) {
-      const name = src.split("/").pop().split("?")[0] || inferMediaKind(el, src, "");
+    for (const { el, src, forcedKind } of candidates.slice(0, 10)) {
+      const kindHint = forcedKind || inferMediaKind(el, src, "");
+      const name = src.split("/").pop().split("?")[0] || kindHint;
       try {
         const blob = await fetchBlobSmart(src);
         if (blob && blob.size > 0 && blob.size <= 25 * 1024 * 1024) {
           const data_b64 = await blobToBase64(blob);
-          const mime = blob.type || "application/octet-stream";
-          out.push({ kind: inferMediaKind(el, src, mime), mime, name, data_b64 });
+          const mime = blob.type || (forcedKind === "audio" ? "audio/mpeg" : "application/octet-stream");
+          out.push({ kind: forcedKind || inferMediaKind(el, src, mime), mime, name, data_b64 });
           continue;
         }
         // 3. 若浏览器跨域拦死但已是 https/http 签名直链，交给本地 Python 中继无 CORS 兜底下载
         if (/^https?:\/\//i.test(src)) {
           out.push({
-            kind: inferMediaKind(el, src, ""),
-            mime: "",
+            kind: kindHint,
+            mime: forcedKind === "audio" ? "audio/mpeg" : "",
             name,
             source_url: src,
           });
@@ -650,6 +694,9 @@
     const beforeMedia = new Set(
       mediaElements(chatRoot).map((el) => mediaSrcOf(el)).filter(Boolean)
     );
+    const beforeAudioWidgetCount = document.querySelectorAll(
+      '[data-testid="hatch-chat-attachment-presentation-audio"]'
+    ).length;
     const taskStartPerf = performance.now();
     const promptAnchors = buildPromptAnchors(task.prompt);
 
@@ -692,7 +739,7 @@
           reject(err);
         } else {
           try {
-            const media = await captureMedia(chatRoot, beforeMedia, taskStartPerf);
+            const media = await captureMedia(chatRoot, beforeMedia, taskStartPerf, beforeAudioWidgetCount);
             resolve({ text: result, media });
           } catch {
             resolve({ text: result, media: [] });
@@ -743,8 +790,14 @@
             }
           }
 
+          const newAudioWidgets = Math.max(
+            0,
+            document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]').length -
+              beforeAudioWidgetCount
+          );
           const freshMediaCount = mediaElements(chatRoot)
             .filter((el) => !beforeMedia.has(mediaSrcOf(el))).length +
+            newAudioWidgets +
             recentPerfAudioUrls(taskStartPerf, beforeMedia).length;
           const generating = isGenerating(composer, chatRoot);
 

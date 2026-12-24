@@ -413,6 +413,33 @@ def _download_source_url(url):
         return b"", ""
 
 
+def _sniff_media_mime(raw):
+    """Detect real MIME type from file header magic bytes for extensionless UUID URLs."""
+    if not raw or len(raw) < 12:
+        return ""
+    if raw[:4] == b"OggS":
+        return "audio/ogg"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
+        return "audio/wav"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    if raw[:3] == b"ID3" or (raw[0] == 0xFF and (raw[1] & 0xE0) == 0xE0):
+        return "audio/mpeg"
+    if raw[:4] == b"fLaC":
+        return "audio/flac"
+    if raw[4:8] == b"ftyp":
+        return "audio/mp4"
+    if raw[:4] == b"\x1a\x45\xdf\xa3":
+        return "audio/webm"
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if raw[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return ""
+
+
 def save_media(items):
     """Save base64 or backend-fetched media from a reply; return [{kind, mime, name, url}]."""
     saved = []
@@ -433,9 +460,19 @@ def save_media(items):
             continue
         if hashlib.sha256(raw).hexdigest() in IGNORED_MEDIA_SHA256:
             continue
+        sniffed = _sniff_media_mime(raw)
+        if sniffed and (not mime or mime == "application/octet-stream" or
+                        (sniffed.startswith("audio/") and not mime.startswith("audio/"))):
+            mime = sniffed
         if not mime:
             mime = mimetypes.guess_type(str(it.get("name") or ""))[0] or "application/octet-stream"
-        ext = mimetypes.guess_extension(mime) or pathlib.Path(str(it.get("name") or "")).suffix or ".bin"
+        ext_map = {
+            "audio/mpeg": ".mp3", "audio/ogg": ".ogg", "audio/wav": ".wav",
+            "audio/mp4": ".m4a", "audio/webm": ".webm", "audio/flac": ".flac",
+            "image/webp": ".webp", "image/png": ".png", "image/jpeg": ".jpg",
+        }
+        ext = ext_map.get(mime) or mimetypes.guess_extension(mime) or \
+            pathlib.Path(str(it.get("name") or "")).suffix or ".bin"
         name = uuid.uuid4().hex[:12] + ext
         os.makedirs(MEDIA_DIR, exist_ok=True)
         with open(os.path.join(MEDIA_DIR, name), "wb") as f:

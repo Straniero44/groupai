@@ -1,6 +1,16 @@
 {
   "content_scripts": [
     {
+      "js": [
+        "page_hook.js"
+      ],
+      "matches": [
+        "https://muse.ai/*"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
       "css": [
         "panel.css"
       ],
