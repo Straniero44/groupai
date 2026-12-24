@@ -22,7 +22,6 @@
   panel.innerHTML = `
     <div class="tr-head"><span>多人群聊</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
-      <button class="tr-new" title="自动新建一个旁路聊天并绑定">新建旁路</button>
       <button class="tr-cal" title="校准输入框">校准</button>
       <button class="tr-toggle">—</button></div>
     <div class="tr-body">
@@ -111,7 +110,7 @@
 
   function sideChatStatus() {
     if (!cfg.sideChatUrl)
-      return "未绑定旁路聊天：点“新建旁路”自动新建并绑定，或打开已有旁路后点“绑定旁路”";
+      return "未绑定旁路聊天：打开已有的旁路聊天后点“绑定旁路”";
     if (!onSideChat())
       return "当前不在绑定的旁路聊天，任务不会在这里执行（点“绑定旁路”可改绑当前聊天）";
     return "";
@@ -128,42 +127,6 @@
     cfg.sideChatUrl = url;
     chrome.storage.local.set({ sideChatUrl: url });
     setStatus(cfg.role + " 已绑定旁路聊天：" + url);
-  };
-
-  // ---------- 自动新建旁路：点页面新建聊天，新旁路打开后自动绑定 ----------
-  const looksLikeSideChat = () =>
-    /[0-9a-f]{8}-[0-9a-f-]{27,}/i.test(location.pathname);
-  function bindHere() {
-    cfg.sideChatUrl = location.href;
-    chrome.storage.local.set({ sideChatUrl: location.href,
-                               pendingAutoBind: false });
-    setStatus(cfg.role + " 已绑定旁路聊天：" + location.href);
-  }
-  function findNewChatButton() {
-    const cands = [...document.querySelectorAll(
-      'button, a, [role="button"]')].filter((el) => !panel.contains(el));
-    const label = (el) => (el.getAttribute("aria-label") || "") + " " +
-      (el.getAttribute("title") || "") + " " + (el.textContent || "");
-    return cands.find((el) => /new chat|new conversation|新建聊天|新对话|新建对话/i
-      .test(label(el))) || null;
-  }
-  $(".tr-new").onclick = async () => {
-    const btn = findNewChatButton();
-    if (!btn) {
-      setStatus("没找到页面的新建聊天按钮，请手动新建旁路后点“绑定旁路”");
-      return;
-    }
-    const before = location.href;
-    chrome.storage.local.set({ pendingAutoBind: true });
-    setStatus("正在新建旁路聊天…");
-    btn.click();
-    // 等 URL 变成带聊天 id 的新旁路（SPA 切换或整页跳转都覆盖：
-    // 整页跳转后由启动时的 pendingAutoBind 检查完成绑定）
-    for (let i = 0; i < 40; i++) {
-      await new Promise((r) => setTimeout(r, 500));
-      if (location.href !== before && looksLikeSideChat()) { bindHere(); return; }
-    }
-    setStatus("新建后没等到新旁路打开，请打开新旁路后点“绑定旁路”");
   };
 
   // ---------- 校准：点选页面元素生成选择器 ----------
@@ -371,11 +334,8 @@
     es.onerror = () => { es.close(); setTimeout(connectEvents, 3000); };
   }
 
-  chrome.storage.local.get({ ...DEFAULTS, pendingAutoBind: false },
-    (loaded) => {
+  chrome.storage.local.get(DEFAULTS, (loaded) => {
     cfg = { ...DEFAULTS, ...loaded };
-    if (loaded.pendingAutoBind && looksLikeSideChat() && !onSideChat())
-      bindHere();
     $(".tr-role").textContent = "本机 Agent：" + cfg.role;
     connectEvents();
     pollTasks();
