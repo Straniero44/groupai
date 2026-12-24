@@ -1,6 +1,6 @@
 const FIELDS = ["role", "relay", "sideChatUrl", "composerSelector",
                 "sendSelector", "messageSelector"];
-const DEFAULTS = { role: "Anne", relay: "http://127.0.0.1:8765",
+const DEFAULTS = { role: "agent_a", relay: "http://127.0.0.1:8765",
                    sideChatUrl: "", composerSelector: "",
                    sendSelector: "", messageSelector: "" };
 

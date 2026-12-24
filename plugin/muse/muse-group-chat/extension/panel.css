@@ -24,9 +24,7 @@
   margin: 2px 0 0; padding: 8px 10px; border-radius: 10px;
   background: #f3f0ec; white-space: pre-wrap; word-break: break-word;
 }
-#three-room-panel .tr-Haoze p { background: #e8f0fe; }
-#three-room-panel .tr-Anne b { color: #b03030; }
-#three-room-panel .tr-April b { color: #3060b0; }
+#three-room-panel .tr-user p { background: #e8f0fe; }
 #three-room-panel .tr-status { padding: 0 12px; font-size: 12px; color: #888; min-height: 16px; }
 #three-room-panel .tr-input { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid #eee; }
 #three-room-panel .tr-input textarea { flex: 1; resize: none; padding: 8px; border-radius: 8px; border: 1px solid #ccc; }
@@ -37,7 +35,7 @@
 @media (prefers-color-scheme: dark) {
   #three-room-panel { background: #1e1e1e; color: #eee; border-color: #333; }
   #three-room-panel .tr-msg p { background: #2a2a2a; }
-  #three-room-panel .tr-Haoze p { background: #24344d; }
+  #three-room-panel .tr-user p { background: #24344d; }
   #three-room-panel .tr-input { border-top-color: #333; }
   #three-room-panel .tr-input textarea { background: #2a2a2a; color: #eee; border-color: #444; }
 }

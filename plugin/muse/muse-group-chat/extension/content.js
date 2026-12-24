@@ -1,5 +1,5 @@
 // Muse 多人群聊（原型 v2）content script
-// - Haoze + N 个 Muse bot：每个 Agent 一个 Chrome Profile / 账号，各装一份插件
+// - 用户 + N 个 Muse：每个 Agent 一个 Chrome Profile / 账号，各装一份插件
 // - 每个 Agent 绑定一个新建的旁路聊天（不用主聊天）：不在绑定的旁路聊天页面时，
 //   插件绝不取任务、绝不往输入框填字，任务留在中继队列里等回到旁路聊天
 // - 面板里 @ 单个 Agent 只有它收到；@ 多个时中继随机排 Agent 列表，
@@ -9,7 +9,7 @@
   if (window.__threeRoom) return;
   window.__threeRoom = true;
 
-  const DEFAULTS = { role: "Anne", relay: "http://127.0.0.1:8765",
+  const DEFAULTS = { role: "agent_a", relay: "http://127.0.0.1:8765",
                      sideChatUrl: "", composerSelector: "",
                      sendSelector: "", messageSelector: "" };
   let cfg = { ...DEFAULTS };
@@ -29,7 +29,7 @@
       <div class="tr-msgs"></div>
       <div class="tr-status"></div>
       <div class="tr-input">
-        <textarea rows="2" placeholder="@Anne 只问一个；@Anne @April 一起问（随机顺序，第一个是发起人）；不 @ 则问全部在线 Agent"></textarea>
+        <textarea rows="2" placeholder="@agent_a 只问一个；@agent_a @agent_b 一起问（随机顺序，第一个是发起人）；不 @ 则问全部在线 Agent"></textarea>
         <button class="tr-send">发送</button>
       </div>
     </div>`;
@@ -46,9 +46,9 @@
 
   function setStatus(t) { statusEl.textContent = t; }
 
-  function addMsg(who, text, media) {
+  function addMsg(who, text, media, kind) {
     const div = document.createElement("div");
-    div.className = "tr-msg tr-" + who;
+    div.className = "tr-msg tr-" + (kind || "agent");
     div.innerHTML = `<b></b><p></p>`;
     div.querySelector("b").textContent = who;
     div.querySelector("p").textContent = text;
@@ -329,7 +329,7 @@
       const ev = JSON.parse(e.data);
       if (seen.has(ev.id)) return;
       seen.add(ev.id);
-      addMsg(ev.who, ev.text, ev.media);
+      addMsg(ev.who, ev.text, ev.media, ev.kind);
     };
     es.onerror = () => { es.close(); setTimeout(connectEvents, 3000); };
   }

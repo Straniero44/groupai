@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Smoke test v2: fake bot clients against the relay, no browser needed.
 
-Covers Haoze's spec:
+Covers the spec:
   1. single @  -> only that bot receives a task
   2. multi @   -> every mentioned bot's prompt carries the bot list
                   (random order) and bot_list[0] is the initiator;
@@ -20,7 +20,7 @@ from pathlib import Path
 
 BASE = "http://127.0.0.1:18765"
 ROOT = Path(__file__).resolve().parent.parent
-BOTS = ("Anne", "April", "Carol", "Dana")
+BOTS = ("agent_a", "agent_b", "agent_c", "agent_d")
 
 
 def req(method, path, body=None):
@@ -49,7 +49,7 @@ class FakeBot(threading.Thread):
                 body = {"task_id": task["task_id"],
                         "text": f"{self.role}的回复\n[GROUPAI_HANDOFF]\n"
                                 f"handoff: {self.role}的接力"}
-                if self.role == "April":
+                if self.role == "agent_b":
                     import base64
                     body["media"] = [{"kind": "image", "mime": "image/png",
                                       "name": "a.png",
@@ -90,31 +90,31 @@ def main():
             b.start()
         time.sleep(0.5)  # all online
 
-        # 1) single @: only April receives a task
-        req("POST", "/message", {"text": "@April 只问你"})
-        wait_timeline(2)  # Haoze, April（单聊无系统事件）
-        assert len(bots["April"].tasks) == 1
-        assert all(len(bots[r].tasks) == 0 for r in BOTS if r != "April")
-        t = bots["April"].tasks[0]
-        assert t["bot_list"] == ["April"] and t["initiator"] == "April"
+        # 1) single @: only agent_b receives a task
+        req("POST", "/message", {"text": "@agent_b 只问你"})
+        wait_timeline(2)  # 用户, agent_b（单聊无系统事件）
+        assert len(bots["agent_b"].tasks) == 1
+        assert all(len(bots[r].tasks) == 0 for r in BOTS if r != "agent_b")
+        t = bots["agent_b"].tasks[0]
+        assert t["bot_list"] == ["agent_b"] and t["initiator"] == "agent_b"
         assert t["is_initiator"] is True
         assert "只问你" in t["prompt"]
 
         # 2) multi @: both prompts carry the (random) bot list, [0]=initiator
-        req("POST", "/message", {"text": "@Anne @April 你们一起想想"})
-        tl = wait_timeline(2 + 4)  # Haoze, 系统, reply, reply
-        anne_t, april_t = bots["Anne"].tasks[-1], bots["April"].tasks[-1]
-        assert anne_t["bot_list"] == april_t["bot_list"]
-        assert sorted(anne_t["bot_list"]) == ["Anne", "April"]
-        initiator = anne_t["bot_list"][0]
-        assert anne_t["initiator"] == april_t["initiator"] == initiator
-        assert bot_list_of(anne_t["prompt"]) == anne_t["bot_list"]
-        assert bot_list_of(april_t["prompt"]) == anne_t["bot_list"]
-        assert f"任务发起人: {initiator}" in anne_t["prompt"]
+        req("POST", "/message", {"text": "@agent_a @agent_b 你们一起想想"})
+        tl = wait_timeline(2 + 4)  # 用户, 系统, reply, reply
+        a_t, b_t = bots["agent_a"].tasks[-1], bots["agent_b"].tasks[-1]
+        assert a_t["bot_list"] == b_t["bot_list"]
+        assert sorted(a_t["bot_list"]) == ["agent_a", "agent_b"]
+        initiator = a_t["bot_list"][0]
+        assert a_t["initiator"] == b_t["initiator"] == initiator
+        assert bot_list_of(a_t["prompt"]) == a_t["bot_list"]
+        assert bot_list_of(b_t["prompt"]) == a_t["bot_list"]
+        assert f"任务发起人: {initiator}" in a_t["prompt"]
         # replies land in bot-list order; second bot saw the first's reply
         reply_who = [e["who"] for e in tl[-2:]]
-        assert reply_who == anne_t["bot_list"], (reply_who, anne_t["bot_list"])
-        second = bots[anne_t["bot_list"][1]].tasks[-1]
+        assert reply_who == a_t["bot_list"], (reply_who, a_t["bot_list"])
+        second = bots[a_t["bot_list"][1]].tasks[-1]
         assert f"{initiator} 刚说：{initiator}的回复" in second["prompt"]
         # handoff block: stripped from timeline, injected into next prompt
         assert all("GROUPAI_HANDOFF" not in e["text"] for e in tl), tl
@@ -122,8 +122,8 @@ def main():
 
         # 3) four bots together
         req("POST", "/message",
-            {"text": "@Anne @April @Carol @Dana 开个会"})
-        wait_timeline(6 + 6)  # Haoze, 系统, 4 replies
+            {"text": "@agent_a @agent_b @agent_c @agent_d 开个会"})
+        wait_timeline(6 + 6)  # 用户, 系统, 4 replies
         lists = [bots[r].tasks[-1]["bot_list"] for r in BOTS]
         assert all(sorted(l) == sorted(BOTS) for l in lists), lists
         assert len({tuple(l) for l in lists}) == 1, lists
@@ -136,14 +136,14 @@ def main():
         assert "身份: LAST" in bots[last].tasks[-1]["prompt"]
 
         # 4) single @ again + parallel marker bypasses serial
-        req("POST", "/message", {"text": "@Anne 在吗"})
-        wait_timeline(12 + 2)  # Haoze, Anne
-        assert "单聊规则" in bots["Anne"].tasks[-1]["prompt"]
-        req("POST", "/message", {"text": "@Anne @April #并行 各说一句"})
-        tl = wait_timeline(14 + 4)  # Haoze, 系统, reply, reply
-        assert "并行豁免" in bots["Anne"].tasks[-1]["prompt"]
+        req("POST", "/message", {"text": "@agent_a 在吗"})
+        wait_timeline(12 + 2)  # 用户, agent_a
+        assert "单聊规则" in bots["agent_a"].tasks[-1]["prompt"]
+        req("POST", "/message", {"text": "@agent_a @agent_b #并行 各说一句"})
+        tl = wait_timeline(14 + 4)  # 用户, 系统, reply, reply
+        assert "并行豁免" in bots["agent_a"].tasks[-1]["prompt"]
         assert all("GROUPAI_HANDOFF" not in e["text"] for e in tl), tl
-        # 5) media: April's image saved by relay and served back
+        # 5) media: agent_b's image saved by relay and served back
         media_events = [e for e in tl if e.get("media")]
         assert media_events, tl
         url = media_events[-1]["media"][0]["url"]

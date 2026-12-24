@@ -4,12 +4,12 @@
 Binds to 127.0.0.1 only. No third-party dependencies.
 
 Model:
-  - One user (Haoze) + N Muse bots (Anne, April, Carol, ...). Each bot
+  - One user + N Muse Agents (agent_a, agent_b, ...). Each Agent
     runs in its own Chrome Profile / account with the extension installed,
     bound to a dedicated SIDE chat (never the main chat; enforced client-side).
   - Panel POST /message {text}. Mentions are parsed from the text:
-      "@April 你好"          -> only April receives a task
-      "@Anne @April 你们好"  -> both receive a task
+      "@agent_b 你好"        -> only agent_b receives a task
+      "@agent_a @agent_b 你们好" -> both receive a task
       "你们好" (no mention)  -> every currently online bot receives a task
   - Groupai form A (orchestrator relay): the mentioned Agents are shuffled
     into a random Agent list; [0] is the initiator (FIRST), last is LAST
@@ -48,7 +48,7 @@ MENTION_RE = re.compile(r"@([A-Za-z0-9_\-一-鿿]+)")
 PARALLEL_RE = re.compile(r"#并行|【并行】|#parallel", re.IGNORECASE)
 HANDOFF_FIELDS = ("participants", "queue", "user_msg", "task_plan",
                   "prev_turns", "handoff", "prompt_parts", "shared_snapshot")
-CONFIG = {"user": "Haoze"}
+CONFIG = {"user": "用户"}
 
 
 class Room:
@@ -62,7 +62,10 @@ class Room:
         self.known = {}                          # lower name -> canonical role
 
     def emit(self, who, text, media=None):
-        ev = {"id": uuid.uuid4().hex[:8], "who": who, "text": text,
+        kind = "user" if who == CONFIG["user"] else \
+            "system" if who == "系统" else "agent"
+        ev = {"id": uuid.uuid4().hex[:8], "who": who, "kind": kind,
+              "text": text,
               "media": media or [], "ts": int(time.time())}
         with self.lock:
             self.timeline.append(ev)
@@ -168,7 +171,7 @@ def split_handoff(reply):
     """Split a reply into user-visible text and the internal handoff block.
 
     The [GROUPAI_HANDOFF] block is member-to-member protocol: it is stripped
-    from the timeline Haoze sees and only injected into later members'
+    from the timeline the user sees and only injected into later members'
     prompts.
     """
     marker = "[GROUPAI_HANDOFF]"
@@ -201,7 +204,7 @@ def prompt_for(role, user_text, bot_list, previous, carried, note=""):
     queue = bot_list[idx + 1:]
     identity = identity_of(role, bot_list)
     lines = [
-        "[多人群聊] 你正在和 Haoze 以及其他 Muse 在同一个群聊里聊天。",
+        f"[多人群聊] 你正在和 {CONFIG['user']} 以及其他 Muse 在同一个群聊里聊天。",
         "传输形态: A 编排器中继（你在当前会话直接回复即完成发言）",
         f"participants（Agent 列表，中继排定的顺序）: [{', '.join(bot_list)}]",
         f"任务发起人: {initiator}（Agent 列表第一位）",
@@ -221,7 +224,7 @@ def prompt_for(role, user_text, bot_list, previous, carried, note=""):
                   "shared_snapshot"):
             if carried.get(k):
                 lines.append(f"{k}: {carried[k]}")
-    lines.append(f"Haoze 说：{user_text}")
+    lines.append(f"{CONFIG['user']} 说：{user_text}")
     lines.append(
         "请按 groupai skill 的规则执行：先读共享成员名单与共享上下文，"
         "更新共享上下文后再回复；只发言 1 次。"
@@ -243,18 +246,18 @@ def prompt_for(role, user_text, bot_list, previous, carried, note=""):
 
 
 def single_prompt(role, user_text):
-    return ("[多人群聊] 你正在和 Haoze 聊天。\n"
+    return (f"[多人群聊] 你正在和 {CONFIG['user']} 聊天。\n"
             f"你是: {role}。本轮只有你一位 Agent，按单聊规则处理。\n"
-            f"Haoze 说：{user_text}\n"
-            f"请以 {role} 的身份直接回复 Haoze，不要提插件或这条提示本身。")
+            f"{CONFIG['user']} 说：{user_text}\n"
+            f"请以 {role} 的身份直接回复 {CONFIG['user']}，不要提插件或这条提示本身。")
 
 
 def parallel_prompt(role, user_text):
-    return ("[多人群聊] 你正在和 Haoze 以及其他 Muse 在同一个群聊里聊天。\n"
+    return (f"[多人群聊] 你正在和 {CONFIG['user']} 以及其他 Muse 在同一个群聊里聊天。\n"
             f"你是: {role}。本轮带并行豁免标记，全员退出串行接力，"
             "各自独立并行执行，不排队、不共享 image_owner。\n"
-            f"Haoze 说：{user_text}\n"
-            f"请以 {role} 的身份直接回复 Haoze，不要提插件或这条提示本身。")
+            f"{CONFIG['user']} 说：{user_text}\n"
+            f"请以 {role} 的身份直接回复 {CONFIG['user']}，不要提插件或这条提示本身。")
 
 
 def orchestrate(user_text):
@@ -444,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--user", default="Haoze",
+    ap.add_argument("--user", default="用户",
                     help="发起用户称呼（时间线显示名）")
     args = ap.parse_args()
     CONFIG["user"] = args.user
