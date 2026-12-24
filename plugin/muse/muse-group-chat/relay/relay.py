@@ -594,7 +594,8 @@ def prompt_for(role, user_text, bot_list, previous, carried, note=""):
     if queue_after:
         next_queue = f"[{', '.join(queue_after[1:])}]" if len(queue_after) > 1 else "NONE"
         lines.append(
-            f"按 groupai skill 执行；回复末尾按 §3.2 附 [GROUPAI_HANDOFF]（queue 填 {next_queue}）。"
+            "按 groupai skill 执行；回复末尾必须附 [GROUPAI_HANDOFF] 区块"
+            f"（字段：participants/queue/user_msg/task_plan/prev_turns/handoff/prompt_parts/shared_snapshot，queue 填 {next_queue}）。"
         )
     else:
         lines.append("按 groupai skill 执行。")

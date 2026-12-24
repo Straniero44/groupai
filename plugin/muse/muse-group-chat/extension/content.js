@@ -28,7 +28,7 @@
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
-    <div class="tr-head"><span>多人群聊 v0.7.0</span><span class="tr-role"></span>
+    <div class="tr-head"><span>多人群聊 v0.7.1</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
@@ -811,9 +811,12 @@
               // 仍在流式生成或调用工具（生图/语音），不提前截断（但最多等 25 秒无变化兜底防死等）
               setStatus(`${cfg.role} 仍在生成/调用工具中（${last.length} 字）…`);
             } else {
+              const hasHandoff = /\[\s*GROUPAI_HANDOFF\s*\]/.test(last);
+              // FIRST/MIDDLE 尚未输出 [GROUPAI_HANDOFF] 前延长等待（防调 tts/写 context.md 时 3.5s 误截断）
               const requiredStableMs =
-                (needsHandoff && last.includes("[GROUPAI_HANDOFF]")) ? 3000 :
-                mayGenerateMedia ? 5000 : 3500;
+                needsHandoff
+                  ? (hasHandoff ? 3500 : 15000)
+                  : (mayGenerateMedia ? 6000 : 3500);
               if (Date.now() - stableSince >= requiredStableMs) {
                 finish(last, null);
               }
