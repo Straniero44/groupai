@@ -1,0 +1,27 @@
+{
+  "content_scripts": [
+    {
+      "css": [
+        "panel.css"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "matches": [
+        "https://muse.ai/*"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "description": "Multi-Muse group chat panel (groupai form A orchestrator relay, Muse only): side-chat binding, roster gate, @ routing, random Agent list with FIRST/MIDDLE/LAST identities, handoff stripping. Local prototype, connects only to the 127.0.0.1 relay.",
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "manifest_version": 3,
+  "name": "Muse Group Chat",
+  "options_page": "options.html",
+  "permissions": [
+    "storage"
+  ],
+  "version": "0.4.0"
+}
