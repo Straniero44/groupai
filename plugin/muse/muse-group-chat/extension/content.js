@@ -46,12 +46,22 @@
 
   function setStatus(t) { statusEl.textContent = t; }
 
-  function addMsg(who, text) {
+  function addMsg(who, text, media) {
     const div = document.createElement("div");
     div.className = "tr-msg tr-" + who;
     div.innerHTML = `<b></b><p></p>`;
     div.querySelector("b").textContent = who;
     div.querySelector("p").textContent = text;
+    for (const m of media || []) {
+      const url = cfg.relay + m.url;
+      let el;
+      if (m.kind === "image") { el = document.createElement("img"); el.src = url; }
+      else if (m.kind === "audio") { el = document.createElement("audio"); el.controls = true; el.src = url; }
+      else if (m.kind === "video") { el = document.createElement("video"); el.controls = true; el.src = url; }
+      else { el = document.createElement("a"); el.href = url; el.textContent = m.name || "附件"; el.target = "_blank"; }
+      el.className = "tr-media";
+      div.appendChild(el);
+    }
     msgsEl.appendChild(div);
     msgsEl.scrollTop = msgsEl.scrollHeight;
   }
@@ -216,12 +226,44 @@
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  function mediaElements() {
+    return [...document.querySelectorAll("main img, main audio, main video")]
+      .filter((el) => !panel.contains(el) && (el.currentSrc || el.src));
+  }
+
+  async function captureMedia(beforeSrcs) {
+    const fresh = mediaElements()
+      .filter((el) => !beforeSrcs.has(el.currentSrc || el.src)).slice(0, 10);
+    const out = [];
+    for (const el of fresh) {
+      try {
+        const src = el.currentSrc || el.src;
+        const resp = await fetch(src, { credentials: "include" });
+        const blob = await resp.blob();
+        if (!blob.size || blob.size > 25 * 1024 * 1024) continue;
+        const data_b64 = await new Promise((resolve, reject) => {
+          const fr = new FileReader();
+          fr.onload = () => resolve(String(fr.result).split(",")[1]);
+          fr.onerror = reject;
+          fr.readAsDataURL(blob);
+        });
+        const kind = el.tagName === "IMG" ? "image"
+          : el.tagName === "AUDIO" ? "audio" : "video";
+        out.push({ kind, mime: blob.type || "application/octet-stream",
+                   name: src.split("/").pop().split("?")[0] || kind,
+                   data_b64 });
+      } catch { /* 抓不到的媒体跳过，不阻塞文字回复 */ }
+    }
+    return out;
+  }
+
   async function runTask(task) {
     if (!onSideChat()) throw new Error("不在绑定的旁路聊天，已拒绝执行");
     const composer = findComposer();
     if (!composer) throw new Error("找不到 Muse 输入框，点面板“校准”重新点选");
     const before = assistantTexts();
     const beforeLast = before[before.length - 1] || "";
+    const beforeMedia = new Set(mediaElements().map((el) => el.currentSrc || el.src));
     setComposerText(composer, task.prompt);
     await sleep(300);
     clickSend(composer);
@@ -234,10 +276,12 @@
       const isNew = texts.length > before.length || current !== beforeLast;
       if (isNew && current && current !== task.prompt) {
         if (current !== last) { last = current; stableSince = Date.now(); }
-        else if (Date.now() - stableSince >= 3000) return last;
+        else if (Date.now() - stableSince >= 3000) {
+          return { text: last, media: await captureMedia(beforeMedia) };
+        }
       }
     }
-    if (last) return last;
+    if (last) return { text: last, media: await captureMedia(beforeMedia) };
     throw new Error("等待回复超时，可能消息选择器不对，在设置页填助手消息选择器");
   }
 
@@ -256,10 +300,10 @@
             setStatus(`${cfg.role}${tag} 正在回复… Agent 列表：` +
                       `[${(task.bot_list || []).join(", ")}]`);
             try {
-              const text = await runTask(task);
+              const { text, media } = await runTask(task);
               await fetch(cfg.relay + "/reply", {
                 method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ task_id: task.task_id, text }),
+                body: JSON.stringify({ task_id: task.task_id, text, media }),
               });
               setStatus("");
             } catch (err) {
@@ -285,7 +329,7 @@
       const ev = JSON.parse(e.data);
       if (seen.has(ev.id)) return;
       seen.add(ev.id);
-      addMsg(ev.who, ev.text);
+      addMsg(ev.who, ev.text, ev.media);
     };
     es.onerror = () => { es.close(); setTimeout(connectEvents, 3000); };
   }

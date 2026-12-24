@@ -46,10 +46,16 @@ class FakeBot(threading.Thread):
                 task = None
             if task:
                 self.tasks.append(task)
-                req("POST", "/reply", {"task_id": task["task_id"],
-                                       "text": f"{self.role}的回复\n"
-                                               "[GROUPAI_HANDOFF]\n"
-                                               f"handoff: {self.role}的接力"})
+                body = {"task_id": task["task_id"],
+                        "text": f"{self.role}的回复\n[GROUPAI_HANDOFF]\n"
+                                f"handoff: {self.role}的接力"}
+                if self.role == "April":
+                    import base64
+                    body["media"] = [{"kind": "image", "mime": "image/png",
+                                      "name": "a.png",
+                                      "data_b64": base64.b64encode(
+                                          b"\x89PNG-fake").decode()}]
+                req("POST", "/reply", body)
             time.sleep(0.1)
 
 
@@ -143,8 +149,14 @@ def main():
         tl = wait_timeline(15 + 4)  # Haoze, 系统, reply, reply
         assert "并行豁免" in bots["Anne"].tasks[-1]["prompt"]
         assert all("GROUPAI_HANDOFF" not in e["text"] for e in tl), tl
+        # 5) media: April's image saved by relay and served back
+        media_events = [e for e in tl if e.get("media")]
+        assert media_events, tl
+        url = media_events[-1]["media"][0]["url"]
+        with urllib.request.urlopen(BASE + url, timeout=10) as resp:
+            assert resp.status == 200 and resp.read() == b"\x89PNG-fake"
         print("smoke test OK: single-@, multi-@ list/initiator/identity/queue, "
-              "4 bots, roster gate, parallel exemption")
+              "4 bots, roster gate, parallel exemption, media relay")
         print("last bot list (random order):", lists[0])
     finally:
         for b in bots.values():

@@ -25,9 +25,15 @@ Model:
     (#并行 / 【并行】 / #parallel) dispatches everyone at once, no handoff.
   - A timed-out member is skipped; the next prompt carries the updated
     queue and, if the failed member was LAST, the new LAST takeover.
+  - Media: replies may carry media [{kind, mime, name, data_b64}] captured
+    by the extension from the reply DOM. The relay saves them under
+    media/ (25 MB cap each) and serves them at /media/<file>; timeline
+    events carry the media URLs for panels to render.
   - Timeline events broadcast to panels via GET /events (SSE).
 """
 import argparse
+import base64
+import mimetypes
 import os
 import json
 import queue
@@ -98,9 +104,9 @@ class Room:
         self.online = {}                         # role -> last poll ts
         self.known = {}                          # lower name -> canonical role
 
-    def emit(self, who, text):
+    def emit(self, who, text, media=None):
         ev = {"id": uuid.uuid4().hex[:8], "who": who, "text": text,
-              "ts": int(time.time())}
+              "media": media or [], "ts": int(time.time())}
         with self.lock:
             self.timeline.append(ev)
             subs = list(self.subscribers)
@@ -154,13 +160,41 @@ class Room:
                 return self.pending[role].pop(0)
         return None
 
-    def deliver_reply(self, task_id, text):
+    def deliver_reply(self, task_id, text, media=None):
         with self.lock:
             q = self.replies.get(task_id)
         if q:
-            q.put(text)
+            q.put({"text": text, "media": save_media(media or [])})
             return True
         return False
+
+
+
+MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                         "media")
+MEDIA_CAP = 25 * 1024 * 1024
+
+
+def save_media(items):
+    """Save base64 media from a reply; return [{kind, mime, name, url}]."""
+    saved = []
+    for it in items[:10]:
+        try:
+            raw = base64.b64decode(it.get("data_b64", ""), validate=True)
+        except Exception:
+            continue
+        if not raw or len(raw) > MEDIA_CAP:
+            continue
+        mime = str(it.get("mime") or "application/octet-stream")
+        ext = mimetypes.guess_extension(mime) or ".bin"
+        name = uuid.uuid4().hex[:12] + ext
+        os.makedirs(MEDIA_DIR, exist_ok=True)
+        with open(os.path.join(MEDIA_DIR, name), "wb") as f:
+            f.write(raw)
+        saved.append({"kind": str(it.get("kind") or "file"), "mime": mime,
+                      "name": str(it.get("name") or name),
+                      "url": f"/media/{name}"})
+    return saved
 
 
 ROOM = Room()
@@ -240,8 +274,8 @@ def prompt_for(role, user_text, bot_list, previous, carried, note=""):
     lines.append(
         "请按 groupai skill 的规则执行：先读共享成员名单与共享上下文，"
         "更新共享上下文后再回复；只发言 1 次。"
-        "本适配层只回传文字，媒体不支持进群聊，按降级规则处理，"
-        "严禁声称媒体已投递。")
+        "本适配层支持媒体进群聊：回复中生成的图片/语音/视频会被中继抓取并"
+        "展示在群聊时间线。")
     if queue:
         lines.append(
             "回复正文之后附独立区块（中继会剥离，不给用户看）：\n"
@@ -309,7 +343,8 @@ def orchestrate(user_text):
             if reply is None:
                 ROOM.emit("系统", f"{role} 超时未回复。")
             else:
-                ROOM.emit(role, split_handoff(reply)[0])
+                ROOM.emit(role, split_handoff(reply["text"])[0],
+                          reply["media"])
         threads = [threading.Thread(target=run, args=(r,), daemon=True)
                    for r in targets]
         [t.start() for t in threads]
@@ -325,7 +360,7 @@ def orchestrate(user_text):
             ROOM.emit("系统", f"{role} 超时未回复（插件没装好、旁路聊天没开，"
                               "或回复太慢）。")
         else:
-            ROOM.emit(role, split_handoff(reply)[0])
+            ROOM.emit(role, split_handoff(reply["text"])[0], reply["media"])
         return
     bot_list = list(targets)
     random.shuffle(bot_list)          # random order; [0] is the initiator
@@ -359,8 +394,8 @@ def orchestrate(user_text):
             elif role == bot_list[-1]:
                 ROOM.emit("系统", "末位成员未响应，本轮无成员接管生图。")
             continue
-        visible, handoff = split_handoff(reply)
-        ROOM.emit(role, visible)
+        visible, handoff = split_handoff(reply["text"])
+        ROOM.emit(role, visible, reply["media"])
         previous.append((role, visible, handoff))
         fields = parse_handoff(handoff)
         for k in ("task_plan", "prev_turns", "handoff", "prompt_parts",
@@ -402,6 +437,20 @@ class Handler(BaseHTTPRequestHandler):
                           for r, ts in ROOM.online.items()}
             self._json({"timeline": ROOM.timeline, "online": online,
                         "bots": sorted(online)})
+        elif u.path.startswith("/media/"):
+            name = os.path.basename(u.path)
+            fpath = os.path.join(MEDIA_DIR, name)
+            if not os.path.isfile(fpath):
+                return self._json({"error": "not found"}, 404)
+            raw = open(fpath, "rb").read()
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type",
+                             mimetypes.guess_type(name)[0]
+                             or "application/octet-stream")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
         elif u.path == "/next-task":
             role = (qs.get("role") or [""])[0].strip()
             if not role:
@@ -451,7 +500,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
         elif u.path == "/reply":
             ok = ROOM.deliver_reply(str(data.get("task_id", "")),
-                                    str(data.get("text", "")))
+                                    str(data.get("text", "")),
+                                    data.get("media") or [])
             self._json({"ok": ok})
         else:
             self._json({"error": "not found"}, 404)

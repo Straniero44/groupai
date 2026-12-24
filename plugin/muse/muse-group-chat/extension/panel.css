@@ -41,3 +41,4 @@
   #three-room-panel .tr-input { border-top-color: #333; }
   #three-room-panel .tr-input textarea { background: #2a2a2a; color: #eee; border-color: #444; }
 }
+.tr-media{max-width:100%;border-radius:8px;margin-top:4px;display:block} audio.tr-media,video.tr-media{width:100%}
