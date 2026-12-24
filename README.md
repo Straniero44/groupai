@@ -71,12 +71,12 @@ python3 plugin/muse/muse-group-chat/relay/relay.py --user <你的称呼>
 
 ```json5
 {
-  "role": "agent_a",                       // 本机 Agent 角色名（@ 时用的名字）
-  "relay": "http://127.0.0.1:8765",     // 本地中继地址
-  "sideChatUrl": "",                    // 绑定的旁路聊天 URL（点面板「绑定旁路」自动填入）
-  "composerSelector": "",               // 输入框选择器（留空自动识别，识别不到用面板「校准」点选）
-  "sendSelector": "",                   // 发送按钮选择器（留空自动识别）
-  "messageSelector": ""                 // 助手消息选择器（留空自动识别）
+  "role": "agent_a",              // 本机 Agent 角色名（@ 时用的名字）
+  "relay": "http://127.0.0.1:8765", // 本地中继地址
+  "sideChatUrl": "",              // 绑定的旁路聊天 URL（点面板「绑定旁路」自动填入）
+  "composerSelector": "",         // 输入框选择器（留空自动识别，识别不到用面板「校准」点选）
+  "sendSelector": "",             // 发送按钮选择器（留空自动识别）
+  "messageSelector": ""           // 助手消息选择器（留空自动识别）
 }
 ```
 
