@@ -381,11 +381,13 @@ def main():
         bots["agent_a"].delay_sec = 0.0
         bots["agent_b"].delay_sec = 0.0
 
-        # 13) inline-glued/bold handoff & non-standard raw handoff fallback never drop handoff!
+        # 13) zero-space glued (no <br>) + bold handoff & non-standard raw handoff fallback never drop handoff!
         base_len = len(req("GET", "/state")["timeline"])
         glued = (
-            "正文回答\n[GROUPAI_HANDOFF] **participants**: [agent_a, agent_b] "
-            "**task_plan**: 并排分工 **handoff**: 请接力收口 **prompt_parts**: - first: side_by_side"
+            "正文回答\n[GROUPAI_HANDOFF]participants: [agent_a, agent_b]"
+            "queue: NONEuser_msg: 测粘连加粗接力task_plan: 并排分工"
+            "prev_turns: 第一位已完成handoff: 请接力收口"
+            "prompt_parts: first: side_by_side, photorealisticshared_snapshot: NONE"
         )
         bots["agent_a"].reply_fn = lambda t: glued if "测粘连加粗接力" in t["prompt"] else None
         bots["agent_b"].reply_fn = lambda t: glued if "测粘连加粗接力" in t["prompt"] else None
@@ -393,11 +395,16 @@ def main():
         wait_timeline(base_len + 6, timeout=15)
         order13 = bots["agent_a"].tasks[-1]["bot_list"]
         second13 = bots[order13[1]].tasks[-1]
-        assert "task_plan: 并排分工" in second13["prompt"], second13["prompt"]
-        assert "handoff: 请接力收口" in second13["prompt"], second13["prompt"]
-        assert "prompt_parts: - first: side_by_side" in second13["prompt"], second13["prompt"]
+        assert "\ntask_plan: 并排分工\n" in second13["prompt"], second13["prompt"]
+        assert "\nprev_turns: 第一位已完成\n" in second13["prompt"], second13["prompt"]
+        assert "\nhandoff: 请接力收口\n" in second13["prompt"], second13["prompt"]
+        assert "\nprompt_parts: first: side_by_side, photorealistic\n" in second13["prompt"], second13["prompt"]
+        assert "\nshared_snapshot: NONE\n" in second13["prompt"], second13["prompt"]
         hd = req("GET", "/state").get("handoff_debug", {})
-        assert order13[0] in hd and "handoff" in hd[order13[0]].get("parsed_keys", []), hd
+        assert order13[0] in hd and set(hd[order13[0]].get("parsed_keys", [])) >= {
+            "participants", "queue", "user_msg", "task_plan", "prev_turns",
+            "handoff", "prompt_parts", "shared_snapshot"
+        }, hd
 
         # 13b) non-standard custom fields inside [GROUPAI_HANDOFF] still forwarded via raw fallback
         base_len = len(req("GET", "/state")["timeline"])

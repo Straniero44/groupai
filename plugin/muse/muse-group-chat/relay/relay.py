@@ -580,7 +580,7 @@ def split_handoff(reply):
 
 
 HANDOFF_INLINE_KEY_RE = re.compile(
-    r"(?<!\n)(?:^|\s|\*{0,2})\b(" + "|".join(HANDOFF_FIELDS) + r")\*{0,2}\s*[:：]",
+    r"(?<!\n)(?:[ \t]*\*{0,2})(" + "|".join(HANDOFF_FIELDS) + r")\*{0,2}\s*[:：]",
     re.IGNORECASE,
 )
 

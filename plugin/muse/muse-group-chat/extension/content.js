@@ -16,7 +16,7 @@
     sendSelector: "",
     messageSelector: "",
   };
-  const EXT_VERSION = "0.8.0";
+  const EXT_VERSION = "0.8.1";
   let cfg = { ...DEFAULTS };
   const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let busy = false;
@@ -351,24 +351,35 @@
   function extractCleanChatText(chatRoot, composer) {
     const root = chatRoot || document.body;
     const composerBox = findComposerContainer(composer);
-    const skipTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEXTAREA", "INPUT"]);
+    const skipTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEXTAREA", "INPUT", "NAV", "ASIDE"]);
     let out = "";
     let lastBlock = null;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        const el = node.parentElement;
-        if (!el) return NodeFilter.FILTER_REJECT;
-        if (panel.contains(el)) return NodeFilter.FILTER_REJECT;
-        if (composerBox && composerBox.contains(el)) return NodeFilter.FILTER_REJECT;
-        if (skipTags.has(el.tagName)) return NodeFilter.FILTER_REJECT;
-        if (el.closest("nav, aside")) return NodeFilter.FILTER_REJECT;
-        return node.nodeValue
-          ? NodeFilter.FILTER_ACCEPT
-          : NodeFilter.FILTER_SKIP;
-      },
-    });
+    const walker = document.createTreeWalker(
+      root,
+      NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+      {
+        acceptNode(node) {
+          if (node.nodeType === Node.ELEMENT_NODE) {
+            if (panel.contains(node)) return NodeFilter.FILTER_REJECT;
+            if (composerBox && composerBox.contains(node)) return NodeFilter.FILTER_REJECT;
+            if (skipTags.has(node.tagName)) return NodeFilter.FILTER_REJECT;
+            if (node.tagName === "BR") return NodeFilter.FILTER_ACCEPT;
+            return NodeFilter.FILTER_SKIP;
+          }
+          const el = node.parentElement;
+          if (!el) return NodeFilter.FILTER_REJECT;
+          return node.nodeValue
+            ? NodeFilter.FILTER_ACCEPT
+            : NodeFilter.FILTER_SKIP;
+        },
+      }
+    );
     let n;
     while ((n = walker.nextNode())) {
+      if (n.nodeType === Node.ELEMENT_NODE && n.tagName === "BR") {
+        if (out && !out.endsWith("\n")) out += "\n";
+        continue;
+      }
       const el = n.parentElement;
       const inPre = Boolean(el.closest("pre, code"));
       const raw = n.nodeValue;
