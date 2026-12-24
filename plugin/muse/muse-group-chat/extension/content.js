@@ -16,7 +16,7 @@
     sendSelector: "",
     messageSelector: "",
   };
-  const EXT_VERSION = "0.7.2";
+  const EXT_VERSION = "0.7.3";
   let cfg = { ...DEFAULTS };
   const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let busy = false;
@@ -454,7 +454,8 @@
       if (!isVisible(b) || b.disabled) return false;
       const r = b.getBoundingClientRect();
       const nearComposer = r.top >= cr.top - 40 && r.bottom <= cr.bottom + 100;
-      return nearComposer && /\bstop(\s+generating)?\b|停止生成|停止回复|中止生成/i.test(buttonHint(b));
+      return nearComposer && /^(stop|停止)$/i.test(buttonHint(b)) ||
+        (nearComposer && /\bstop(\s+generating)?\b|停止生成|停止回复|中止生成/i.test(buttonHint(b)));
     });
     return stopBtns[0] || null;
   }
@@ -615,6 +616,22 @@
     });
   }
 
+  function fetchViaBackground(url) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: "fetch_media", url }, (res) => {
+          if (chrome.runtime.lastError || !res || !res.ok || !res.data_b64) {
+            resolve(null);
+            return;
+          }
+          resolve(res);
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
   async function captureMedia(chatRoot, beforeSrcs, sincePerfTime = 0, beforeAudioWidgetCount = 0) {
     const candidates = [];
     const seen = new Set();
@@ -631,6 +648,7 @@
       newAudioWidgets: Math.max(0, allDocWidgets.length - beforeAudioWidgetCount),
       widgetUrls: [],
       captured: 0,
+      bgFetched: 0,
     };
     if (allDocWidgets.length > beforeAudioWidgetCount) {
       const newIndices = [];
@@ -658,6 +676,7 @@
       const kindHint = forcedKind || inferMediaKind(el, src, "");
       const name = src.split("/").pop().split("?")[0] || kindHint;
       try {
+        // 1. 尝试页面内直接 fetch（同源 / CORS 放行资源）
         const blob = await fetchBlobSmart(src);
         if (blob && blob.size > 0 && blob.size <= 25 * 1024 * 1024) {
           const data_b64 = await blobToBase64(blob);
@@ -665,8 +684,16 @@
           out.push({ kind: forcedKind || inferMediaKind(el, src, mime), mime, name, data_b64 });
           continue;
         }
-        // 3. 若浏览器跨域拦死但已是 https/http 签名直链，交给本地 Python 中继无 CORS 兜底下载
+        // 2. 跨域受保护资源（如 *.metaaivm.com 的语音/图片）：走 MV3 后台 Service Worker 无 CORS + 带 Cookie 下载
         if (/^https?:\/\//i.test(src)) {
+          const bg = await fetchViaBackground(src);
+          if (bg && bg.data_b64) {
+            debug.bgFetched++;
+            const mime = bg.mime || (forcedKind === "audio" ? "audio/mpeg" : "application/octet-stream");
+            out.push({ kind: forcedKind || inferMediaKind(el, src, mime), mime, name, data_b64: bg.data_b64 });
+            continue;
+          }
+          // 3. 兜底交给本地 Python 中继下载
           out.push({
             kind: kindHint,
             mime: forcedKind === "audio" ? "audio/mpeg" : "",
@@ -821,10 +848,10 @@
               setStatus(`${cfg.role} 仍在生成/调用工具中（${last.length} 字）…`);
             } else {
               const hasHandoff = /\[\s*GROUPAI_HANDOFF\s*\]/.test(last);
-              // FIRST/MIDDLE 尚未输出 [GROUPAI_HANDOFF] 前延长等待（防调 tts/写 context.md 时 3.5s 误截断）
+              // FIRST/MIDDLE 尚未输出 [GROUPAI_HANDOFF] 前等待 45s（留足 tts + context.md 工具耗时），一旦出现则 3s 快速交棒
               const requiredStableMs =
                 needsHandoff
-                  ? (hasHandoff ? 3500 : 15000)
+                  ? (hasHandoff ? 3000 : 45000)
                   : (mayGenerateMedia ? 6000 : 3500);
               if (Date.now() - stableSince >= requiredStableMs) {
                 finish(last, null);
