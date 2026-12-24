@@ -228,18 +228,39 @@
     }
   }
 
+  function realClick(el) {
+    const r = el.getBoundingClientRect();
+    const opts = { bubbles: true, cancelable: true,
+                   clientX: r.left + r.width / 2,
+                   clientY: r.top + r.height / 2 };
+    for (const type of ["pointerdown", "mousedown", "pointerup",
+                        "mouseup", "click"])
+      el.dispatchEvent(new MouseEvent(type, opts));
+  }
+
   function clickSend(composer) {
     if (cfg.sendSelector) {
       const btn = document.querySelector(cfg.sendSelector);
-      if (btn) { btn.click(); return true; }
+      if (btn) { realClick(btn); return true; }
     }
     const buttons = [...document.querySelectorAll("button")]
-      .filter((b) => !panel.contains(b) && b.offsetParent !== null && !b.disabled);
+      .filter((b) => !panel.contains(b) && b.offsetParent !== null &&
+                     !b.disabled);
     const labelled = buttons.find((b) =>
       /send|发送/i.test(b.getAttribute("aria-label") || b.textContent || ""));
-    if (labelled) { labelled.click(); return true; }
-    composer.dispatchEvent(new KeyboardEvent("keydown",
-      { key: "Enter", code: "Enter", bubbles: true }));
+    if (labelled) { realClick(labelled); return true; }
+    // 图标发送键（↑）没有文字标签：取输入框右下最近的按钮
+    const cr = composer.getBoundingClientRect();
+    const near = buttons
+      .map((b) => ({ b, r: b.getBoundingClientRect() }))
+      .filter(({ r }) => r.left >= cr.left && r.top >= cr.top - 10 &&
+                         r.bottom <= cr.bottom + 80)
+      .sort((a, b2) => (b2.r.right - a.r.right) ||
+                        (b2.r.bottom - a.r.bottom));
+    if (near.length) { realClick(near[0].b); return true; }
+    for (const type of ["keydown", "keypress", "keyup"])
+      composer.dispatchEvent(new KeyboardEvent(type,
+        { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
     return true;
   }
 
@@ -301,6 +322,13 @@
     setComposerText(composer, task.prompt);
     await sleep(300);
     clickSend(composer);
+    // 发送成功后输入框会清空；没清空说明没点中，再试一次
+    await sleep(800);
+    const left = (composer.value ?? composer.innerText ?? "").trim();
+    if (left) { clickSend(composer); await sleep(800); }
+    if ((composer.value ?? composer.innerText ?? "").trim())
+      throw new Error("提示词填入了但没发出去：发送按钮没识别到，" +
+                      "在扩展选项页填 sendSelector，或手动点一次发送");
     let last = "", stableSince = Date.now();
     const deadline = Date.now() + 240000;
     while (Date.now() < deadline) {
