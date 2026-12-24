@@ -76,8 +76,10 @@ class Room:
         self.replies = {}                        # task_id -> queue.Queue
         self.in_flight = {}                      # role -> {task_id, client_id}
         self.online = {}                         # role -> last poll ts
+        self.versions = {}                       # role -> extension version string
         self.known = {}                          # lower name -> canonical role
         self.status = {}                         # role -> {detail, ts} (live busy status)
+        self.last_media_debug = {}               # role -> last media capture debug info
         self.task_streams = defaultdict(list)    # role -> [(queue.Queue, client_id)]
         self.turn_queue = queue.Queue()          # FIFO serial turn queue
         self._worker_started = False
@@ -179,10 +181,12 @@ class Room:
         for q in subs:
             q.put(("status", snapshot))
 
-    def register(self, role):
+    def register(self, role, version=""):
         with self.lock:
             self.online[role] = time.time()
             self.known[role.lower()] = role
+            if version:
+                self.versions[role] = version
 
     def prune(self):
         now = time.time()
@@ -285,12 +289,12 @@ class Room:
             return True
         return False
 
-    def subscribe_tasks(self, role, client_id=""):
+    def subscribe_tasks(self, role, client_id="", version=""):
         q = queue.Queue()
         abort_reason = None
         abort_tid = None
         with self.lock:
-            self.register(role)
+            self.register(role, version=version)
             # If a NEW page instance (different client_id) connects while an older page held an in-flight task,
             # the old page was refreshed/replaced and will never deliver its reply -> abort immediately.
             cur = self.in_flight.get(role)
@@ -357,8 +361,8 @@ class Room:
             expected_client_id=client_id if client_id else None,
         )
 
-    def next_task(self, role, client_id=""):
-        self.register(role)
+    def next_task(self, role, client_id="", version=""):
+        self.register(role, version=version)
         abort_tid = None
         with self.lock:
             cur = self.in_flight.get(role)
@@ -594,8 +598,7 @@ def prompt_for(role, user_text, bot_list, previous, carried, note=""):
     if queue_after:
         next_queue = f"[{', '.join(queue_after[1:])}]" if len(queue_after) > 1 else "NONE"
         lines.append(
-            "按 groupai skill 执行；回复末尾必须附 [GROUPAI_HANDOFF] 区块"
-            f"（字段：participants/queue/user_msg/task_plan/prev_turns/handoff/prompt_parts/shared_snapshot，queue 填 {next_queue}）。"
+            f"按 groupai skill 执行；回复末尾按 §3.2 附 [GROUPAI_HANDOFF]（queue 填 {next_queue}）。"
         )
     else:
         lines.append("按 groupai skill 执行。")
@@ -859,8 +862,11 @@ class Handler(BaseHTTPRequestHandler):
                 online = {r: bool(ROOM.task_streams.get(r)) or (now - ts < ONLINE_WINDOW)
                           for r, ts in ROOM.online.items()}
                 status = dict(ROOM.status)
+                versions = dict(ROOM.versions)
+                media_debug = dict(ROOM.last_media_debug)
             self._json({"timeline": ROOM.timeline, "online": online,
-                        "status": status, "bots": sorted(online)})
+                        "status": status, "versions": versions,
+                        "media_debug": media_debug, "bots": sorted(online)})
         elif u.path.startswith("/media/"):
             name = os.path.basename(u.path)
             fpath = os.path.join(MEDIA_DIR, name)
@@ -877,9 +883,10 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
         elif u.path == "/heartbeat":
             role = (qs.get("role") or [""])[0].strip()
+            ver = (qs.get("ver") or [""])[0].strip()
             if not role:
                 return self._json({"error": "role required"}, 400)
-            ROOM.register(role)
+            ROOM.register(role, version=ver)
             self._json({"ok": True})
         elif u.path == "/offline":
             role = (qs.get("role") or [""])[0].strip()
@@ -890,15 +897,17 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/next-task":
             role = (qs.get("role") or [""])[0].strip()
             client_id = (qs.get("client_id") or [""])[0].strip()
+            ver = (qs.get("ver") or [""])[0].strip()
             if not role:
                 return self._json({"error": "role required"}, 400)
-            self._json({"task": ROOM.next_task(role, client_id=client_id)})
+            self._json({"task": ROOM.next_task(role, client_id=client_id, version=ver)})
         elif u.path == "/task-stream":
             role = (qs.get("role") or [""])[0].strip()
             client_id = (qs.get("client_id") or [""])[0].strip()
+            ver = (qs.get("ver") or [""])[0].strip()
             if not role:
                 return self._json({"error": "role required"}, 400)
-            q = ROOM.subscribe_tasks(role, client_id=client_id)
+            q = ROOM.subscribe_tasks(role, client_id=client_id, version=ver)
             self.send_response(200)
             self._cors()
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -972,6 +981,9 @@ class Handler(BaseHTTPRequestHandler):
             ROOM.submit(str(data.get("text", "")))
             self._json({"ok": True})
         elif u.path == "/reply":
+            if data.get("role") and data.get("media_debug"):
+                with ROOM.lock:
+                    ROOM.last_media_debug[ROOM.canonical(str(data["role"]))] = data["media_debug"]
             ok = ROOM.deliver_reply(str(data.get("task_id", "")),
                                     str(data.get("text", "")),
                                     data.get("media") or [],

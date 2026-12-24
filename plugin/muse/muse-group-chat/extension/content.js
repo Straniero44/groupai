@@ -16,6 +16,7 @@
     sendSelector: "",
     messageSelector: "",
   };
+  const EXT_VERSION = "0.7.2";
   let cfg = { ...DEFAULTS };
   const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let busy = false;
@@ -28,7 +29,7 @@
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
-    <div class="tr-head"><span>多人群聊 v0.7.1</span><span class="tr-role"></span>
+    <div class="tr-head"><span>多人群聊 v${EXT_VERSION}</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
@@ -625,12 +626,19 @@
     }
     // 提取本次新出现的 Muse 自定义语音组件（hatch-chat-attachment-presentation-audio）
     const allDocWidgets = [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')];
+    const debug = {
+      ver: EXT_VERSION,
+      newAudioWidgets: Math.max(0, allDocWidgets.length - beforeAudioWidgetCount),
+      widgetUrls: [],
+      captured: 0,
+    };
     if (allDocWidgets.length > beforeAudioWidgetCount) {
       const newIndices = [];
       for (let i = beforeAudioWidgetCount; i < allDocWidgets.length; i++) {
         newIndices.push(i);
       }
       const widgetUrls = await extractAudioUrlsFromWidgets(newIndices);
+      debug.widgetUrls = widgetUrls.slice(0, 5);
       for (const rawUrl of widgetUrls) {
         let src = rawUrl;
         try { src = new URL(rawUrl, location.href).href; } catch {}
@@ -668,7 +676,8 @@
         }
       } catch { /* 抓不到的媒体跳过，不阻塞文字回复 */ }
     }
-    return out;
+    debug.captured = out.length;
+    return { items: out, debug };
   }
 
   function looksLikePromptEcho(text, promptText) {
@@ -739,10 +748,10 @@
           reject(err);
         } else {
           try {
-            const media = await captureMedia(chatRoot, beforeMedia, taskStartPerf, beforeAudioWidgetCount);
-            resolve({ text: result, media });
+            const cap = await captureMedia(chatRoot, beforeMedia, taskStartPerf, beforeAudioWidgetCount);
+            resolve({ text: result, media: cap.items, media_debug: cap.debug });
           } catch {
-            resolve({ text: result, media: [] });
+            resolve({ text: result, media: [], media_debug: { ver: EXT_VERSION, err: "capture_failed" } });
           }
         }
       };
@@ -840,7 +849,7 @@
     if (busy || !onSideChat()) return;
     try {
       const res = await fetch(
-        `${cfg.relay}/next-task?role=${encodeURIComponent(cfg.role)}&client_id=${encodeURIComponent(CLIENT_ID)}`);
+        `${cfg.relay}/next-task?role=${encodeURIComponent(cfg.role)}&client_id=${encodeURIComponent(CLIENT_ID)}&ver=${encodeURIComponent(EXT_VERSION)}`);
       const { task } = await res.json();
       if (!task) return;
       busy = true;
@@ -848,11 +857,11 @@
       setStatus(`${cfg.role}${tag} 正在回复… Agent 列表：` +
                 `[${(task.bot_list || []).join(", ")}]`);
       try {
-        const { text, media } = await runTask(task);
+        const { text, media, media_debug } = await runTask(task);
         await fetch(cfg.relay + "/reply", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ task_id: task.task_id, text, media }),
+          body: JSON.stringify({ task_id: task.task_id, role: cfg.role, text, media, media_debug }),
         });
         setStatus("");
       } catch (err) {
@@ -889,7 +898,7 @@
       if (!busy) setStatus(sideChatStatus());
       return;
     }
-    const url = `${cfg.relay}/task-stream?role=${encodeURIComponent(cfg.role)}&client_id=${encodeURIComponent(CLIENT_ID)}`;
+    const url = `${cfg.relay}/task-stream?role=${encodeURIComponent(cfg.role)}&client_id=${encodeURIComponent(CLIENT_ID)}&ver=${encodeURIComponent(EXT_VERSION)}`;
     if (taskStream && taskStreamUrl === url && taskStream.readyState !== EventSource.CLOSED) {
       return;
     }
@@ -936,7 +945,7 @@
     const heartbeat = () => {
       syncTaskStream();
       if (onSideChat())
-        fetch(`${cfg.relay}/heartbeat?role=${encodeURIComponent(cfg.role)}`)
+        fetch(`${cfg.relay}/heartbeat?role=${encodeURIComponent(cfg.role)}&ver=${encodeURIComponent(EXT_VERSION)}`)
           .catch(() => {});
     };
     heartbeat();

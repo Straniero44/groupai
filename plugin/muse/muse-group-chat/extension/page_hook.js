@@ -66,7 +66,7 @@
     });
   }
 
-  // Hook fetch during silent capture to catch audio/* or file UUID responses
+  // Hook fetch during silent capture to catch audio/* or binary file UUID responses
   const origFetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
     const p = origFetch(input, init);
@@ -74,8 +74,15 @@
       const url = typeof input === "string" ? input : (input && input.url) || "";
       p.then((resp) => {
         try {
+          if (!resp.ok) return;
           const ct = (resp.headers.get("content-type") || "").toLowerCase();
-          if (ct.startsWith("audio/") || /\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(url)) {
+          const isAudioOrBinary =
+            ct.startsWith("audio/") ||
+            ct.includes("octet-stream") ||
+            /\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(url) ||
+            (!ct.includes("json") && !ct.includes("text/") && !ct.includes("html") &&
+             !ct.includes("javascript") && !ct.startsWith("image/") && /file|media|audio|voice|attachment|storage|blob/i.test(url));
+          if (isAudioOrBinary) {
             recordUrl(url);
           }
         } catch {}
@@ -92,15 +99,15 @@
     if (/\.(png|jpe?g|webp|gif|svg|css|js)(\?|$)/i.test(s)) return false;
     if (/\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(s)) return true;
     if (/audio|voice|tts|speech|sound/i.test(s)) return true;
-    if (keyHint && /src|url|href|audio|voice|media|file|download|stream/i.test(keyHint)) return true;
+    if (keyHint && /src|url|uri|href|link|audio|voice|media|file|download|stream|signed|asset|object|blob|source/i.test(keyHint)) return true;
     return false;
   }
 
-  function scanObjectForAudioUrls(rootObj, found, maxDepth = 5) {
+  function scanObjectForAudioUrls(rootObj, found, maxDepth = 6) {
     const visited = new Set();
     const stack = [{ obj: rootObj, depth: 0, key: "" }];
     let steps = 0;
-    while (stack.length && steps < 400) {
+    while (stack.length && steps < 800) {
       steps++;
       const { obj, depth, key } = stack.pop();
       if (!obj || depth > maxDepth) continue;
@@ -113,12 +120,12 @@
       if (visited.has(obj)) continue;
       visited.add(obj);
       if (Array.isArray(obj)) {
-        for (let i = 0; i < Math.min(obj.length, 20); i++) {
+        for (let i = 0; i < Math.min(obj.length, 25); i++) {
           stack.push({ obj: obj[i], depth: depth + 1, key });
         }
       } else {
         const keys = Object.keys(obj);
-        for (let i = 0; i < Math.min(keys.length, 30); i++) {
+        for (let i = 0; i < Math.min(keys.length, 40); i++) {
           const k = keys[i];
           if (k.startsWith("_owner") || k === "children" || k === "return" || k === "sibling" || k === "child") {
             continue;
@@ -140,13 +147,13 @@
         if (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$")) {
           fiber = node[k];
         } else if (k.startsWith("__reactProps$")) {
-          scanObjectForAudioUrls(node[k], found, 4);
+          scanObjectForAudioUrls(node[k], found, 5);
         }
       }
       let cur = fiber;
-      for (let hops = 0; cur && hops < 10; hops++, cur = cur.return) {
-        if (cur.memoizedProps) scanObjectForAudioUrls(cur.memoizedProps, found, 4);
-        if (cur.memoizedState) scanObjectForAudioUrls(cur.memoizedState, found, 4);
+      for (let hops = 0; cur && hops < 16; hops++, cur = cur.return) {
+        if (cur.memoizedProps) scanObjectForAudioUrls(cur.memoizedProps, found, 5);
+        if (cur.memoizedState) scanObjectForAudioUrls(cur.memoizedState, found, 5);
       }
       if (found.size > 0) break;
     }
