@@ -195,6 +195,17 @@ class Room:
                 streams.remove(q)
             if streams is not None and not streams:
                 self.task_streams.pop(role, None)
+                # SSE 长连接断开后只留 4 秒重连宽限，避免关窗后假在线 70 秒
+                if role in self.online:
+                    self.online[role] = min(
+                        self.online[role], time.time() - ONLINE_WINDOW + 4
+                    )
+
+    def mark_offline(self, role):
+        role = self.canonical(role)
+        with self.lock:
+            if not self.task_streams.get(role) and role in self.online:
+                self.online[role] = 0
 
     def next_task(self, role):
         self.register(role)
@@ -657,6 +668,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "role required"}, 400)
             ROOM.register(role)
             self._json({"ok": True})
+        elif u.path == "/offline":
+            role = (qs.get("role") or [""])[0].strip()
+            if role:
+                ROOM.mark_offline(role)
+            self._json({"ok": True})
         elif u.path == "/next-task":
             role = (qs.get("role") or [""])[0].strip()
             if not role:
@@ -746,6 +762,12 @@ class Handler(BaseHTTPRequestHandler):
             if not role:
                 return self._json({"error": "role required"}, 400)
             ROOM.set_status(role, str(data.get("detail", "")).strip())
+            self._json({"ok": True})
+        elif u.path == "/offline":
+            qs = parse_qs(u.query)
+            role = str(data.get("role", "") or (qs.get("role") or [""])[0]).strip()
+            if role:
+                ROOM.mark_offline(role)
             self._json({"ok": True})
         else:
             self._json({"error": "not found"}, 404)

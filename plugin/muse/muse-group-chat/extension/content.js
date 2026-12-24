@@ -26,7 +26,7 @@
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
-    <div class="tr-head"><span>多人群聊 v0.6.4</span><span class="tr-role"></span>
+    <div class="tr-head"><span>多人群聊 v0.6.5</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
@@ -90,11 +90,33 @@
     setStatus(cfg.role + " 已绑定旁路聊天：" + url);
   };
 
+  function notifyOffline() {
+    if (taskStream) {
+      taskStream.close();
+      taskStream = null;
+      taskStreamUrl = "";
+    }
+    if (!cfg.role || !cfg.relay) return;
+    const url = `${cfg.relay}/offline?role=${encodeURIComponent(cfg.role)}`;
+    try {
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon(url);
+        return;
+      }
+    } catch {}
+    fetch(url, { method: "POST", keepalive: true }).catch(() => {});
+  }
+
   $(".tr-unbind").onclick = () => {
     cfg.sideChatUrl = "";
     chrome.storage.local.set({ sideChatUrl: "" });
+    notifyOffline();
     setStatus(cfg.role + " 已清除旁路绑定，打开要绑定的旁路后点“绑定旁路”");
   };
+
+  window.addEventListener("beforeunload", () => {
+    if (onSideChat()) notifyOffline();
+  });
 
   // ---------- 校准：点选页面元素生成选择器 ----------
   $(".tr-cal").onclick = () => {
