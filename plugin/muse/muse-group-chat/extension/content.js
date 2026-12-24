@@ -28,7 +28,7 @@
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
-    <div class="tr-head"><span>多人群聊 v0.6.8</span><span class="tr-role"></span>
+    <div class="tr-head"><span>多人群聊 v0.6.9</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
@@ -396,10 +396,10 @@
   }
 
   const TRAILING_UI_LINE_RE =
-    /^(copy|copied|regenerate|retry|stop|like|dislike|share|edit|复制|已复制|重新生成|重试|停止生成|点赞|踩|分享|编辑|\d{1,2}:\d{2}(?:\s*\/\s*\d{1,2}:\d{2})?)$/i;
+    /^(copy|copied|regenerate|retry|stop|like|dislike|share|edit|show more|show less|view more|view details|hide details|expand|collapse|复制|已复制|重新生成|重试|停止生成|点赞|踩|分享|编辑|查看更多|查看详情|展开|收起|折叠|\d{1,2}:\d{2}(?:\s*\/\s*\d{1,2}:\d{2})?)$/i;
 
   const TRANSIENT_STATUS_RE =
-    /^(仍在发送中|发送中\.{0,3}|正在发送\.{0,3}|sending\.{0,3}|思考中\.{0,3}|正在思考\.{0,3}|thinking\.{0,3}|生成中\.{0,3}|generating\.{0,3}|加载中\.{0,3}|loading\.{0,3})$/i;
+    /^(仍在发送中|发送中\.{0,3}|正在发送\.{0,3}|sending\.{0,3}|思考中\.{0,3}|正在思考\.{0,3}|thinking\.{0,3}|生成中\.{0,3}|generating\.{0,3}|加载中\.{0,3}|loading\.{0,3}|查看更多|查看详情|展开|收起|折叠|show more|show less|view more|view details|hide details|正在调用工具\.{0,3}|calling tools?\.{0,3})$/i;
 
   function cleanTrailingUiNoise(text) {
     const lines = String(text || "")
