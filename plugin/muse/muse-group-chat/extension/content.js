@@ -22,6 +22,7 @@
   panel.innerHTML = `
     <div class="tr-head"><span>多人群聊</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
+      <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
       <button class="tr-toggle">—</button></div>
     <div class="tr-body">
@@ -127,6 +128,12 @@
     cfg.sideChatUrl = url;
     chrome.storage.local.set({ sideChatUrl: url });
     setStatus(cfg.role + " 已绑定旁路聊天：" + url);
+  };
+
+  $(".tr-unbind").onclick = () => {
+    cfg.sideChatUrl = "";
+    chrome.storage.local.set({ sideChatUrl: "" });
+    setStatus(cfg.role + " 已清除旁路绑定，打开要绑定的旁路后点“绑定旁路”");
   };
 
   // ---------- 校准：点选页面元素生成选择器 ----------
