@@ -325,6 +325,7 @@ def orchestrate(user_text):
                 "is_initiator": role == initiator,
                 "identity": identity_of(role, bot_list),
                 "queue": remaining[1:]}
+        ROOM.emit("系统", f"等待 {role} 回复…")
         reply = ROOM.ask(role, prompt_for(role, cleaned, bot_list, previous,
                                           carried, note), meta)
         remaining.pop(0)
@@ -471,23 +472,99 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "not found"}, 404)
 
 
+def run_chat_window(port):
+    """独立聊天窗口（tkinter，零依赖）：时间线 + 在线 Agent + 输入框。"""
+    import tkinter as tk
+    from tkinter import scrolledtext
+
+    root = tk.Tk()
+    root.title("多人群聊")
+    root.geometry("760x640")
+    root.configure(bg="#171310")
+    top = tk.Frame(root, bg="#2b2118")
+    top.pack(fill="x")
+    tk.Label(top, text="多人群聊", bg="#2b2118", fg="#fff",
+             font=("system-ui", 13, "bold")).pack(side="left", padx=12, pady=8)
+    bots_label = tk.Label(top, text="", bg="#2b2118", fg="#ddd")
+    bots_label.pack(side="left", padx=6)
+    view = scrolledtext.ScrolledText(root, wrap="word", state="disabled",
+                                     bg="#171310", fg="#eee", borderwidth=0)
+    view.pack(fill="both", expand=True, padx=8, pady=8)
+    bar = tk.Frame(root, bg="#171310")
+    bar.pack(fill="x", padx=8, pady=8)
+    entry = tk.Text(bar, height=2, bg="#2a2a2a", fg="#eee",
+                    insertbackground="#eee")
+    entry.pack(side="left", fill="x", expand=True)
+
+    seen = set()
+
+    def show(ev):
+        if ev["id"] in seen:
+            return
+        seen.add(ev["id"])
+        view.configure(state="normal")
+        view.insert("end", f"{ev['who']}\n{ev['text']}\n\n")
+        for m in ev.get("media") or []:
+            view.insert("end", f"[媒体] http://127.0.0.1:{port}{m['url']}\n")
+        view.configure(state="disabled")
+        view.see("end")
+
+    def poll():
+        try:
+            import urllib.request
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/state", timeout=2) as r:
+                state = json.loads(r.read())
+            for ev in state.get("timeline", []):
+                show(ev)
+            online = state.get("online", {})
+            bots_label.configure(text="  ".join(
+                ("●" if on else "○") + name
+                for name, on in online.items()))
+        except Exception:
+            bots_label.configure(text="中继未连接")
+        root.after(1000, poll)
+
+    def send(_event=None):
+        text = entry.get("1.0", "end").strip()
+        if not text:
+            return "break"
+        entry.delete("1.0", "end")
+        threading.Thread(target=orchestrate, args=(text,),
+                         daemon=True).start()
+        return "break"
+
+    tk.Button(bar, text="发送", command=send, bg="#b03030", fg="#fff",
+              borderwidth=0, padx=18).pack(side="right", padx=(8, 0))
+    entry.bind("<Return>", send)
+    entry.focus_set()
+    poll()
+    root.mainloop()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--user", default="用户",
                     help="发起用户称呼（时间线显示名）")
-    ap.add_argument("--no-open", action="store_true",
-                    help="启动时不自动打开聊天框页面")
+    ap.add_argument("--no-window", action="store_true",
+                    help="不打开独立聊天窗口（只跑中继服务）")
     args = ap.parse_args()
     CONFIG["user"] = args.user
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"多人群聊中继已启动: http://127.0.0.1:{args.port}")
-    if not args.no_open:
-        import webbrowser
-        webbrowser.open(f"http://127.0.0.1:{args.port}/")
     print("每个 Muse 账号一个 Chrome Profile 装插件，角色名各不相同，"
-          "并在各自新建的旁路聊天里绑定房间。")
-    server.serve_forever()
+          "并在各自新建的旁路聊天里绑定旁路。")
+    if args.no_window:
+        server.serve_forever()
+        return
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        run_chat_window(args.port)
+    except Exception as exc:  # 无图形环境时退回纯服务
+        print(f"聊天窗口打开失败（{exc}），中继继续运行，"
+              f"聊天页面 http://127.0.0.1:{args.port}/")
+        server.serve_forever()
 
 
 if __name__ == "__main__":

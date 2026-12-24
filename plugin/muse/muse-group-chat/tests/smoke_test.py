@@ -102,7 +102,7 @@ def main():
 
         # 2) multi @: both prompts carry the (random) bot list, [0]=initiator
         req("POST", "/message", {"text": "@agent_a @agent_b 你们一起想想"})
-        tl = wait_timeline(2 + 4)  # 用户, 系统, reply, reply
+        tl = wait_timeline(2 + 6)  # 用户, 系统, 等待, reply, 等待, reply
         a_t, b_t = bots["agent_a"].tasks[-1], bots["agent_b"].tasks[-1]
         assert a_t["bot_list"] == b_t["bot_list"]
         assert sorted(a_t["bot_list"]) == ["agent_a", "agent_b"]
@@ -112,7 +112,7 @@ def main():
         assert bot_list_of(b_t["prompt"]) == a_t["bot_list"]
         assert f"任务发起人: {initiator}" in a_t["prompt"]
         # replies land in bot-list order; second bot saw the first's reply
-        reply_who = [e["who"] for e in tl[-2:]]
+        reply_who = [e["who"] for e in tl if e["who"] in a_t["bot_list"]][-2:]
         assert reply_who == a_t["bot_list"], (reply_who, a_t["bot_list"])
         second = bots[a_t["bot_list"][1]].tasks[-1]
         assert f"{initiator} 刚说：{initiator}的回复" in second["prompt"]
@@ -123,7 +123,7 @@ def main():
         # 3) four bots together
         req("POST", "/message",
             {"text": "@agent_a @agent_b @agent_c @agent_d 开个会"})
-        wait_timeline(6 + 6)  # 用户, 系统, 4 replies
+        wait_timeline(8 + 10)  # 用户, 系统, 4×(等待+reply)
         lists = [bots[r].tasks[-1]["bot_list"] for r in BOTS]
         assert all(sorted(l) == sorted(BOTS) for l in lists), lists
         assert len({tuple(l) for l in lists}) == 1, lists
@@ -137,10 +137,10 @@ def main():
 
         # 4) single @ again + parallel marker bypasses serial
         req("POST", "/message", {"text": "@agent_a 在吗"})
-        wait_timeline(12 + 2)  # 用户, agent_a
+        wait_timeline(18 + 2)  # 用户, agent_a
         assert "单聊规则" in bots["agent_a"].tasks[-1]["prompt"]
         req("POST", "/message", {"text": "@agent_a @agent_b #并行 各说一句"})
-        tl = wait_timeline(14 + 4)  # 用户, 系统, reply, reply
+        tl = wait_timeline(20 + 4)  # 并行: 用户, 系统, reply, reply
         assert "并行豁免" in bots["agent_a"].tasks[-1]["prompt"]
         assert all("GROUPAI_HANDOFF" not in e["text"] for e in tl), tl
         # 5) media: agent_b's image saved by relay and served back

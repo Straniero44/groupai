@@ -245,9 +245,20 @@
     while (Date.now() < deadline) {
       await sleep(1000);
       const texts = assistantTexts();
-      const current = texts[texts.length - 1] || "";
+      let current = texts[texts.length - 1] || "";
+      // 兜底抓取会把整页文本拼进来：只取接力区块前最后一段新发言
+      const bodyText = document.body.innerText || "";
+      const handoffAt = bodyText.lastIndexOf("[GROUPAI_HANDOFF]");
+      if (handoffAt > 0 && !current.includes("[GROUPAI_HANDOFF]")) {
+        const seg = bodyText.slice(Math.max(0, handoffAt - 4000),
+                                   handoffAt + 2000);
+        if (seg.includes(task.prompt.slice(0, 40)) ||
+            seg.length > current.length)
+          current = seg;
+      }
       const isNew = texts.length > before.length || current !== beforeLast;
-      if (isNew && current && current !== task.prompt) {
+      if (isNew && current && current !== task.prompt &&
+          !current.endsWith(task.prompt)) {
         if (current !== last) { last = current; stableSince = Date.now(); }
         else if (Date.now() - stableSince >= 3000) {
           return { text: last, media: await captureMedia(beforeMedia) };
