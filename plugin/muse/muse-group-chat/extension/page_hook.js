@@ -9,7 +9,26 @@
   let capturedBlobs = [];
   let onCaptureEvent = null;
   const blobUrlToData = new Map();
-  const MAX_BLOB_CACHE = 30;
+  const fetchedAudioCache = new Map();
+  const MAX_BLOB_CACHE = 20;
+
+  function putCache(map, key, val) {
+    if (!key || !val) return;
+    map.set(key, val);
+    if (map.size > MAX_BLOB_CACHE) {
+      const oldest = map.keys().next().value;
+      map.delete(oldest);
+    }
+  }
+
+  function findCachedAudioBlob(url) {
+    if (!url) return null;
+    if (blobUrlToData.has(url)) return blobUrlToData.get(url);
+    if (fetchedAudioCache.has(url)) return fetchedAudioCache.get(url);
+    const bare = url.split("?")[0];
+    if (bare && fetchedAudioCache.has(bare)) return fetchedAudioCache.get(bare);
+    return null;
+  }
 
   function notifyCapture() {
     if (onCaptureEvent) {
@@ -125,25 +144,36 @@
     });
   }
 
-  // Hook fetch during silent capture to catch audio/* or binary file UUID responses
+  // Hook fetch: passively cache audio/* & .mp3/.wav/... responses at all times + intercept during silent capture
   const origFetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
     const p = origFetch(input, init);
-    if (captureActive) {
-      const url = typeof input === "string" ? input : (input && input.url) || "";
+    const url = typeof input === "string" ? input : (input && input.url) || "";
+    const activeNow = captureActive;
+    const urlLooksAudio = /\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(url);
+    if (activeNow || urlLooksAudio || /audio|voice|tts/i.test(url)) {
       p.then((resp) => {
         try {
           if (!resp.ok) return;
           const ct = (resp.headers.get("content-type") || "").toLowerCase();
-          const isAudioOrBinary =
-            ct.startsWith("audio/") ||
-            ct.includes("octet-stream") ||
-            /\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(url) ||
-            (!ct.includes("json") && !ct.includes("text/") && !ct.includes("html") &&
-             !ct.includes("javascript") && !ct.startsWith("image/") && /file|media|audio|voice|attachment|storage|blob/i.test(url));
-          if (isAudioOrBinary) {
-            recordUrl(url);
-            resp.clone().blob().then((b) => recordAudioBlob(b, url)).catch(() => {});
+          const isStrictAudio = ct.startsWith("audio/") || urlLooksAudio;
+          const isCaptureBinary =
+            activeNow && (
+              ct.includes("octet-stream") ||
+              (!ct.includes("json") && !ct.includes("text/") && !ct.includes("html") &&
+               !ct.includes("javascript") && !ct.startsWith("image/") &&
+               /file|media|audio|voice|attachment|storage|blob/i.test(url))
+            );
+          if (isStrictAudio || isCaptureBinary) {
+            resp.clone().blob().then((b) => {
+              if (!b || !b.size || b.size > 25 * 1024 * 1024) return;
+              putCache(fetchedAudioCache, url, b);
+              putCache(fetchedAudioCache, url.split("?")[0], b);
+              if (captureActive || activeNow) {
+                recordUrl(url);
+                recordAudioBlob(b, url);
+              }
+            }).catch(() => {});
           }
         } catch {}
       }).catch(() => {});
@@ -151,7 +181,7 @@
     return p;
   };
 
-  // Also hook XMLHttpRequest for audio arraybuffer/blob downloads during silent capture
+  // Also hook XMLHttpRequest: passively cache audio responses at all times + intercept during silent capture
   const origXhrOpen = XMLHttpRequest.prototype.open;
   const origXhrSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (method, url, ...rest) {
@@ -159,17 +189,26 @@
     return origXhrOpen.call(this, method, url, ...rest);
   };
   XMLHttpRequest.prototype.send = function (...args) {
-    if (captureActive) {
+    const activeNow = captureActive;
+    const url = this.__museUrl || "";
+    if (activeNow || /\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(url) || /audio|voice|tts/i.test(url)) {
       this.addEventListener("load", () => {
         try {
-          const url = this.__museUrl || "";
           const ct = (this.getResponseHeader("content-type") || "").toLowerCase();
           if (ct.startsWith("audio/") || /\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(url)) {
-            recordUrl(url);
+            let blob = null;
             if (this.response instanceof Blob) {
-              recordAudioBlob(this.response, url);
+              blob = this.response;
             } else if (this.response instanceof ArrayBuffer) {
-              recordAudioBlob(new Blob([this.response], { type: ct || "audio/mpeg" }), url);
+              blob = new Blob([this.response], { type: ct || "audio/mpeg" });
+            }
+            if (blob && blob.size && blob.size <= 25 * 1024 * 1024) {
+              putCache(fetchedAudioCache, url, blob);
+              putCache(fetchedAudioCache, url.split("?")[0], blob);
+              if (captureActive || activeNow) {
+                recordUrl(url);
+                recordAudioBlob(blob, url);
+              }
             }
           }
         } catch {}
@@ -248,18 +287,16 @@
   }
 
   async function extractForWidget(widgetEl, forceCaptureBytes = false) {
-    // 1. Try zero-click React Fiber inspection first; if a cached blob: URL matches, return bytes immediately
+    // 1. Try zero-click React Fiber inspection first; if passively cached or blob: URL matches, return bytes immediately
     const fiberUrls = extractUrlsFromFiber(widgetEl);
     if (fiberUrls.length > 0) {
       const cachedBlobs = [];
       for (const u of fiberUrls) {
-        if (blobUrlToData.has(u)) {
-          const blob = blobUrlToData.get(u);
+        const blob = findCachedAudioBlob(u);
+        if (blob && blob.size && blob.size <= 25 * 1024 * 1024) {
           try {
-            if (blob && blob.size && blob.size <= 25 * 1024 * 1024) {
-              const data_b64 = await bufToBase64(await blob.arrayBuffer());
-              cachedBlobs.push({ url: u, mime: blob.type || "audio/mpeg", data_b64 });
-            }
+            const data_b64 = await bufToBase64(await blob.arrayBuffer());
+            cachedBlobs.push({ url: u, mime: blob.type || "audio/mpeg", data_b64 });
           } catch {}
         }
       }
@@ -306,14 +343,19 @@
 
   window.addEventListener("muse-group-chat-extract-audio", async (ev) => {
     const reqId = ev.detail && ev.detail.reqId;
-    const indices = (ev.detail && ev.detail.indices) || [];
     const forceBytes = Boolean(ev.detail && ev.detail.forceBytes);
-    const widgets = [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')];
+    const tagged = reqId
+      ? [...document.querySelectorAll(`[data-muse-audio-req="${reqId}"]`)]
+      : [];
+    let targets = tagged;
+    if (!targets.length) {
+      const indices = (ev.detail && ev.detail.indices) || [];
+      const widgets = [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')];
+      targets = indices.map((i) => widgets[i]).filter(Boolean);
+    }
     const results = [];
     const blobs = [];
-    for (const idx of indices) {
-      const w = widgets[idx];
-      if (!w) continue;
+    for (const w of targets) {
       try {
         const res = await extractForWidget(w, forceBytes);
         for (const u of res.urls) {
@@ -325,7 +367,7 @@
       } catch {}
     }
     window.dispatchEvent(new CustomEvent("muse-group-chat-extract-audio-result", {
-      detail: { reqId, urls: results, blobs },
+      detail: { reqId, urls: results, blobs, cacheSize: fetchedAudioCache.size + blobUrlToData.size },
     }));
   });
 })();

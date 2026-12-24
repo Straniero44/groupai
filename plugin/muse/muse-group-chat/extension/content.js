@@ -16,7 +16,7 @@
     sendSelector: "",
     messageSelector: "",
   };
-  const EXT_VERSION = "0.8.1";
+  const EXT_VERSION = "0.8.2";
   let cfg = { ...DEFAULTS };
   const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let busy = false;
@@ -631,26 +631,37 @@
       .filter((el) => !panel.contains(el) && !el.closest("nav, aside"));
   }
 
-  function extractAudioFromWidgets(indices, forceBytes = false) {
-    if (!indices || !indices.length) return Promise.resolve({ urls: [], blobs: [] });
+  function extractAudioFromWidgets(widgetEls, forceBytes = false) {
+    if (!widgetEls || !widgetEls.length) return Promise.resolve({ urls: [], blobs: [], cacheSize: 0 });
     return new Promise((resolve) => {
       const reqId = Math.random().toString(36).slice(2);
+      const cleanup = () => {
+        for (const el of widgetEls) {
+          try { el.removeAttribute("data-muse-audio-req"); } catch {}
+        }
+      };
+      for (const el of widgetEls) {
+        try { el.setAttribute("data-muse-audio-req", reqId); } catch {}
+      }
       const timer = setTimeout(() => {
         window.removeEventListener("muse-group-chat-extract-audio-result", onRes);
-        resolve({ urls: [], blobs: [] });
+        cleanup();
+        resolve({ urls: [], blobs: [], cacheSize: 0 });
       }, 8000);
       const onRes = (ev) => {
         if (!ev.detail || ev.detail.reqId !== reqId) return;
         clearTimeout(timer);
         window.removeEventListener("muse-group-chat-extract-audio-result", onRes);
+        cleanup();
         resolve({
           urls: Array.isArray(ev.detail.urls) ? ev.detail.urls : [],
           blobs: Array.isArray(ev.detail.blobs) ? ev.detail.blobs : [],
+          cacheSize: Number(ev.detail.cacheSize || 0),
         });
       };
       window.addEventListener("muse-group-chat-extract-audio-result", onRes);
       window.dispatchEvent(new CustomEvent("muse-group-chat-extract-audio", {
-        detail: { reqId, indices, forceBytes },
+        detail: { reqId, forceBytes },
       }));
     });
   }
@@ -673,7 +684,7 @@
 
   const CROSS_ORIGIN_SKIP_PAGE_FETCH_RE = /^https?:\/\/[^/]*\.metaaivm\.com\//i;
 
-  async function captureMedia(chatRoot, beforeSrcs, sincePerfTime = 0, beforeAudioWidgetCount = 0) {
+  async function captureMedia(chatRoot, beforeSrcs, sincePerfTime = 0, beforeAudioWidgets = new Set()) {
     const candidates = [];
     const seen = new Set();
     const out = [];
@@ -684,24 +695,25 @@
       seen.add(src);
       candidates.push({ el, src, forcedKind: "" });
     }
-    // 提取本次新出现的 Muse 自定义语音组件（hatch-chat-attachment-presentation-audio）
+    // 按 DOM 节点集合差精准识别本次新出现的 Muse 语音组件（不受虚拟滚动裁掉旧消息导致数量不变的影响）
     const allDocWidgets = audioWidgetElements();
+    const freshWidgets = allDocWidgets.filter((el) => !beforeAudioWidgets.has(el));
     const debug = {
       ver: EXT_VERSION,
-      newAudioWidgets: Math.max(0, allDocWidgets.length - beforeAudioWidgetCount),
+      totalAudioWidgets: allDocWidgets.length,
+      beforeAudioWidgets: beforeAudioWidgets.size,
+      newAudioWidgets: freshWidgets.length,
       widgetUrls: [],
+      cacheSize: 0,
       captured: 0,
       bgFetched: 0,
       bgErrors: [],
       hookBlobs: 0,
     };
-    const newIndices = [];
-    if (allDocWidgets.length > beforeAudioWidgetCount) {
-      for (let i = beforeAudioWidgetCount; i < allDocWidgets.length; i++) {
-        newIndices.push(i);
-      }
-      const extracted = await extractAudioFromWidgets(newIndices, false);
+    if (freshWidgets.length > 0) {
+      const extracted = await extractAudioFromWidgets(freshWidgets, false);
       debug.widgetUrls = extracted.urls.slice(0, 5);
+      debug.cacheSize = extracted.cacheSize || 0;
       for (const b of extracted.blobs) {
         if (b && b.data_b64) {
           debug.hookBlobs++;
@@ -766,8 +778,9 @@
     }
 
     // 4. 若语音链接直连和后台 fetch 均失败（需要页面内鉴权 Token），静音点播直接截获已鉴权的响应字节
-    if (audioFailed && newIndices.length > 0 && debug.hookBlobs === 0) {
-      const forced = await extractAudioFromWidgets(newIndices, true);
+    if (audioFailed && freshWidgets.length > 0 && debug.hookBlobs === 0) {
+      const forced = await extractAudioFromWidgets(freshWidgets, true);
+      debug.cacheSize = forced.cacheSize || debug.cacheSize;
       for (const b of forced.blobs) {
         if (b && b.data_b64) {
           debug.hookBlobs++;
@@ -808,7 +821,7 @@
     const beforeMedia = new Set(
       mediaElements(chatRoot).map((el) => mediaSrcOf(el)).filter(Boolean)
     );
-    const beforeAudioWidgetCount = audioWidgetElements().length;
+    const beforeAudioWidgets = new Set(audioWidgetElements());
     const taskStartPerf = performance.now();
     const promptAnchors = buildPromptAnchors(task.prompt);
     const beforeAnchorCounts = new Map(
@@ -863,7 +876,7 @@
           reject(err);
         } else {
           try {
-            const cap = await captureMedia(chatRoot, beforeMedia, taskStartPerf, beforeAudioWidgetCount);
+            const cap = await captureMedia(chatRoot, beforeMedia, taskStartPerf, beforeAudioWidgets);
             resolve({ text: result, media: cap.items, media_debug: cap.debug });
           } catch {
             resolve({ text: result, media: [], media_debug: { ver: EXT_VERSION, err: "capture_failed" } });
@@ -919,10 +932,7 @@
             }
           }
 
-          const newAudioWidgets = Math.max(
-            0,
-            audioWidgetElements().length - beforeAudioWidgetCount
-          );
+          const newAudioWidgets = audioWidgetElements().filter((el) => !beforeAudioWidgets.has(el)).length;
           const freshMediaCount = mediaElements(chatRoot)
             .filter((el) => !beforeMedia.has(mediaSrcOf(el))).length +
             newAudioWidgets +
@@ -938,20 +948,14 @@
             } else {
               const hasHandoff = /\[\s*GROUPAI_HANDOFF\s*\]/.test(last);
               const idleMs = Date.now() - stableSince;
-              // 若非末位已完整稳定输出 [GROUPAI_HANDOFF] 超 3 秒，不被误判的 generating 拖死 18 秒
-              const stillBusyGenerating =
-                generating &&
-                idleMs < 18000 &&
-                !(needsHandoff && hasHandoff && idleMs >= 3000);
-              if (stillBusyGenerating) {
+              // 只要停止按钮仍在（可能在正文/handoff 后继续调用 TTS 生成语音），完整等待生成结束（上限 20s 防死等）
+              if (generating && idleMs < 20000) {
                 setStatus(`${cfg.role} 仍在生成/调用工具中（${last.length} 字）…`);
               } else if (needsHandoff && !hasHandoff) {
                 // FIRST/MIDDLE 必须等到 [GROUPAI_HANDOFF] 才允许交棒，持续监听直到出现或全局超时/手动中断
                 setStatus(`${cfg.role} 已收到 ${last.length} 字，等待 [GROUPAI_HANDOFF]…`);
               } else {
-                const requiredStableMs = needsHandoff
-                  ? 1800
-                  : (mayGenerateMedia ? (freshMediaCount > 0 ? 2000 : 3500) : 2000);
+                const requiredStableMs = needsHandoff ? 2500 : (mayGenerateMedia ? 3500 : 2500);
                 if (idleMs >= requiredStableMs) {
                   finish(last, null);
                 }
