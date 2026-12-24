@@ -17,10 +17,6 @@ Model:
     each prompt carries participants/queue/identity, earlier speeches and
     the parsed [GROUPAI_HANDOFF] fields (task_plan, prev_turns, handoff,
     prompt_parts, shared_snapshot). Handoff is stripped from the timeline.
-  - Member/authorization gates: shared/member.md (next to this repo, or
-    --member-file) registers authorized users and collaborating Agents.
-    Only roster Agents may register/be targeted; only an authorized user
-    may start a round. No readable roster -> no round (skill prerequisite).
   - Single target = single chat (no serial relay). A parallel marker
     (#并行 / 【并行】 / #parallel) dispatches everyone at once, no handoff.
   - A timed-out member is skipped; the next prompt carries the updated
@@ -52,46 +48,7 @@ MENTION_RE = re.compile(r"@([A-Za-z0-9_\-一-鿿]+)")
 PARALLEL_RE = re.compile(r"#并行|【并行】|#parallel", re.IGNORECASE)
 HANDOFF_FIELDS = ("participants", "queue", "user_msg", "task_plan",
                   "prev_turns", "handoff", "prompt_parts", "shared_snapshot")
-CONFIG = {"user": "Haoze", "member_file": None}
-ROSTER = {"users": [], "agents": [], "loaded": False}
-
-
-def load_roster(path=None):
-    """Parse shared/member.md: authorized users + collaborating Agents."""
-    candidates = [path] if path else [
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
-                     "shared", "member.md"),
-        os.path.join(os.getcwd(), "shared", "member.md")]
-    for cand in candidates:
-        if cand and os.path.isfile(cand):
-            text = open(cand, encoding="utf-8").read()
-            break
-    else:
-        ROSTER.update(users=[], agents=[], loaded=False)
-        return ROSTER
-    users, agents, section = [], [], None
-    for line in text.splitlines():
-        if line.startswith("## "):
-            section = line[3:].strip()
-            continue
-        if section == "授权用户":
-            m = re.search(r"称呼[^：:]*[：:]\s*`?([^`\[\]]+?)`?\s*$", line)
-            if m and "用户名" not in m.group(1):
-                users.append(m.group(1).strip())
-        elif section == "协作 Agent 列表" and line.startswith("|"):
-            cells = [c.strip().strip("`") for c in line.strip("|").split("|")]
-            if cells and cells[0] and cells[0] not in ("Agent 标识",) \
-                    and not set(cells[0]) <= set("-: "):
-                agents.append(cells[0])
-    ROSTER.update(users=users, agents=agents, loaded=bool(agents))
-    return ROSTER
-
-
-def roster_agent(name):
-    for a in ROSTER["agents"]:
-        if a.lower() == name.lower():
-            return a
-    return None
+CONFIG = {"user": "Haoze"}
 
 
 class Room:
@@ -115,13 +72,9 @@ class Room:
         return ev
 
     def register(self, role):
-        canon = roster_agent(role)
-        if canon is None:
-            return False
         with self.lock:
-            self.online[canon] = time.time()
-            self.known[canon.lower()] = canon
-        return True
+            self.online[role] = time.time()
+            self.known[role.lower()] = role
 
     def online_roles(self):
         now = time.time()
@@ -152,9 +105,7 @@ class Room:
                     self.pending[role].remove(task)
 
     def next_task(self, role):
-        if not self.register(role):
-            return None
-        role = roster_agent(role)
+        self.register(role)
         with self.lock:
             if self.pending[role]:
                 return self.pending[role].pop(0)
@@ -311,28 +262,11 @@ def orchestrate(user_text):
     if not text:
         return
     ROOM.emit(CONFIG["user"], text)
-    load_roster(CONFIG["member_file"])
-    if not ROSTER["loaded"]:
-        ROOM.emit("系统", "共享成员名单（shared/member.md）不可读或未填写"
-                          "协作 Agent 列表，成员/授权门控无法核对，本轮不启动。")
-        return
-    if ROSTER["users"] and CONFIG["user"] not in ROSTER["users"]:
-        ROOM.emit("系统", f"{CONFIG['user']} 不在共享成员名单的授权用户中，"
-                          "授权门控未通过，本轮不启动。")
-        return
     mentioned, cleaned = parse_mentions(text)
-    targets, rejected = [], []
-    for name in mentioned:
-        canon = roster_agent(name)
-        (targets if canon else rejected).append(canon or name)
-    if rejected:
-        ROOM.emit("系统", f"{', '.join(rejected)} 不在共享成员名单的协作 "
-                          "Agent 列表内，已忽略。")
+    targets = mentioned or ROOM.online_roles()
     if not targets:
-        targets = [r for r in ROOM.online_roles() if roster_agent(r)]
-    if not targets:
-        ROOM.emit("系统", "没有名单内 Agent 在线：先在各账号的旁路聊天里打开"
-                          "群聊面板，或在消息里 @ 名单内的 Agent。")
+        ROOM.emit("系统", "没有 Agent 在线：先在各账号的旁路聊天里打开"
+                          "群聊面板，或在消息里 @ 具体的 Agent。")
         return
     if PARALLEL_RE.search(text):
         ROOM.emit("系统", f"并行豁免：{', '.join(targets)} 各自独立执行。")
@@ -511,17 +445,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--user", default="Haoze",
-                    help="发起用户称呼，须在共享成员名单授权用户中")
-    ap.add_argument("--member-file", default=None,
-                    help="共享成员名单路径（默认 shared/member.md）")
+                    help="发起用户称呼（时间线显示名）")
     args = ap.parse_args()
     CONFIG["user"] = args.user
-    CONFIG["member_file"] = args.member_file
-    load_roster(args.member_file)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"多人群聊中继已启动: http://127.0.0.1:{args.port}")
-    print(f"共享成员名单: 授权用户 {ROSTER['users']}，协作 Agent {ROSTER['agents']}")
-    print("每个 Muse 账号一个 Chrome Profile 装插件，角色名须与名单 Agent 标识一致，"
+    print("每个 Muse 账号一个 Chrome Profile 装插件，角色名各不相同，"
           "并在各自新建的旁路聊天里绑定房间。")
     server.serve_forever()
 

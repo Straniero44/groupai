@@ -22,8 +22,7 @@ groupai/
 │   └── muse/                      # Muse 专用插件
 │       └── muse-group-chat/       # 多人群聊插件（形态 A 编排器中继：浏览器扩展 + 本地中继，见其 README）
 │           ├── extension/         # Chrome MV3 扩展（群聊面板 + 旁路聊天绑定 + 媒体抓取）
-│           ├── relay/             # 本地中继 relay.py（名单门控 / 串行投递 / 接力剥离 / 媒体接收）
-│           ├── shared/            # 插件自带共享成员名单（与根目录 shared/ 模板同构）
+│           ├── relay/             # 本地中继 relay.py（串行投递 / 接力剥离 / 媒体接收）
 │           └── tests/             # 自测 smoke_test.py（假 Agent 客户端，无需浏览器）
 └── shared/                        # 共享数据模板
     ├── member.md                  # 授权用户、协作 Agent 列表与生图特征参考
@@ -66,15 +65,13 @@ python3 plugin/muse/muse-group-chat/relay/relay.py --user <你的称呼>
 
 # 可选参数
 #   --port 8765                                  中继端口（默认 8765）
-#   --member-file plugin/muse/muse-group-chat/shared/member.md
-#                                                共享成员名单路径（默认即此文件）
 ```
 
 中继启动后，每个 Agent 一个 Chrome Profile（各登一个 Muse 账号）安装浏览器扩展：打开 `chrome://extensions`，开启「开发者模式」，「加载已解压的扩展程序」选 `plugin/muse/muse-group-chat/extension/`。安装完成后在扩展选项页填写配置，下方各项均为默认值，按需微调即可：
 
 ```json5
 {
-  "role": "agent_a",                       // 本机 Agent 角色名，须与共享成员名单的 Agent 标识一致
+  "role": "agent_a",                       // 本机 Agent 角色名（@ 时用的名字）
   "relay": "http://127.0.0.1:8765",     // 本地中继地址
   "sideChatUrl": "",                    // 绑定的旁路聊天 URL（点面板「绑定旁路」自动填入）
   "composerSelector": "",               // 输入框选择器（留空自动识别，识别不到用面板「校准」点选）
@@ -87,7 +84,7 @@ python3 plugin/muse/muse-group-chat/relay/relay.py --user <你的称呼>
 
 - `@agent_a` 只问 agent_a（单聊，不触发串行接力）；
 - `@agent_a @agent_b` 一起问，中继随机排 Agent 列表后串行接力；
-- 不 @ 任何人，全部在线的名单内 Agent 进场；
+- 不 @ 任何人，全部在线 Agent 进场；
 - 带 `#并行` / `【并行】` / `#parallel`，全员各自独立并行执行。
 
 > 运行本地自测验证中继逻辑：`python3 plugin/muse/muse-group-chat/tests/smoke_test.py`

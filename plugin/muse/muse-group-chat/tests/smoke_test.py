@@ -76,14 +76,8 @@ def bot_list_of(prompt):
 
 
 def main():
-    member = ROOT / "tests" / "member-test.md"
-    member.write_text("# 名单\n\n## 授权用户\n\n- **称呼**：`Haoze`\n\n"
-                      "## 协作 Agent 列表\n\n| Agent 标识 | 备注 |\n|---|---|\n"
-                      + "".join(f"| `{r}` |  |\n" for r in BOTS),
-                      encoding="utf-8")
     proc = subprocess.Popen(
-        [sys.executable, str(ROOT / "relay" / "relay.py"), "--port", "18765",
-         "--member-file", str(member)])
+        [sys.executable, str(ROOT / "relay" / "relay.py"), "--port", "18765"])
     bots = {r: FakeBot(r) for r in BOTS}
     try:
         for _ in range(50):
@@ -141,12 +135,12 @@ def main():
         assert bots[first].tasks[-1]["queue"] == lists[0][1:]
         assert "身份: LAST" in bots[last].tasks[-1]["prompt"]
 
-        # 4) roster gate: unknown Agent ignored; parallel marker bypasses serial
-        req("POST", "/message", {"text": "@Eve @Anne 在吗"})
-        wait_timeline(12 + 3)  # Haoze, 系统（忽略 Eve), Anne
+        # 4) single @ again + parallel marker bypasses serial
+        req("POST", "/message", {"text": "@Anne 在吗"})
+        wait_timeline(12 + 2)  # Haoze, Anne
         assert "单聊规则" in bots["Anne"].tasks[-1]["prompt"]
         req("POST", "/message", {"text": "@Anne @April #并行 各说一句"})
-        tl = wait_timeline(15 + 4)  # Haoze, 系统, reply, reply
+        tl = wait_timeline(14 + 4)  # Haoze, 系统, reply, reply
         assert "并行豁免" in bots["Anne"].tasks[-1]["prompt"]
         assert all("GROUPAI_HANDOFF" not in e["text"] for e in tl), tl
         # 5) media: April's image saved by relay and served back
@@ -156,7 +150,7 @@ def main():
         with urllib.request.urlopen(BASE + url, timeout=10) as resp:
             assert resp.status == 200 and resp.read() == b"\x89PNG-fake"
         print("smoke test OK: single-@, multi-@ list/initiator/identity/queue, "
-              "4 bots, roster gate, parallel exemption, media relay")
+              "4 bots, parallel exemption, media relay")
         print("last bot list (random order):", lists[0])
     finally:
         for b in bots.values():
