@@ -399,6 +399,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+        elif u.path == "/heartbeat":
+            role = (qs.get("role") or [""])[0].strip()
+            if not role:
+                return self._json({"error": "role required"}, 400)
+            ROOM.register(role)
+            self._json({"ok": True})
         elif u.path == "/next-task":
             role = (qs.get("role") or [""])[0].strip()
             if not role:

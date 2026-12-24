@@ -375,6 +375,14 @@
       applySize(loaded.panelW, loaded.panelH);
     $(".tr-role").textContent = "本机 Agent：" + cfg.role;
     connectEvents();
+    // 心跳独立于任务轮询：执行任务期间也保持在线，不再显示掉线
+    const heartbeat = () => {
+      if (onSideChat())
+        fetch(`${cfg.relay}/heartbeat?role=${encodeURIComponent(cfg.role)}`)
+          .catch(() => {});
+    };
+    heartbeat();
+    setInterval(heartbeat, 3000);
     pollTasks();
     refreshBots();
     setInterval(refreshBots, 3000);
