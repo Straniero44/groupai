@@ -18,7 +18,7 @@
 
   // ---------- 面板 UI ----------
   const panel = document.createElement("div");
-  panel.id = "three-room-panel";
+  panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
     <div class="tr-head"><span>多人群聊</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的房间旁路聊天">绑定旁路</button>
