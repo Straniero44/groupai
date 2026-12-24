@@ -55,6 +55,7 @@ from urllib.parse import parse_qs, urlparse
 REPLY_TIMEOUT = 240  # seconds to wait for one Muse reply
 ONLINE_WINDOW = 70   # seconds since last poll to count as online (tolerates background throttling)
 FORGET_AFTER = 120   # seconds offline before a role is forgotten entirely
+DISCONNECT_ABORT_GRACE = 8  # seconds after SSE drop before aborting in-flight task
 MENTION_RE = re.compile(r"@([A-Za-z0-9_\-\u4e00-\u9fff]+)")
 PARALLEL_RE = re.compile(r"#并行|【并行】|#parallel", re.IGNORECASE)
 HANDOFF_FIELDS = ("participants", "queue", "user_msg", "task_plan",
@@ -73,10 +74,11 @@ class Room:
         self.subscribers = []                    # [queue.Queue]
         self.pending = defaultdict(list)         # role -> [task]
         self.replies = {}                        # task_id -> queue.Queue
+        self.in_flight = {}                      # role -> {task_id, client_id}
         self.online = {}                         # role -> last poll ts
         self.known = {}                          # lower name -> canonical role
         self.status = {}                         # role -> {detail, ts} (live busy status)
-        self.task_streams = defaultdict(list)    # role -> [queue.Queue] (SSE subscribers)
+        self.task_streams = defaultdict(list)    # role -> [(queue.Queue, client_id)]
         self.turn_queue = queue.Queue()          # FIFO serial turn queue
         self._worker_started = False
 
@@ -164,7 +166,7 @@ class Room:
         with self.lock:
             self.replies[task_id] = q
             self.pending[role].append(task)
-            streams = list(self.task_streams.get(role, []))
+            streams = [sq for sq, _ in self.task_streams.get(role, [])]
         self.set_status(role, f"等待 {role} 接单…")
         for sq in streams:
             sq.put("wakeup")
@@ -178,21 +180,55 @@ class Room:
                 self.replies.pop(task_id, None)
                 if task in self.pending[role]:
                     self.pending[role].remove(task)
+                cur = self.in_flight.get(role)
+                if cur and cur.get("task_id") == task_id:
+                    self.in_flight.pop(role, None)
 
-    def subscribe_tasks(self, role):
+    def abort_in_flight(self, role, reason, expected_client_id=None, expected_task_id=None):
+        """Immediately fail an in-flight task when its browser tab refreshes, unbinds, or disconnects."""
+        role = self.canonical(role)
+        q = None
+        with self.lock:
+            cur = self.in_flight.get(role)
+            if not cur:
+                return False
+            if expected_client_id is not None and cur.get("client_id") != expected_client_id:
+                return False
+            if expected_task_id is not None and cur.get("task_id") != expected_task_id:
+                return False
+            task_id = cur["task_id"]
+            q = self.replies.get(task_id)
+            self.in_flight.pop(role, None)
+        if q:
+            q.put({"error": reason, "text": "", "media": []})
+            return True
+        return False
+
+    def subscribe_tasks(self, role, client_id=""):
         q = queue.Queue()
+        abort_reason = None
+        abort_tid = None
         with self.lock:
             self.register(role)
-            self.task_streams[role].append(q)
+            # If a NEW page instance (different client_id) connects while an older page held an in-flight task,
+            # the old page was refreshed/replaced and will never deliver its reply -> abort immediately.
+            cur = self.in_flight.get(role)
+            if client_id and cur and cur.get("client_id") and cur["client_id"] != client_id:
+                abort_tid = cur["task_id"]
+                abort_reason = "页面已刷新，旧任务已中断"
+            self.task_streams[role].append((q, client_id))
             if self.pending[role]:
                 q.put("wakeup")
+        if abort_tid:
+            self.abort_in_flight(role, abort_reason, expected_task_id=abort_tid)
         return q
 
-    def unsubscribe_tasks(self, role, q):
+    def unsubscribe_tasks(self, role, q, client_id=""):
+        watch_tid = None
         with self.lock:
             streams = self.task_streams.get(role)
-            if streams and q in streams:
-                streams.remove(q)
+            if streams:
+                streams[:] = [(sq, cid) for sq, cid in streams if sq is not q]
             if streams is not None and not streams:
                 self.task_streams.pop(role, None)
                 # SSE 长连接断开后只留 4 秒重连宽限，避免关窗后假在线 70 秒
@@ -200,17 +236,58 @@ class Room:
                     self.online[role] = min(
                         self.online[role], time.time() - ONLINE_WINDOW + 4
                     )
+            # If the disconnected client owned an in-flight task and has no remaining active stream,
+            # schedule a short grace watchdog so browser crashes don't stall for 240s.
+            cur = self.in_flight.get(role)
+            still_has_client = any(
+                cid == client_id for _, cid in self.task_streams.get(role, [])
+            ) if client_id else bool(self.task_streams.get(role))
+            if cur and not still_has_client and (not client_id or cur.get("client_id") == client_id):
+                watch_tid = cur["task_id"]
+        if watch_tid:
+            def _watchdog():
+                time.sleep(DISCONNECT_ABORT_GRACE)
+                with self.lock:
+                    reconnected = any(
+                        cid == client_id for _, cid in self.task_streams.get(role, [])
+                    ) if client_id else bool(self.task_streams.get(role))
+                if not reconnected:
+                    self.abort_in_flight(
+                        role,
+                        f"浏览器连接断开超过 {DISCONNECT_ABORT_GRACE} 秒，任务中断",
+                        expected_task_id=watch_tid,
+                    )
+            threading.Thread(target=_watchdog, daemon=True).start()
 
-    def mark_offline(self, role):
+    def mark_offline(self, role, client_id=""):
         role = self.canonical(role)
         with self.lock:
+            if client_id:
+                streams = self.task_streams.get(role)
+                if streams:
+                    streams[:] = [(sq, cid) for sq, cid in streams if cid != client_id]
+                    if not streams:
+                        self.task_streams.pop(role, None)
             if not self.task_streams.get(role) and role in self.online:
                 self.online[role] = 0
+        self.abort_in_flight(
+            role,
+            "浏览器页面已关闭/刷新或解绑，任务中断",
+            expected_client_id=client_id if client_id else None,
+        )
 
-    def next_task(self, role):
+    def next_task(self, role, client_id=""):
         self.register(role)
+        abort_tid = None
         with self.lock:
+            cur = self.in_flight.get(role)
+            if client_id and cur and cur.get("client_id") and cur["client_id"] != client_id:
+                abort_tid = cur["task_id"]
             task = self.pending[role].pop(0) if self.pending[role] else None
+            if task:
+                self.in_flight[role] = {"task_id": task["task_id"], "client_id": client_id}
+        if abort_tid:
+            self.abort_in_flight(role, "页面已刷新，旧任务已中断", expected_task_id=abort_tid)
         if task:
             self.set_status(role, f"{role} 正在填入消息并发送…")
         return task
@@ -670,19 +747,22 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
         elif u.path == "/offline":
             role = (qs.get("role") or [""])[0].strip()
+            client_id = (qs.get("client_id") or [""])[0].strip()
             if role:
-                ROOM.mark_offline(role)
+                ROOM.mark_offline(role, client_id=client_id)
             self._json({"ok": True})
         elif u.path == "/next-task":
             role = (qs.get("role") or [""])[0].strip()
+            client_id = (qs.get("client_id") or [""])[0].strip()
             if not role:
                 return self._json({"error": "role required"}, 400)
-            self._json({"task": ROOM.next_task(role)})
+            self._json({"task": ROOM.next_task(role, client_id=client_id)})
         elif u.path == "/task-stream":
             role = (qs.get("role") or [""])[0].strip()
+            client_id = (qs.get("client_id") or [""])[0].strip()
             if not role:
                 return self._json({"error": "role required"}, 400)
-            q = ROOM.subscribe_tasks(role)
+            q = ROOM.subscribe_tasks(role, client_id=client_id)
             self.send_response(200)
             self._cors()
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -703,7 +783,7 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 pass
             finally:
-                ROOM.unsubscribe_tasks(role, q)
+                ROOM.unsubscribe_tasks(role, q, client_id=client_id)
         elif u.path == "/events":
             q = queue.Queue()
             with ROOM.lock:
@@ -766,8 +846,9 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/offline":
             qs = parse_qs(u.query)
             role = str(data.get("role", "") or (qs.get("role") or [""])[0]).strip()
+            client_id = str(data.get("client_id", "") or (qs.get("client_id") or [""])[0]).strip()
             if role:
-                ROOM.mark_offline(role)
+                ROOM.mark_offline(role, client_id=client_id)
             self._json({"ok": True})
         else:
             self._json({"error": "not found"}, 404)

@@ -258,8 +258,46 @@ def main():
         except urllib.error.HTTPError as e:
             assert e.code == 403, e.code
 
-        print("ALL 9 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
-              "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS")
+        # 10) page refresh / disconnect immediately aborts in-flight task (no 240s freeze!)
+        # 10a: explicit /offline while task is in-flight
+        bots["agent_d"].stop_flag = True
+        time.sleep(0.2)
+        base_len = len(req("GET", "/state")["timeline"])
+        # Register agent_d with client_id=page1 and claim the task without replying
+        req("GET", "/next-task?role=agent_d&client_id=page1")
+        req("POST", "/message", {"text": "@agent_d 测断连立即中止"})
+        claimed = None
+        for _ in range(30):
+            claimed = req("GET", "/next-task?role=agent_d&client_id=page1")["task"]
+            if claimed:
+                break
+            time.sleep(0.1)
+        assert claimed, "agent_d must claim the task"
+        t_abort = time.time()
+        req("POST", "/offline?role=agent_d&client_id=page1", {})
+        tl = wait_timeline(base_len + 2, timeout=5)  # 用户 + 系统(执行出错/中断)
+        assert time.time() - t_abort < 5, "In-flight task must abort immediately on /offline"
+        assert any("中断" in e["text"] for e in tl[base_len:] if e["kind"] == "system"), tl[base_len:]
+
+        # 10b: silent page refresh (new client_id=page2 calls /next-task while page1 task in-flight)
+        base_len = len(req("GET", "/state")["timeline"])
+        req("GET", "/next-task?role=agent_d&client_id=page1")
+        req("POST", "/message", {"text": "@agent_d 测静默刷新中断"})
+        claimed2 = None
+        for _ in range(30):
+            claimed2 = req("GET", "/next-task?role=agent_d&client_id=page1")["task"]
+            if claimed2:
+                break
+            time.sleep(0.1)
+        assert claimed2, "agent_d must claim task 2"
+        t_ref = time.time()
+        req("GET", "/next-task?role=agent_d&client_id=page2")
+        tl = wait_timeline(base_len + 2, timeout=5)
+        assert time.time() - t_ref < 5, "In-flight task must abort immediately on page refresh (new client_id)"
+        assert any("刷新" in e["text"] for e in tl[base_len:] if e["kind"] == "system"), tl[base_len:]
+
+        print("ALL 10 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+              "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, refresh/disconnect abort")
     finally:
         for b in bots.values():
             b.stop_flag = True
