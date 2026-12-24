@@ -81,6 +81,50 @@ class Room:
         self.task_streams = defaultdict(list)    # role -> [(queue.Queue, client_id)]
         self.turn_queue = queue.Queue()          # FIFO serial turn queue
         self._worker_started = False
+        self.history_path = None                 # optional JSON file for persistent timeline
+
+    def configure_history(self, path):
+        self.history_path = path
+        if not path or not os.path.isfile(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            tl = data.get("timeline") if isinstance(data, dict) else data
+            if isinstance(tl, list):
+                with self.lock:
+                    self.timeline = [ev for ev in tl if isinstance(ev, dict) and ev.get("id")]
+        except Exception:
+            pass
+
+    def _save_history_locked(self):
+        if not self.history_path:
+            return
+        try:
+            parent = os.path.dirname(os.path.abspath(self.history_path))
+            os.makedirs(parent, exist_ok=True)
+            tmp = f"{self.history_path}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"timeline": self.timeline}, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.history_path)
+        except Exception:
+            pass
+
+    def clear_history(self, clear_media=True):
+        with self.lock:
+            self.timeline = []
+            self._save_history_locked()
+            subs = list(self.subscribers)
+        if clear_media and os.path.isdir(MEDIA_DIR):
+            for name in os.listdir(MEDIA_DIR):
+                fp = os.path.join(MEDIA_DIR, name)
+                if os.path.isfile(fp):
+                    try:
+                        os.remove(fp)
+                    except Exception:
+                        pass
+        for q in subs:
+            q.put(("reset", {}))
 
     def start_worker(self):
         with self.lock:
@@ -111,6 +155,7 @@ class Room:
               "media": media or [], "ts": int(time.time())}
         with self.lock:
             self.timeline.append(ev)
+            self._save_history_locked()
             subs = list(self.subscribers)
         for q in subs:
             q.put(("message", ev))
@@ -306,6 +351,8 @@ class Room:
 
 MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                          "media")
+DEFAULT_HISTORY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                                    "history.json")
 MEDIA_CAP = 25 * 1024 * 1024
 # Muse static 3D document/file attachment placeholder icon (rendered when agent reads/writes .md files)
 IGNORED_MEDIA_SHA256 = {
@@ -805,6 +852,8 @@ class Handler(BaseHTTPRequestHandler):
                         kind, payload = q.get(timeout=15)
                         if kind == "status":
                             self.wfile.write(f"event: status\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
+                        elif kind == "reset":
+                            self.wfile.write(b"event: reset\ndata: {}\n\n")
                         else:
                             self.wfile.write(f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
                     except queue.Empty:
@@ -849,6 +898,9 @@ class Handler(BaseHTTPRequestHandler):
             client_id = str(data.get("client_id", "") or (qs.get("client_id") or [""])[0]).strip()
             if role:
                 ROOM.mark_offline(role, client_id=client_id)
+            self._json({"ok": True})
+        elif u.path == "/reset":
+            ROOM.clear_history(clear_media=bool(data.get("clear_media", True)))
             self._json({"ok": True})
         else:
             self._json({"error": "not found"}, 404)
@@ -1025,8 +1077,14 @@ def main():
                     help="不打开独立聊天窗口（只跑中继服务）")
     ap.add_argument("--window", choices=("app", "tk"), default="app",
                     help="独立窗口模式：app（Edge/Chrome 无地址栏独立应用窗口，默认）或 tk（Tkinter 兜底）")
+    ap.add_argument("--history", default=DEFAULT_HISTORY_PATH,
+                    help="历史记录持久化文件路径（默认 ../history.json）")
+    ap.add_argument("--no-history", action="store_true",
+                    help="不读写历史记录文件（测试用）")
     args = ap.parse_args()
     CONFIG["user"] = args.user
+    if not args.no_history:
+        ROOM.configure_history(args.history)
     ROOM.start_worker()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"多人群聊中继已启动: http://127.0.0.1:{args.port}")

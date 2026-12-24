@@ -115,7 +115,7 @@ def bot_list_of(prompt):
 def main():
     proc = subprocess.Popen(
         [sys.executable, str(ROOT / "relay" / "relay.py"),
-         "--port", "18765", "--no-window"]
+         "--port", "18765", "--no-window", "--no-history"]
     )
     bots = {r: FakeBot(r) for r in BOTS}
     try:
@@ -296,8 +296,60 @@ def main():
         assert time.time() - t_ref < 5, "In-flight task must abort immediately on page refresh (new client_id)"
         assert any("刷新" in e["text"] for e in tl[base_len:] if e["kind"] == "system"), tl[base_len:]
 
-        print("ALL 10 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
-              "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, refresh/disconnect abort")
+        # 11) history persistence across restart + explicit /reset clears it
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            hist_file = str(Path(td) / "history.json")
+            p1 = subprocess.Popen(
+                [sys.executable, str(ROOT / "relay" / "relay.py"),
+                 "--port", "18766", "--no-window", "--history", hist_file]
+            )
+            try:
+                for _ in range(40):
+                    try:
+                        urllib.request.urlopen("http://127.0.0.1:18766/state", timeout=2)
+                        break
+                    except Exception:
+                        time.sleep(0.1)
+                r1 = urllib.request.Request(
+                    "http://127.0.0.1:18766/message",
+                    data=json.dumps({"text": "持久化测试消息"}).encode(),
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                urllib.request.urlopen(r1, timeout=5)
+                time.sleep(0.4)
+            finally:
+                p1.terminate()
+                p1.wait(timeout=3)
+
+            p2 = subprocess.Popen(
+                [sys.executable, str(ROOT / "relay" / "relay.py"),
+                 "--port", "18766", "--no-window", "--history", hist_file]
+            )
+            try:
+                for _ in range(40):
+                    try:
+                        st2 = json.loads(urllib.request.urlopen("http://127.0.0.1:18766/state", timeout=2).read())
+                        break
+                    except Exception:
+                        time.sleep(0.1)
+                assert any("持久化测试消息" in e["text"] for e in st2["timeline"]), st2
+                rst = urllib.request.Request(
+                    "http://127.0.0.1:18766/reset",
+                    data=json.dumps({"clear_media": False}).encode(),
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                urllib.request.urlopen(rst, timeout=5)
+                st3 = json.loads(urllib.request.urlopen("http://127.0.0.1:18766/state", timeout=2).read())
+                assert st3["timeline"] == [], st3
+            finally:
+                p2.terminate()
+                p2.wait(timeout=3)
+
+        print("ALL 11 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+              "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, refresh/disconnect abort, persistent history+reset")
     finally:
         for b in bots.values():
             b.stop_flag = True

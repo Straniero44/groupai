@@ -4,4 +4,6 @@
 .groupai_guard_state.json
 .groupai_guard_state.json.*.tmp
 plugin/muse/muse-group-chat/media/
+plugin/muse/muse-group-chat/history.json
+plugin/muse/muse-group-chat/history.json.*
 plugin/muse/muse-group-chat/extension/icons/*.png

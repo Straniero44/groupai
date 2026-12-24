@@ -134,6 +134,22 @@
     color: var(--amber);
     opacity: 0.9;
   }
+  .reset-btn {
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--muted);
+    border-radius: 999px;
+    padding: 5px 11px;
+    font-size: 12px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all .15s ease;
+  }
+  .reset-btn:hover {
+    color: #fecaca;
+    border-color: rgba(239, 68, 68, 0.5);
+    background: rgba(239, 68, 68, 0.14);
+  }
 
   /* Live agent activity bar */
   #liveBar {
@@ -401,6 +417,7 @@
   </div>
   <span id="summary" class="summary">连接中…</span>
   <div id="bots"></div>
+  <button id="resetBtn" class="reset-btn" title="手动清空全部历史对话与缓存媒体">清空历史</button>
 </header>
 
 <div id="msgs">
@@ -478,7 +495,8 @@ function clearWaitingPulse() {
 function addMsg(ev) {
   if (seen.has(ev.id)) return;
   seen.add(ev.id);
-  if (emptyHint) emptyHint.remove();
+  const curHint = document.getElementById("emptyHint");
+  if (curHint) curHint.remove();
 
   const kind = ev.kind || "agent";
   if (kind !== "system" || !/^等待\s+.+\s+回复/.test(ev.text || "")) {
@@ -586,6 +604,16 @@ es.onerror = () => {
   connText.textContent = "中继断开，正在重连…";
 };
 es.onmessage = (e) => addMsg(JSON.parse(e.data));
+es.addEventListener("reset", () => {
+  seen.clear();
+  clearWaitingPulse();
+  msgs.innerHTML = "";
+  const hint = document.createElement("div");
+  hint.id = "emptyHint";
+  hint.className = "empty-hint";
+  hint.innerHTML = '<b>已清空历史</b>点击右上角绿色在线成员可插入 <code>@名字</code>；<br>不 @ 任何人则默认让全部在线 Agent 依次串行接力，带 <code>#并行</code> 可同时并行回复。';
+  msgs.appendChild(hint);
+});
 es.addEventListener("status", (e) => {
   try {
     lastStatusMap = JSON.parse(e.data) || {};
@@ -678,6 +706,14 @@ async function send() {
 }
 
 document.getElementById("send").onclick = send;
+document.getElementById("resetBtn").onclick = async () => {
+  if (!confirm("确定清空全部群聊历史记录和已缓存的媒体吗？清空后不可恢复。")) return;
+  await fetch("/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ clear_media: true }),
+  }).catch(() => {});
+};
 document.getElementById("parallelBtn").onclick = () => {
   if (!text.value.includes("#并行")) {
     text.value = ("#并行 " + text.value).trimStart();
