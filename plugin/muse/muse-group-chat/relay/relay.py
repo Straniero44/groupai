@@ -75,6 +75,7 @@ class Room:
         self.replies = {}                        # task_id -> queue.Queue
         self.online = {}                         # role -> last poll ts
         self.known = {}                          # lower name -> canonical role
+        self.status = {}                         # role -> {detail, ts} (live busy status)
         self.task_streams = defaultdict(list)    # role -> [queue.Queue] (SSE subscribers)
         self.turn_queue = queue.Queue()          # FIFO serial turn queue
         self._worker_started = False
@@ -110,8 +111,26 @@ class Room:
             self.timeline.append(ev)
             subs = list(self.subscribers)
         for q in subs:
-            q.put(ev)
+            q.put(("message", ev))
         return ev
+
+    def set_status(self, role, detail=""):
+        role = self.canonical(role)
+        with self.lock:
+            if detail:
+                prev = self.status.get(role)
+                started = prev["started_at"] if prev else int(time.time())
+                self.status[role] = {
+                    "detail": str(detail),
+                    "started_at": started,
+                    "ts": int(time.time()),
+                }
+            else:
+                self.status.pop(role, None)
+            snapshot = dict(self.status)
+            subs = list(self.subscribers)
+        for q in subs:
+            q.put(("status", snapshot))
 
     def register(self, role):
         with self.lock:
@@ -146,6 +165,7 @@ class Room:
             self.replies[task_id] = q
             self.pending[role].append(task)
             streams = list(self.task_streams.get(role, []))
+        self.set_status(role, f"等待 {role} 接单…")
         for sq in streams:
             sq.put("wakeup")
         try:
@@ -153,6 +173,7 @@ class Room:
         except queue.Empty:
             return None
         finally:
+            self.set_status(role, "")
             with self.lock:
                 self.replies.pop(task_id, None)
                 if task in self.pending[role]:
@@ -178,9 +199,10 @@ class Room:
     def next_task(self, role):
         self.register(role)
         with self.lock:
-            if self.pending[role]:
-                return self.pending[role].pop(0)
-        return None
+            task = self.pending[role].pop(0) if self.pending[role] else None
+        if task:
+            self.set_status(role, f"{role} 正在填入消息并发送…")
+        return task
 
     def deliver_reply(self, task_id, text="", media=None, error=None):
         with self.lock:
@@ -612,8 +634,9 @@ class Handler(BaseHTTPRequestHandler):
                 ROOM.prune()
                 online = {r: bool(ROOM.task_streams.get(r)) or (now - ts < ONLINE_WINDOW)
                           for r, ts in ROOM.online.items()}
+                status = dict(ROOM.status)
             self._json({"timeline": ROOM.timeline, "online": online,
-                        "bots": sorted(online)})
+                        "status": status, "bots": sorted(online)})
         elif u.path.startswith("/media/"):
             name = os.path.basename(u.path)
             fpath = os.path.join(MEDIA_DIR, name)
@@ -670,6 +693,7 @@ class Handler(BaseHTTPRequestHandler):
             with ROOM.lock:
                 ROOM.subscribers.append(q)
                 backlog = list(ROOM.timeline)
+                cur_status = dict(ROOM.status)
             self.send_response(200)
             self._cors()
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -678,11 +702,15 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 for ev in backlog:
                     self.wfile.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode())
+                self.wfile.write(f"event: status\ndata: {json.dumps(cur_status, ensure_ascii=False)}\n\n".encode())
                 self.wfile.flush()
                 while True:
                     try:
-                        ev = q.get(timeout=15)
-                        self.wfile.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode())
+                        kind, payload = q.get(timeout=15)
+                        if kind == "status":
+                            self.wfile.write(f"event: status\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
+                        else:
+                            self.wfile.write(f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
                     except queue.Empty:
                         self.wfile.write(b": ping\n\n")
                     self.wfile.flush()
@@ -713,6 +741,12 @@ class Handler(BaseHTTPRequestHandler):
                                     data.get("media") or [],
                                     error=data.get("error"))
             self._json({"ok": ok})
+        elif u.path == "/status":
+            role = str(data.get("role", "")).strip()
+            if not role:
+                return self._json({"error": "role required"}, 400)
+            ROOM.set_status(role, str(data.get("detail", "")).strip())
+            self._json({"ok": True})
         else:
             self._json({"error": "not found"}, 404)
 

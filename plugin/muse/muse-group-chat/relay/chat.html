@@ -118,11 +118,47 @@
     box-shadow: 0 0 7px rgba(34, 197, 94, 0.85);
   }
   .chip.on .state-tag { color: #86efac; }
+  .chip.busy {
+    color: #eff6ff;
+    background: rgba(59, 130, 246, 0.22);
+    border-color: rgba(96, 165, 250, 0.7);
+  }
+  .chip.busy .dot {
+    background: #60a5fa;
+    box-shadow: 0 0 8px rgba(96, 165, 250, 0.9);
+    animation: pulse 1.1s infinite;
+  }
+  .chip.busy .state-tag { color: #93c5fd; font-weight: 600; }
   .empty-bots {
     font-size: 12px;
     color: var(--amber);
     opacity: 0.9;
   }
+
+  /* Live agent activity bar */
+  #liveBar {
+    display: none;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 18px;
+    background: rgba(59, 130, 246, 0.12);
+    border-top: 1px solid rgba(59, 130, 246, 0.28);
+    color: #bfdbfe;
+    font-size: 12.5px;
+    user-select: none;
+  }
+  #liveBar.active { display: flex; }
+  #liveBar .pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #60a5fa;
+    box-shadow: 0 0 8px rgba(96, 165, 250, 0.85);
+    animation: pulse 1.1s infinite;
+    flex-shrink: 0;
+  }
+  #liveBar .live-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #liveBar .live-elapsed { color: #93c5fd; font-variant-numeric: tabular-nums; font-size: 12px; }
 
   /* Timeline */
   #msgs {
@@ -375,6 +411,12 @@
   </div>
 </div>
 
+<div id="liveBar">
+  <span class="pulse"></span>
+  <span id="liveText" class="live-text"></span>
+  <span id="liveElapsed" class="live-elapsed"></span>
+</div>
+
 <footer>
   <div class="composer-box">
     <textarea id="text" rows="2" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"></textarea>
@@ -401,8 +443,13 @@ const connDot = document.getElementById("connDot");
 const connText = document.getElementById("connText");
 const lightbox = document.getElementById("lightbox");
 const lightboxImg = document.getElementById("lightboxImg");
+const liveBar = document.getElementById("liveBar");
+const liveText = document.getElementById("liveText");
+const liveElapsed = document.getElementById("liveElapsed");
 const seen = new Set();
 let activeWaitPill = null;
+let lastOnlineMap = {};
+let lastStatusMap = {};
 
 connText.textContent = location.host || "127.0.0.1";
 lightbox.onclick = () => lightbox.classList.remove("open");
@@ -539,37 +586,75 @@ es.onerror = () => {
   connText.textContent = "中继断开，正在重连…";
 };
 es.onmessage = (e) => addMsg(JSON.parse(e.data));
+es.addEventListener("status", (e) => {
+  try {
+    lastStatusMap = JSON.parse(e.data) || {};
+    renderLiveStatus();
+    renderBots();
+  } catch {}
+});
+
+function renderLiveStatus() {
+  const entries = Object.entries(lastStatusMap || {});
+  if (!entries.length) {
+    liveBar.classList.remove("active");
+    return;
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const parts = entries.map(([role, info]) => (info && info.detail) || `${role} 正在回复…`);
+  const earliest = Math.min(...entries.map(([, info]) => (info && info.started_at) || nowSec));
+  const elapsed = Math.max(0, nowSec - earliest);
+  liveText.textContent = parts.join("  |  ");
+  liveElapsed.textContent = `${elapsed}s`;
+  liveBar.classList.add("active");
+}
+
+function renderBots() {
+  const entries = Object.entries(lastOnlineMap || {}).sort(
+    (a, b) => Number(b[1]) - Number(a[1]) || a[0].localeCompare(b[0])
+  );
+  const onlineCount = entries.filter(([, on]) => on).length;
+  const busyCount = Object.keys(lastStatusMap || {}).length;
+  summary.textContent = busyCount > 0
+    ? `${onlineCount}/${entries.length} 在线 · ${busyCount} 回复中`
+    : (onlineCount > 0 ? `${onlineCount}/${entries.length} 在线` : "0 在线");
+  summary.className = "summary" + (onlineCount > 0 ? " has-online" : "");
+
+  bots.innerHTML = "";
+  if (!entries.length) {
+    const empty = document.createElement("span");
+    empty.className = "empty-bots";
+    empty.textContent = "暂无 Agent 在线（请在 Muse 旁路页面绑定）";
+    bots.appendChild(empty);
+    return;
+  }
+  for (const [name, on] of entries) {
+    const busyInfo = lastStatusMap && lastStatusMap[name];
+    const chip = document.createElement("button");
+    chip.className = "chip" + (busyInfo ? " busy" : on ? " on" : "");
+    chip.title = busyInfo
+      ? busyInfo.detail
+      : (on ? `在线，点击插入 @${name}` : `${name} 当前离线（旁路页面未打开或未绑定）`);
+    const tag = busyInfo ? "回复中…" : (on ? "在线" : "离线");
+    chip.innerHTML = `<span class="dot"></span><span>@${name}</span><span class="state-tag">${tag}</span>`;
+    chip.onclick = () => {
+      const cur = text.value;
+      const prefix = cur && !cur.endsWith(" ") ? cur + " " : cur;
+      text.value = prefix + "@" + name + " ";
+      text.focus();
+    };
+    bots.appendChild(chip);
+  }
+}
 
 async function refreshBots() {
   try {
-    const { online } = await (await fetch("/state")).json();
+    const data = await (await fetch("/state")).json();
     connDot.className = "conn-dot ok";
-    const entries = Object.entries(online || {}).sort((a, b) => Number(b[1]) - Number(a[1]) || a[0].localeCompare(b[0]));
-    const onlineCount = entries.filter(([, on]) => on).length;
-    summary.textContent = onlineCount > 0 ? `${onlineCount}/${entries.length} 在线` : "0 在线";
-    summary.className = "summary" + (onlineCount > 0 ? " has-online" : "");
-
-    bots.innerHTML = "";
-    if (!entries.length) {
-      const empty = document.createElement("span");
-      empty.className = "empty-bots";
-      empty.textContent = "暂无 Agent 在线（请在 Muse 旁路页面绑定）";
-      bots.appendChild(empty);
-      return;
-    }
-    for (const [name, on] of entries) {
-      const chip = document.createElement("button");
-      chip.className = "chip" + (on ? " on" : "");
-      chip.title = on ? `在线，点击插入 @${name}` : `${name} 当前离线（旁路页面未打开或未绑定）`;
-      chip.innerHTML = `<span class="dot"></span><span>@${name}</span><span class="state-tag">${on ? "在线" : "离线"}</span>`;
-      chip.onclick = () => {
-        const cur = text.value;
-        const prefix = cur && !cur.endsWith(" ") ? cur + " " : cur;
-        text.value = prefix + "@" + name + " ";
-        text.focus();
-      };
-      bots.appendChild(chip);
-    }
+    lastOnlineMap = data.online || {};
+    if (data.status) lastStatusMap = data.status;
+    renderLiveStatus();
+    renderBots();
   } catch {
     connDot.className = "conn-dot err";
     summary.textContent = "未连接";
@@ -578,6 +663,7 @@ async function refreshBots() {
 }
 refreshBots();
 setInterval(refreshBots, 2000);
+setInterval(renderLiveStatus, 1000);
 
 async function send() {
   const t = text.value.trim();

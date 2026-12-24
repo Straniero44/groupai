@@ -26,7 +26,7 @@
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
-    <div class="tr-head"><span>多人群聊 v0.6.3</span><span class="tr-role"></span>
+    <div class="tr-head"><span>多人群聊 v0.6.4</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
       <button class="tr-cal" title="校准输入框">校准</button>
@@ -38,7 +38,27 @@
 
   $(".tr-toggle").onclick = () => panel.classList.toggle("tr-collapsed");
 
-  function setStatus(t) { statusEl.textContent = t; }
+  let lastReportedStatus = "";
+  let lastReportTs = 0;
+
+  function reportStatusToRelay(text) {
+    if (!cfg.role || !cfg.relay) return;
+    const now = Date.now();
+    if (text === lastReportedStatus && now - lastReportTs < 4000) return;
+    if (text && now - lastReportTs < 800) return;
+    lastReportedStatus = text;
+    lastReportTs = now;
+    fetch(cfg.relay + "/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role: cfg.role, detail: text }),
+    }).catch(() => {});
+  }
+
+  function setStatus(t) {
+    statusEl.textContent = t;
+    if (busy) reportStatusToRelay(t);
+  }
 
   // ---------- 旁路聊天绑定（不用主聊天） ----------
   function sameChat(urlA, urlB) {
