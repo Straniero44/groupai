@@ -20,6 +20,7 @@
   const panel = document.createElement("div");
   panel.id = "muse-group-chat-panel";
   panel.innerHTML = `
+    <div class="tr-resize" title="拖动调整大小，双击恢复默认"></div>
     <div class="tr-head"><span>多人群聊</span><span class="tr-role"></span>
       <button class="tr-bind" title="把当前聊天绑定为本 Agent 的群聊旁路聊天">绑定旁路</button>
       <button class="tr-unbind" title="清除当前旁路绑定">解绑</button>
@@ -40,6 +41,32 @@
         inputEl = $(".tr-input textarea"), botsEl = $(".tr-bots");
 
   $(".tr-toggle").onclick = () => panel.classList.toggle("tr-collapsed");
+
+  // ---------- 面板大小：拖左上角调整，记住尺寸，双击恢复默认 ----------
+  const DEFAULT_W = 420, DEFAULT_H = 560;
+  function applySize(w, h) {
+    panel.style.width = Math.max(300, Math.min(w, innerWidth * 0.96)) + "px";
+    panel.style.height = Math.max(320, Math.min(h, innerHeight * 0.92)) + "px";
+  }
+  $(".tr-resize").addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    const x0 = e.clientX, y0 = e.clientY,
+          w0 = panel.offsetWidth, h0 = panel.offsetHeight;
+    const move = (ev) => applySize(w0 + (x0 - ev.clientX),
+                                   h0 + (y0 - ev.clientY));
+    const up = () => {
+      removeEventListener("mousemove", move);
+      removeEventListener("mouseup", up);
+      chrome.storage.local.set({ panelW: panel.offsetWidth,
+                                 panelH: panel.offsetHeight });
+    };
+    addEventListener("mousemove", move);
+    addEventListener("mouseup", up);
+  });
+  $(".tr-resize").addEventListener("dblclick", () => {
+    applySize(DEFAULT_W, DEFAULT_H);
+    chrome.storage.local.set({ panelW: DEFAULT_W, panelH: DEFAULT_H });
+  });
   $(".tr-send").onclick = sendFromPanel;
   inputEl.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendFromPanel(); }
@@ -341,8 +368,11 @@
     es.onerror = () => { es.close(); setTimeout(connectEvents, 3000); };
   }
 
-  chrome.storage.local.get(DEFAULTS, (loaded) => {
+  chrome.storage.local.get({ ...DEFAULTS, panelW: 0, panelH: 0 },
+    (loaded) => {
     cfg = { ...DEFAULTS, ...loaded };
+    if (loaded.panelW && loaded.panelH)
+      applySize(loaded.panelW, loaded.panelH);
     $(".tr-role").textContent = "本机 Agent：" + cfg.role;
     connectEvents();
     pollTasks();
