@@ -453,10 +453,93 @@ def main():
         assert v_ev["media"] and v_ev["media"][0]["mime"] == "video/mp4", v_ev
         assert v_ev["media"][0]["kind"] == "video" and v_ev["media"][0]["url"].endswith(".mp4"), v_ev
 
-        print("ALL 14 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+        # 15) active-liveness watchdog: periodic generating heartbeats keep long task alive past stall_timeout;
+        #     silent frozen extension fails fast at stall_timeout
+        p15 = subprocess.Popen(
+            [sys.executable, str(ROOT / "relay" / "relay.py"),
+             "--port", "18767", "--no-window", "--no-history",
+             "--stall-timeout", "2", "--claim-timeout", "2"]
+        )
+        try:
+            b15 = "http://127.0.0.1:18767"
+            def req15(method, path, body=None):
+                data = json.dumps(body).encode() if body is not None else None
+                r = urllib.request.Request(
+                    b15 + path, data=data, method=method,
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(r, timeout=10) as resp:
+                    return json.loads(resp.read())
+
+            for _ in range(40):
+                try:
+                    req15("GET", "/state?lite=1")
+                    break
+                except Exception:
+                    time.sleep(0.1)
+
+            # 15a: long healthy Muse task (> stall_timeout=2s) kept alive by active heartbeats
+            req15("GET", "/next-task?role=slow_muse")
+            req15("POST", "/message", {"text": "@slow_muse 测长耗时保活"})
+            t15 = None
+            for _ in range(30):
+                t15 = req15("GET", "/next-task?role=slow_muse")["task"]
+                if t15:
+                    break
+                time.sleep(0.08)
+            assert t15, "slow_muse must claim task"
+            for i in range(5):
+                time.sleep(0.7)
+                req15("POST", "/status", {
+                    "role": "slow_muse",
+                    "task_id": t15["task_id"],
+                    "detail": f"思考/调用工具中 {i+1}",
+                    "state": "generating",
+                    "generating": True,
+                    "chars": i * 20,
+                    "media_count": 0,
+                })
+            req15("POST", "/reply", {"task_id": t15["task_id"], "role": "slow_muse", "text": "长耗时任务顺利完成"})
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                tl15 = req15("GET", "/state")["timeline"]
+                if any(e["who"] == "slow_muse" and "长耗时任务顺利完成" in e["text"] for e in tl15):
+                    break
+                time.sleep(0.1)
+            tl15 = req15("GET", "/state")["timeline"]
+            assert any(e["who"] == "slow_muse" and "长耗时任务顺利完成" in e["text"] for e in tl15), tl15
+
+            # 15b: completely silent frozen extension fails fast at stall_timeout (~2s)
+            base15 = len(tl15)
+            req15("POST", "/message", {"text": "@slow_muse 测无心跳快失败"})
+            t15b = None
+            for _ in range(30):
+                t15b = req15("GET", "/next-task?role=slow_muse")["task"]
+                if t15b:
+                    break
+                time.sleep(0.08)
+            assert t15b, "slow_muse must claim 15b task"
+            t_silent = time.time()
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                seg15 = req15("GET", "/state")["timeline"][base15:]
+                if any("无响应心跳" in e["text"] for e in seg15 if e["kind"] == "system"):
+                    break
+                time.sleep(0.15)
+            seg15 = req15("GET", "/state")["timeline"][base15:]
+            assert any("无响应心跳" in e["text"] for e in seg15 if e["kind"] == "system"), seg15
+            assert time.time() - t_silent < 6, "Frozen extension must abort quickly at stall_timeout"
+        finally:
+            p15.terminate()
+            try:
+                p15.wait(timeout=3)
+            except Exception:
+                p15.kill()
+
+        print("ALL 15 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
               "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, "
               "refresh/disconnect abort, persistent history+reset, manual /cancel, glued/raw handoff, "
-              "lite state + video/mp4 mime")
+              "lite state + video/mp4 mime, active-liveness watchdog")
     finally:
         for b in bots.values():
             b.stop_flag = True

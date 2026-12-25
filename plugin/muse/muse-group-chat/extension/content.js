@@ -16,7 +16,7 @@
     sendSelector: "",
     messageSelector: "",
   };
-  const EXT_VERSION = "0.8.3";
+  const EXT_VERSION = "0.8.4";
   let cfg = { ...DEFAULTS };
   const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let busy = false;
@@ -45,23 +45,32 @@
   let lastReportedStatus = "";
   let lastReportTs = 0;
 
-  function reportStatusToRelay(text) {
+  function reportStatusToRelay(text, extra = null) {
     if (!cfg.role || !cfg.relay) return;
     const now = Date.now();
-    if (text === lastReportedStatus && now - lastReportTs < 4000) return;
-    if (text && now - lastReportTs < 800) return;
+    const force = Boolean(extra && extra.force);
+    if (!force && text === lastReportedStatus && now - lastReportTs < 4000) return;
+    if (!force && text && now - lastReportTs < 800) return;
     lastReportedStatus = text;
     lastReportTs = now;
+    const payload = { role: cfg.role, detail: text };
+    if (extra) {
+      if (extra.task_id) payload.task_id = extra.task_id;
+      if (extra.state) payload.state = extra.state;
+      if (typeof extra.generating === "boolean") payload.generating = extra.generating;
+      if (typeof extra.chars === "number") payload.chars = extra.chars;
+      if (typeof extra.media_count === "number") payload.media_count = extra.media_count;
+    }
     fetch(cfg.relay + "/status", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ role: cfg.role, detail: text }),
+      body: JSON.stringify(payload),
     }).catch(() => {});
   }
 
-  function setStatus(t) {
+  function setStatus(t, extra = null) {
     statusEl.textContent = t;
-    if (busy) reportStatusToRelay(t);
+    if (busy) reportStatusToRelay(t, extra);
   }
 
   // ---------- 旁路聊天绑定（不用主聊天） ----------
@@ -529,21 +538,47 @@
     return "";
   }
 
-  function findStopButton(composer) {
+  const STOP_BTN_RE = /^(stop|停止)$|\bstop(\s+generating)?\b|停止生成|停止回复|中止生成/i;
+
+  function findStopButtons(composer) {
     const cr = composer ? composer.getBoundingClientRect() : null;
-    if (!cr || cr.height <= 0) return null;
-    const stopBtns = [...document.querySelectorAll("button")].filter((b) => {
-      if (!isVisible(b) || b.disabled) return false;
-      const r = b.getBoundingClientRect();
-      const nearComposer = r.top >= cr.top - 40 && r.bottom <= cr.bottom + 100;
-      return nearComposer && /^(stop|停止)$/i.test(buttonHint(b)) ||
-        (nearComposer && /\bstop(\s+generating)?\b|停止生成|停止回复|中止生成/i.test(buttonHint(b)));
-    });
-    return stopBtns[0] || null;
+    const hasRect = Boolean(cr && cr.height > 0);
+    let pool = [];
+    if (hasRect) {
+      pool = [...document.querySelectorAll("button")].filter((b) => {
+        if (!isVisible(b) || b.disabled) return false;
+        const r = b.getBoundingClientRect();
+        return r.top >= cr.top - 40 && r.bottom <= cr.bottom + 100;
+      });
+    } else if (composer) {
+      let box = findComposerContainer(composer);
+      for (let d = 0; d < 3 && box && box !== document.body; d++) {
+        const btns = [...box.querySelectorAll("button")].filter((b) => isVisible(b) && !b.disabled);
+        if (btns.length > 0 && btns.length <= 12) {
+          pool = btns;
+          break;
+        }
+        if (box.parentElement && box.parentElement !== document.body && box.parentElement.tagName !== "MAIN") {
+          box = box.parentElement;
+        } else {
+          break;
+        }
+      }
+    }
+    return pool.filter((b) => STOP_BTN_RE.test(buttonHint(b)));
   }
 
-  function isGenerating(composer, chatRoot) {
-    if (findStopButton(composer)) return true;
+  function findStopButton(composer, ignoreSet = null) {
+    const btns = findStopButtons(composer);
+    for (const b of btns) {
+      if (ignoreSet && ignoreSet.has(b)) continue;
+      return b;
+    }
+    return null;
+  }
+
+  function isGenerating(composer, chatRoot, beforeStopBtns = null) {
+    if (findStopButton(composer, beforeStopBtns)) return true;
     const root = chatRoot || document.body;
     const streamingEl = root.querySelector(
       '[data-streaming="true"], [data-status="streaming"]'
@@ -867,12 +902,16 @@
       mediaElements(chatRoot).map((el) => mediaSrcOf(el)).filter(Boolean)
     );
     const beforeAudioWidgets = new Set(audioWidgetElements());
+    const beforeStopBtns = new Set(findStopButtons(composer));
     const taskStartPerf = performance.now();
     const promptAnchors = buildPromptAnchors(task.prompt);
     const beforeAnchorCounts = new Map(
       promptAnchors.map((a) => [a, countOccurrences(beforeChatText, a)])
     );
 
+    setStatus(`${cfg.role} 正在填入消息并发送…`, {
+      task_id: task.task_id, state: "sending", generating: true, chars: 0, media_count: 0, force: true,
+    });
     setComposerText(composer, task.prompt);
     await sleepFast(120);
     clickSend(composer);
@@ -891,23 +930,46 @@
                       "在扩展选项页填 sendSelector，或手动点一次发送");
     }
 
-    setStatus(`${cfg.role} 已发送，等待回复…`);
-    const deadline = Date.now() + 290000;
+    const sentAt = Date.now();
     const needsHandoff = Array.isArray(task.queue) && task.queue.length > 0;
     const mayGenerateMedia =
       task.identity === "LAST" ||
       Boolean(task.takeover_last) ||
       Boolean(task.parallel) ||
       (Array.isArray(task.bot_list) && task.bot_list.length <= 1);
+    setStatus(`${cfg.role} 已发送，等待 Muse 开始响应…`, {
+      task_id: task.task_id, state: "waiting_start", generating: false, chars: 0, media_count: 0, force: true,
+    });
 
-    // 使用节流 MutationObserver + 中继 1s SSE tick + 定时兜底，后台标签页不被 Chrome 60s 节流卡死
+    // 主动探活监听：只要 Muse 在思考/调用工具/流式输出（停止按钮可见或 DOM 持续活跃），就定期向中继续期心跳，绝不误杀长耗时任务
     return await new Promise((resolve, reject) => {
       let settled = false;
       let last = "";
       let lastMediaCount = 0;
       let stableSince = Date.now();
+      let lastDomMutationAt = 0;
+      let lastHeartbeatSentAt = Date.now();
+      let sawAnyActivity = false;
+      let liveState = "waiting_start";
+      let liveDetail = `${cfg.role} 已发送，等待 Muse 开始响应…`;
+      let liveGenerating = false;
       let checking = false;
       let throttleTimer = null;
+
+      const sendLivenessHeartbeat = (force = false) => {
+        if (settled) return;
+        const now = Date.now();
+        if (!force && now - lastHeartbeatSentAt < 6000) return;
+        lastHeartbeatSentAt = now;
+        setStatus(liveDetail, {
+          task_id: task.task_id,
+          state: liveState,
+          generating: liveGenerating,
+          chars: last.length,
+          media_count: lastMediaCount,
+          force: true,
+        });
+      };
 
       const finish = async (result, err) => {
         if (settled) return;
@@ -920,6 +982,10 @@
         if (err) {
           reject(err);
         } else {
+          setStatus(`${cfg.role} 正在抓取媒体附件…`, {
+            task_id: task.task_id, state: "capturing_media", generating: true,
+            chars: String(result || "").length, media_count: lastMediaCount, force: true,
+          });
           try {
             const cap = await captureMedia(chatRoot, beforeMedia, taskStartPerf, beforeAudioWidgets);
             resolve({ text: result, media: cap.items, media_debug: cap.debug });
@@ -931,7 +997,7 @@
 
       currentCancelFn = () => {
         try {
-          const stopBtn = findStopButton(composer);
+          const stopBtn = findStopButton(composer, beforeStopBtns);
           if (stopBtn) realClick(stopBtn);
         } catch {}
         const err = new Error("CANCELLED");
@@ -943,18 +1009,7 @@
         if (settled || checking) return;
         checking = true;
         try {
-          if (Date.now() >= deadline) {
-            const hasHandoffAtTimeout = /\[\s*GROUPAI_HANDOFF\s*\]/.test(last);
-            if (needsHandoff && !hasHandoffAtTimeout) {
-              finish(null, new Error("等待 [GROUPAI_HANDOFF] 超时，未允许交棒"));
-            } else if (last) {
-              finish(last, null);
-            } else {
-              finish(null, new Error("等待回复超时，请检查页面是否正常回复或在扩展选项页配置 messageSelector"));
-            }
-            return;
-          }
-
+          const now = Date.now();
           let current = "";
           // 策略 1：结构化助手消息节点（若命中）
           const nodes = assistantNodes(chatRoot);
@@ -982,30 +1037,70 @@
             .filter((el) => !beforeMedia.has(mediaSrcOf(el))).length +
             newAudioWidgets +
             recentPerfAudioUrls(taskStartPerf, beforeMedia).length;
-          const generating = isGenerating(composer, chatRoot);
+          const stopActive = isGenerating(composer, chatRoot, beforeStopBtns);
+          const domRecentlyActive = lastDomMutationAt > 0 && (now - lastDomMutationAt < 10000);
+
+          if (stopActive || current || freshMediaCount > 0) {
+            sawAnyActivity = true;
+          }
 
           if (current || freshMediaCount > 0) {
+            const mediaTag = freshMediaCount ? ` + ${freshMediaCount} 媒体` : "";
             if (current !== last || freshMediaCount !== lastMediaCount) {
               last = current;
               lastMediaCount = freshMediaCount;
-              stableSince = Date.now();
-              setStatus(`${cfg.role} 接收回复中（${last.length} 字${freshMediaCount ? ` + ${freshMediaCount} 媒体` : ""}）…`);
+              stableSince = now;
+              liveState = "streaming";
+              liveGenerating = true;
+              liveDetail = `${cfg.role} 接收回复中（${last.length} 字${mediaTag}）…`;
+              setStatus(liveDetail, {
+                task_id: task.task_id, state: liveState, generating: true,
+                chars: last.length, media_count: lastMediaCount,
+              });
             } else {
               const hasHandoff = /\[\s*GROUPAI_HANDOFF\s*\]/.test(last);
-              const idleMs = Date.now() - stableSince;
-              // 只要停止按钮仍在（可能在正文/handoff 后继续调用 TTS 生成语音），完整等待生成结束（上限 20s 防死等）
-              if (generating && idleMs < 20000) {
-                setStatus(`${cfg.role} 仍在生成/调用工具中（${last.length} 字）…`);
+              const idleMs = now - stableSince;
+              // 只要 Muse 停止按钮仍在（长思考、写共享文件、生图、生成语音等），持续耐心等待并上报活跃心跳，不再 20s 误截断！
+              if (stopActive) {
+                liveState = "generating";
+                liveGenerating = true;
+                liveDetail = `${cfg.role} 思考/调用工具中（${last.length} 字${mediaTag}）…`;
+                sendLivenessHeartbeat(false);
               } else if (needsHandoff && !hasHandoff) {
-                // FIRST/MIDDLE 必须等到 [GROUPAI_HANDOFF] 才允许交棒，持续监听直到出现或全局超时/手动中断
-                setStatus(`${cfg.role} 已收到 ${last.length} 字，等待 [GROUPAI_HANDOFF]…`);
+                // FIRST/MIDDLE 必须等到 [GROUPAI_HANDOFF] 才允许交棒
+                liveState = domRecentlyActive ? "generating" : "waiting_handoff";
+                liveGenerating = domRecentlyActive;
+                liveDetail = domRecentlyActive
+                  ? `${cfg.role} 处理中（${last.length} 字${mediaTag}），等待 [GROUPAI_HANDOFF]…`
+                  : `${cfg.role} 已收到 ${last.length} 字${mediaTag}，等待 [GROUPAI_HANDOFF]…`;
+                sendLivenessHeartbeat(false);
               } else {
                 const requiredStableMs = needsHandoff ? 2500 : (mayGenerateMedia ? 3500 : 2500);
                 if (idleMs >= requiredStableMs) {
                   finish(last, null);
+                  return;
                 }
+                liveState = "streaming";
+                liveGenerating = true;
+                sendLivenessHeartbeat(false);
               }
             }
+          } else if (stopActive || domRecentlyActive) {
+            // 尚未吐出正文，但 Muse 正在思考/读文件/调工具（活跃响应中！）
+            liveState = "generating";
+            liveGenerating = true;
+            liveDetail = `${cfg.role} 思考/调用工具中…`;
+            sendLivenessHeartbeat(false);
+          } else {
+            // 发送后既没有停止按钮、也没有 DOM 变化与文字输出
+            liveState = "waiting_start";
+            liveGenerating = false;
+            liveDetail = `${cfg.role} 已发送，等待 Muse 开始响应…`;
+            if (!sawAnyActivity && now - sentAt >= 120000) {
+              finish(null, new Error("发送后超过 120 秒未检测到 Muse 开始响应"));
+              return;
+            }
+            sendLivenessHeartbeat(false);
           }
         } finally {
           checking = false;
@@ -1013,7 +1108,9 @@
       };
 
       const scheduleCheck = () => {
-        if (settled || throttleTimer) return;
+        if (settled) return;
+        lastDomMutationAt = Date.now();
+        if (throttleTimer) return;
         throttleTimer = setTimeout(() => {
           throttleTimer = null;
           check();

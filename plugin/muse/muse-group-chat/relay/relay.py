@@ -52,9 +52,13 @@ from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-REPLY_TIMEOUT = 300  # seconds to wait for one Muse reply
-ONLINE_WINDOW = 25   # seconds since last poll to count as online (SSE streams stay online continuously)
-FORGET_AFTER = 120   # seconds offline before a role is forgotten entirely
+CLAIM_TIMEOUT = 30          # seconds for an online extension to claim a queued task
+STALL_TIMEOUT = 90          # seconds without ANY heartbeat from extension before assuming frozen
+NO_START_TIMEOUT = 120      # seconds after send with 0 chars, 0 media, and not generating
+IDLE_HANDOFF_TIMEOUT = 180  # seconds after Muse stopped generating with still no [GROUPAI_HANDOFF]
+MAX_TASK_TIMEOUT = 1800     # 30-minute hard safety ceiling even while actively generating
+ONLINE_WINDOW = 25          # seconds since last poll to count as online (SSE streams stay online continuously)
+FORGET_AFTER = 120          # seconds offline before a role is forgotten entirely
 DISCONNECT_ABORT_GRACE = 8  # seconds after SSE drop before aborting in-flight task
 MENTION_RE = re.compile(r"@([A-Za-z0-9_\-\u4e00-\u9fff]+)")
 PARALLEL_RE = re.compile(r"#并行|【并行】|#parallel", re.IGNORECASE)
@@ -64,7 +68,11 @@ ALLOWED_ORIGIN_RE = re.compile(
     r"^(https://(?:www\.)?muse\.ai|http://(?:127\.0\.0\.1|localhost)(?::\d+)?|chrome-extension://[a-z]+)$",
     re.IGNORECASE,
 )
-CONFIG = {"user": "用户"}
+CONFIG = {
+    "user": "用户",
+    "stall_timeout": STALL_TIMEOUT,
+    "claim_timeout": CLAIM_TIMEOUT,
+}
 
 
 class Room:
@@ -74,6 +82,7 @@ class Room:
         self.subscribers = []                    # [queue.Queue]
         self.pending = defaultdict(list)         # role -> [task]
         self.replies = {}                        # task_id -> queue.Queue
+        self.task_liveness = {}                  # task_id -> active liveness & progress metadata
         self.in_flight = {}                      # role -> {task_id, client_id}
         self.online = {}                         # role -> last poll ts
         self.versions = {}                       # role -> extension version string
@@ -246,26 +255,111 @@ class Room:
         with self.lock:
             return self.known.get(name.lower(), name)
 
-    def ask(self, role, prompt, meta, timeout=REPLY_TIMEOUT):
-        """Queue a task for one Muse and block until its reply arrives."""
+    def touch_liveness(self, role, task_id="", state="", generating=None,
+                       chars=None, media_count=None):
+        """Record active heartbeat/progress from an extension so long healthy Muse turns never false-timeout."""
+        role = self.canonical(role)
+        now = time.time()
+        with self.lock:
+            tid = task_id
+            if not tid:
+                cur = self.in_flight.get(role)
+                tid = cur["task_id"] if cur else ""
+            lv = self.task_liveness.get(tid) if tid else None
+            if not lv:
+                return False
+            lv["last_heartbeat"] = now
+            progressed = False
+            if state:
+                lv["state"] = state
+            if generating is not None:
+                lv["generating"] = bool(generating)
+                if lv["generating"]:
+                    progressed = True
+            if chars is not None:
+                c = int(chars)
+                if c > lv["chars"]:
+                    progressed = True
+                lv["chars"] = c
+            if media_count is not None:
+                m = int(media_count)
+                if m > lv["media_count"]:
+                    progressed = True
+                lv["media_count"] = m
+            if state in ("sending", "streaming", "generating", "capturing_media"):
+                progressed = True
+            if progressed:
+                lv["last_progress"] = now
+            return True
+
+    def ask(self, role, prompt, meta):
+        """Queue a task for one Muse and wait using active-liveness monitoring instead of a blind wall-clock cap."""
         task_id = uuid.uuid4().hex[:12]
         q = queue.Queue()
         task = {"task_id": task_id, "prompt": prompt, **meta}
+        now = time.time()
+        lv = {
+            "role": role,
+            "created_at": now,
+            "claimed_at": None,
+            "last_heartbeat": now,
+            "last_progress": now,
+            "state": "queued",
+            "generating": False,
+            "chars": 0,
+            "media_count": 0,
+        }
         with self.lock:
             self.replies[task_id] = q
+            self.task_liveness[task_id] = lv
             self.pending[role].append(task)
             streams = [sq for sq, _ in self.task_streams.get(role, [])]
         self.set_status(role, f"等待 {role} 接单…")
         for sq in streams:
             sq.put(("wakeup", {}))
         try:
-            return q.get(timeout=timeout)
-        except queue.Empty:
-            return None
+            while True:
+                try:
+                    return q.get(timeout=1.0)
+                except queue.Empty:
+                    pass
+                now = time.time()
+                with self.lock:
+                    snap = dict(lv)
+                if now - snap["created_at"] >= MAX_TASK_TIMEOUT:
+                    return {"error": f"任务总时长超过 {MAX_TASK_TIMEOUT} 秒上限", "text": "", "media": []}
+                if snap["claimed_at"] is None:
+                    if now - snap["created_at"] >= CONFIG["claim_timeout"]:
+                        return {
+                            "error": f"超过 {CONFIG['claim_timeout']} 秒未接单（请检查旁路标签页是否冻结或已切走）",
+                            "text": "",
+                            "media": [],
+                        }
+                    continue
+                if now - snap["last_heartbeat"] >= CONFIG["stall_timeout"]:
+                    return {
+                        "error": f"扩展超过 {CONFIG['stall_timeout']} 秒无响应心跳（标签页可能已卡死或冻结）",
+                        "text": "",
+                        "media": [],
+                    }
+                if not snap["generating"]:
+                    if snap["state"] == "waiting_start" and now - snap["last_progress"] >= NO_START_TIMEOUT:
+                        return {
+                            "error": f"发送后超过 {NO_START_TIMEOUT} 秒未检测到 Muse 开始响应",
+                            "text": "",
+                            "media": [],
+                        }
+                    if snap["state"] == "waiting_handoff" and now - snap["last_progress"] >= IDLE_HANDOFF_TIMEOUT:
+                        return {
+                            "error": f"Muse 已停止生成且超过 {IDLE_HANDOFF_TIMEOUT} 秒未输出 [GROUPAI_HANDOFF]",
+                            "text": "",
+                            "media": [],
+                        }
         finally:
             self.set_status(role, "")
             with self.lock:
                 self.replies.pop(task_id, None)
+                self.task_liveness.pop(task_id, None)
                 if task in self.pending[role]:
                     self.pending[role].remove(task)
                 cur = self.in_flight.get(role)
@@ -415,7 +509,14 @@ class Room:
                 abort_tid = cur["task_id"]
             task = self.pending[role].pop(0) if self.pending[role] else None
             if task:
+                now = time.time()
                 self.in_flight[role] = {"task_id": task["task_id"], "client_id": client_id}
+                lv = self.task_liveness.get(task["task_id"])
+                if lv:
+                    lv["claimed_at"] = now
+                    lv["last_heartbeat"] = now
+                    lv["last_progress"] = now
+                    lv["state"] = "claimed"
         if abort_tid:
             self.abort_in_flight(role, "页面已刷新，旧任务已中断", expected_task_id=abort_tid)
         if task:
@@ -941,10 +1042,21 @@ class Handler(BaseHTTPRequestHandler):
                 versions = dict(ROOM.versions)
                 media_debug = dict(ROOM.last_media_debug)
                 handoff_debug = dict(ROOM.last_handoff_debug)
+                liveness = {
+                    lv["role"]: {
+                        "state": lv["state"],
+                        "generating": lv["generating"],
+                        "chars": lv["chars"],
+                        "media_count": lv["media_count"],
+                        "idle_heartbeat_s": round(max(0.0, time.time() - lv["last_heartbeat"]), 1),
+                        "idle_progress_s": round(max(0.0, time.time() - lv["last_progress"]), 1),
+                    }
+                    for lv in ROOM.task_liveness.values()
+                }
                 timeline = None if lite else list(ROOM.timeline)
             payload = {"online": online, "status": status, "versions": versions,
                        "media_debug": media_debug, "handoff_debug": handoff_debug,
-                       "bots": sorted(online)}
+                       "liveness": liveness, "bots": sorted(online)}
             if timeline is not None:
                 payload["timeline"] = timeline
             self._json(payload)
@@ -1079,11 +1191,25 @@ class Handler(BaseHTTPRequestHandler):
             if not role:
                 return self._json({"error": "role required"}, 400)
             detail = str(data.get("detail", "")).strip()
+            task_id = str(data.get("task_id", "")).strip()
+            state = str(data.get("state", "")).strip()
+            generating = data.get("generating") if "generating" in data else None
+            chars = data.get("chars") if "chars" in data else None
+            media_count = data.get("media_count") if "media_count" in data else None
             canon = ROOM.canonical(role)
             with ROOM.lock:
                 has_active = canon in ROOM.in_flight or bool(ROOM.pending.get(canon))
-            # 仅当该角色仍有在途任务时才接受非空进度上报，防止中断/完成后延迟请求复活计时器
+            # 仅当该角色仍有在途任务时才接受非空进度与活跃心跳上报，防止中断/完成后延迟请求复活计时器
             if not detail or has_active:
+                if has_active:
+                    ROOM.touch_liveness(
+                        canon,
+                        task_id=task_id,
+                        state=state,
+                        generating=generating,
+                        chars=chars,
+                        media_count=media_count,
+                    )
                 ROOM.set_status(canon, detail)
             self._json({"ok": True})
         elif u.path == "/offline":
@@ -1278,8 +1404,14 @@ def main():
                     help="历史记录持久化文件路径（默认 ../history.json）")
     ap.add_argument("--no-history", action="store_true",
                     help="不读写历史记录文件（测试用）")
+    ap.add_argument("--stall-timeout", type=int, default=STALL_TIMEOUT,
+                    help=f"扩展无心跳失联判定阈值秒数（默认 {STALL_TIMEOUT}）")
+    ap.add_argument("--claim-timeout", type=int, default=CLAIM_TIMEOUT,
+                    help=f"等待扩展接单超时秒数（默认 {CLAIM_TIMEOUT}）")
     args = ap.parse_args()
     CONFIG["user"] = args.user
+    CONFIG["stall_timeout"] = max(2, args.stall_timeout)
+    CONFIG["claim_timeout"] = max(2, args.claim_timeout)
     if not args.no_history:
         ROOM.configure_history(args.history)
     ROOM.start_worker()
