@@ -235,12 +235,25 @@ def run_login(cfg_path, cfg, role_filter=""):
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
                 page.goto(start_url, wait_until="domcontentloaded", timeout=60000)
                 input(f"[{role}] 完成登录并停留在旁路聊天页面后，按回车保存并关闭窗口… ")
-                muse_pages = [p for p in ctx.pages if (p.url or "").startswith("https://muse.ai")]
-                uuid_pages = [p for p in muse_pages if CHAT_UUID_RE.search(p.url or "")]
-                if len(ctx.pages) > 1:
-                    print(f"[{role}] 检测到 {len(ctx.pages)} 个标签页：" + " | ".join(p.url for p in ctx.pages))
-                chosen_page = uuid_pages[-1] if uuid_pages else (muse_pages[-1] if muse_pages else page)
-                cur_url = chosen_page.url or ""
+                # input() 阻塞期间 Playwright 未消费新 CDP 导航事件，先 pump 事件循环并用 location.href 取实时 URL
+                live_urls = []
+                try:
+                    page.wait_for_timeout(200)
+                except Exception:
+                    pass
+                for p in list(ctx.pages):
+                    u = ""
+                    try:
+                        u = str(p.evaluate("() => window.location.href") or "")
+                    except Exception:
+                        u = p.url or ""
+                    if u:
+                        live_urls.append(u)
+                muse_urls = [u for u in live_urls if u.startswith("https://muse.ai")]
+                uuid_urls = [u for u in muse_urls if CHAT_UUID_RE.search(u)]
+                if len(live_urls) > 1:
+                    print(f"[{role}] 检测到 {len(live_urls)} 个标签页：" + " | ".join(live_urls))
+                cur_url = uuid_urls[-1] if uuid_urls else (muse_urls[-1] if muse_urls else (live_urls[-1] if live_urls else ""))
                 if cur_url.startswith("https://muse.ai"):
                     if CHAT_UUID_RE.search(cur_url):
                         agent["side_chat_url"] = cur_url
