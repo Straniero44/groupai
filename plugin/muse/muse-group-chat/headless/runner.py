@@ -37,7 +37,7 @@ MUSE_DOM_JS = HERE / "muse_dom.js"
 RELAY_PY = ROOT / "relay" / "relay.py"
 DEFAULT_CONFIG = HERE / "agents.json"
 EXAMPLE_CONFIG = HERE / "agents.example.json"
-RUNNER_VERSION = "headless-0.1.0"
+RUNNER_VERSION = "headless-0.1.1"
 MEDIA_CAP = 25 * 1024 * 1024
 IGNORED_MEDIA_SHA256 = {
     "ff3273268c9a8f48ddedbba7f0a915086445fcf195049d41654e92d6568216f2",
@@ -584,6 +584,9 @@ class HeadlessAgentWorker(threading.Thread):
 
             if self.stop_event.is_set():
                 return None, True
+
+            if not last_text.strip():
+                _save_debug_dump("回复收口时读出 0 字")
 
             # Capture media: trigger page_hook lazy-audio click if an audio widget appeared without network audio yet
             self._report_status(

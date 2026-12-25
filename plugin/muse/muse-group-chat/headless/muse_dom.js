@@ -30,7 +30,7 @@
   function isVisible(el) {
     if (!el) return false;
     const r = el.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0) return true;
+    if (r.width <= 0 || r.height <= 0) return false;
     const cs = getComputedStyle(el);
     return cs.display !== "none" && cs.visibility !== "hidden" && cs.opacity !== "0";
   }
@@ -97,12 +97,16 @@
   }
 
   function findChatRoot(composer) {
+    if (composer) {
+      const ownMain = composer.closest("main");
+      if (ownMain && isVisible(ownMain)) return ownMain;
+    }
     const main = document.querySelector("main");
-    if (main && isVisible(main)) return main;
+    if (main && isVisible(main) && (!composer || main.contains(composer))) return main;
     let node = composer ? composer.parentElement : null;
     while (node && node !== document.body) {
       const r = node.getBoundingClientRect();
-      if (r.height > window.innerHeight * 0.55 && r.width > 360) return node;
+      if (r.height > window.innerHeight * 0.5 && r.width > 320) return node;
       node = node.parentElement;
     }
     return document.body;
@@ -112,7 +116,11 @@
     if (!composer) return null;
     const form = composer.closest("form");
     if (form && (!chatRoot || (form !== chatRoot && !form.contains(chatRoot)))) {
-      return form;
+      const fr = form.getBoundingClientRect();
+      if (fr.height > 0 && fr.height <= 320 &&
+          !form.querySelector('[data-testid="hatch-chat-attachment-presentation-audio"]')) {
+        return form;
+      }
     }
     let node = composer;
     for (let depth = 0; depth < 3 && node.parentElement && node.parentElement !== document.body; depth++) {
@@ -471,6 +479,9 @@
         ? (beforeNodes[beforeNodes.length - 1].innerText || "").trim()
         : "";
       const beforeChatText = extractCleanChatText(chatRoot, composer);
+      const beforeBodyText = chatRoot === document.body
+        ? beforeChatText
+        : extractCleanChatText(document.body, composer);
       const beforeMedia = new Set(
         mediaElements(chatRoot).map((el) => mediaSrcOf(el)).filter(Boolean)
       );
@@ -480,16 +491,21 @@
       const beforeAnchorCounts = new Map(
         anchors.map((a) => [a, countOccurrences(beforeChatText, a)])
       );
+      const beforeBodyAnchorCounts = new Map(
+        anchors.map((a) => [a, countOccurrences(beforeBodyText, a)])
+      );
       turnState = {
         promptText: String(promptText || ""),
         beforeNodesLen: beforeNodes.length,
         beforeLastNodeText,
         beforeChatText,
+        beforeBodyText,
         beforeMedia,
         beforeAudioWidgets,
         beforeStopBtns,
         anchors,
         beforeAnchorCounts,
+        beforeBodyAnchorCounts,
         mutationCount: 0,
         lastMutationAt: 0,
       };
@@ -502,7 +518,7 @@
           turnState.lastMutationAt = Date.now();
         }
       });
-      obs.observe(chatRoot, { childList: true, subtree: true, characterData: true });
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true });
       window.__museDomObs = obs;
 
       setComposerText(composer, promptText);
@@ -542,6 +558,16 @@
         );
         if (afterPrompt && !looksLikePromptEcho(afterPrompt, turnState.promptText)) {
           current = afterPrompt;
+        }
+      }
+      // 兜底：若 chatRoot 选窄了导致未读到正文，回退扫描整个 document.body（排除 nav/aside/输入框）
+      if (!current && chatRoot !== document.body) {
+        const bodyText = extractCleanChatText(document.body, composer);
+        const afterPromptBody = extractReplyAfterPrompt(
+          bodyText, turnState.beforeBodyText, turnState.anchors, turnState.beforeBodyAnchorCounts
+        );
+        if (afterPromptBody && !looksLikePromptEcho(afterPromptBody, turnState.promptText)) {
+          current = afterPromptBody;
         }
       }
       const freshAudioCount = audioWidgetElements()
