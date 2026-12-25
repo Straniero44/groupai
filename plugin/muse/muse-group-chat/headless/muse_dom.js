@@ -602,6 +602,39 @@
       return false;
     },
 
+    debugSnapshot() {
+      const composer = findComposer();
+      const chatRoot = findChatRoot(composer);
+      const chatText = extractCleanChatText(chatRoot, composer);
+      const nodes = assistantNodes(chatRoot);
+      const composerBox = findComposerContainer(composer, chatRoot);
+      const info = {
+        url: location.href,
+        hasComposer: Boolean(composer),
+        composerTag: composer ? composer.tagName : "",
+        chatRootTag: chatRoot ? chatRoot.tagName : "",
+        chatRootCls: chatRoot && typeof chatRoot.className === "string" ? chatRoot.className.slice(0, 120) : "",
+        composerBoxTag: composerBox ? composerBox.tagName : "",
+        composerBoxTextLen: composerBox ? (composerBox.innerText || "").length : 0,
+        nodesLen: nodes.length,
+        chatTextLen: chatText.length,
+        chatTextTail: chatText.slice(-600),
+      };
+      if (turnState) {
+        const reg = extractNewRegion(chatText, turnState.beforeChatText);
+        info.beforeNodesLen = turnState.beforeNodesLen;
+        info.beforeChatTextLen = turnState.beforeChatText.length;
+        info.beforeChatTextTail = turnState.beforeChatText.slice(-200);
+        info.matchedBoundary = reg.matchedBoundary;
+        info.regionLen = reg.region.length;
+        info.regionSample = reg.region.slice(0, 600);
+        info.anchors = turnState.anchors.slice(0, 6);
+        info.mutationCount = turnState.mutationCount;
+        info.promptTail = turnState.promptText.slice(-240);
+      }
+      return info;
+    },
+
     endTurn() {
       if (window.__museDomObs) {
         try { window.__museDomObs.disconnect(); } catch {}

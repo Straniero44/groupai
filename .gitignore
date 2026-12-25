@@ -11,3 +11,4 @@ plugin/muse/muse-group-chat/headless/agents.json
 plugin/muse/muse-group-chat/headless/profiles/
 plugin/muse/muse-group-chat/headless/*.cookies.json
 plugin/muse/muse-group-chat/headless/debug_*.png
+plugin/muse/muse-group-chat/headless/debug_*.json

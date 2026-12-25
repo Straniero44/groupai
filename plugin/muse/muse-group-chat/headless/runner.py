@@ -452,6 +452,30 @@ class HeadlessAgentWorker(threading.Thread):
             saw_stop = False
             saved_debug_shot = False
 
+            def _save_debug_dump(reason):
+                nonlocal saved_debug_shot
+                if saved_debug_shot:
+                    return
+                saved_debug_shot = True
+                shot_path = self.cfg_dir / f"debug_{self.role}.png"
+                json_path = self.cfg_dir / f"debug_{self.role}.json"
+                try:
+                    page.screenshot(path=str(shot_path), timeout=5000)
+                except Exception as exc:
+                    self._log(f"诊断截图失败：{exc}")
+                try:
+                    info = page.evaluate("() => window.__museHeadless.debugSnapshot()") or {}
+                    with self.capture_lock:
+                        info["net_media"] = [
+                            {"kind": m["kind"], "mime": m["mime"], "name": m["name"], "url": m["url"]}
+                            for m in self.captured_media
+                        ]
+                    info["reason"] = reason
+                    json_path.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+                    self._log(f"{reason}（URL：{page.url}），已保存诊断：{shot_path.name} / {json_path.name}")
+                except Exception as exc:
+                    self._log(f"{reason}（URL：{page.url}，诊断信息保存失败：{exc}）")
+
             self._report_status(
                 f"{self.role} 已发送，等待 Muse 开始响应…",
                 task_id=task_id, state="waiting_start", generating=False, chars=0, media_count=0,
@@ -504,6 +528,8 @@ class HeadlessAgentWorker(threading.Thread):
                                     chars=len(last_text), media_count=last_media_count,
                                 )
                         elif needs_handoff and not has_handoff:
+                            if not last_text.strip() and not saved_debug_shot and now - sent_at >= 20.0:
+                                _save_debug_dump("已收到媒体但仍读出 0 字")
                             if now - last_hb >= 5.0:
                                 last_hb = now
                                 st = "generating" if dom_active else "waiting_handoff"
@@ -545,15 +571,7 @@ class HeadlessAgentWorker(threading.Thread):
                         )
                 else:
                     if not saw_activity and not saved_debug_shot and now - sent_at >= 15.0:
-                        saved_debug_shot = True
-                        shot_path = self.cfg_dir / f"debug_{self.role}.png"
-                        try:
-                            page.screenshot(path=str(shot_path), timeout=5000)
-                            self._log(
-                                f"等待 15s 仍未检测到响应（当前 URL：{page.url}），已保存诊断截图：{shot_path}"
-                            )
-                        except Exception as exc:
-                            self._log(f"等待 15s 仍未检测到响应（当前 URL：{page.url}，截图失败：{exc}）")
+                        _save_debug_dump("等待 15s 仍未检测到响应")
                     if not saw_activity and now - sent_at >= 120.0:
                         raise RuntimeError("发送后超过 120 秒未检测到 Muse 开始响应")
                     if now - last_hb >= 5.0:
