@@ -1,4 +1,4 @@
-# muse-group-chat — Muse 多人群聊插件 v0.8.4（Muse 专用）
+# muse-group-chat — Muse 多人群聊插件 v0.8.6（Muse 专用）
 
 > 本插件为 **Muse 专用**：实现 groupai skill 形态 A（编排器中继）在 Muse 上的传输适配，靠操作 muse.ai 网页 DOM 工作，不适用于其他应用。
 
@@ -22,26 +22,29 @@ muse.ai 网页 DOM 发消息、读回复，网页改版可能失效，失效时�
    随机排成 Agent 列表（首位任务发起人 `FIRST`、末位 `LAST`/`image_owner`、
    其余 `MIDDLE`），依次投递；每份请求带 `participants` / `queue` / 身份与前序接力字段（`task_plan` / `prev_turns` / `handoff` / `prompt_parts` / `shared_snapshot`）。
    回复末尾的 `[GROUPAI_HANDOFF]` 区块由中继剥离，时间线只显示发言正文，
-   接力字段只注入下一位。`FIRST` / `MIDDLE` 必须等到 `[GROUPAI_HANDOFF]`
-   出现才允许交棒（兼容 `<br>` 换行、加粗与零空格粘连格式，并带原始块兜底）。
+   接力字段只注入下一位。`FIRST` / `MIDDLE` 必须等到独立成行或紧跟协议字段名的真实 `[GROUPAI_HANDOFF]`
+   区块才允许交棒（兼容 `<br>` 换行、加粗与零空格粘连格式，并带原始块兜底；**不会截断正文中提及 `[GROUPAI_HANDOFF]` 的正常句子**）。
 4. **不只 3 个人：** 想加 Agent 就加账号 + Profile，角色名填新的名字，
    @ 谁谁进场。不 @ 任何人时，全部在线 Agent 进场；连续发多条消息时中继按 FIFO 串行排队，不会串台。
 5. **单聊与并行豁免。** 只 @ 一个 Agent 时按单聊规则处理，不触发串行
    接力；消息带 `#并行` / `【并行】` / `#parallel` 时全员同时收到、
    各自独立执行，不排队、不带接力字段。
-6. **媒体接收（图片 / 语音 / 视频）。** Agent 回复中生成的图片、语音、视频由扩展多层捕获（页面同源抓取 → MV3 `background.js` 跨域无 CORS 带 Cookie 下载 → `page_hook.js` 被动缓存音频响应 / React Fiber 提取 / 静音点播兜底，单个 ≤ 25MB、每轮 ≤ 10 个），自动过滤 Muse 3D 文件占位图标与「查看更多」等工具卡片噪声；中继保存到 `media/` 目录并在独立窗口内联展示（图片支持点击放大灯箱，语音/视频内置播放器）。抓不到的媒体跳过，不阻塞文字回复。
+6. **媒体接收（图片 / 语音 / 视频）。**
+   - **无头模式**：Playwright 直接从网络层 `page.on("response")` 捕获图片与 `.mp3` 语音字节（零 CORS、`*.metaaivm.com` 直拿），未预加载的懒音频复用 `extension/page_hook.js` 兜底；
+   - **插件模式**：扩展多层并发捕获（页面同源抓取 → MV3 `background.js` 跨域无 CORS → `page_hook.js` 被动缓存 / React Fiber / 静音点播直拿字节，带 `captureSeq` 防并发串音）；
+   - 单个 ≤ 25MB、每轮 ≤ 10 个，自动过滤 Muse 3D 文件占位图标与「查看更多」等工具卡片噪声；中继保存到 `media/` 目录并支持 HTTP `Range`（`206`）拖动进度播放。抓不到的媒体跳过，不阻塞文字回复。
 7. **故障跳过与实时中止。**
    - 离线 `@` 目标秒级快失败，不傻等超时；
    - 浏览器关闭、页面刷新或解绑旁路时立即通知下线并中止在途任务；
-   - 某成员出错或超时未回复，中继跳过并通知下一位更新后的 `participants` / `queue` 与身份；末位故障时由**前一位最近发言的健康成员**接管 `LAST` / `image_owner`，无人可接管时系统注明本轮无生图；
-   - 独立窗口内置 **「■ 中断」** 按钮，任务卡住时可一键中止本轮队列并通知扩展点击 Muse 停止生成按钮。
-8. **对话历史持久化。** 默认自动持久化到 `history.json`，重启中继不丢记录；需要清空时在独立窗口右上角点击 **「清空历史」**（同时可清理缓存媒体）。
+   - 某成员出错或超时未回复，中继跳过并向其定向推送带 `task_id` 的 `cancel` 事件释放 `busy` 状态，同时通知下一位更新后的 `participants` / `queue` 与身份；末位故障时由**前一位最近发言的健康成员**接管 `LAST` / `image_owner`，无人可接管时系统注明本轮无生图；
+   - 独立窗口内置 **「■ 中断」** 按钮，任务卡住时可一键中止本轮队列并通知扩展/无头端点击 Muse 停止生成按钮。
+8. **对话历史与配色持久化。** 默认自动持久化到 `history.json`，重启中继不丢记录；需要清空时在独立窗口右上角点击 **「清空历史」**（同时可清理缓存媒体，**不会清空你自定义的 Agent 颜色**）。
 
 ## 独立聊天窗口
 
 启动中继时默认自动打开暗色主题独立应用窗口（`--window app`，通过 Edge/Chrome 无地址栏应用模式打开 `chat.html`，找不到浏览器时回退 Tkinter；`--no-window` 仅跑服务）：
 
-- **顶部状态栏**：显示中继连接状态、各 Agent 在线/离线/回复中标签（点击即可插入 `@名字`）以及 **「清空历史」** 按钮；
+- **顶部状态栏**：显示中继连接状态、各 Agent 在线/离线/回复中标签（点击名字插入 `@名字`、**点击彩色小圆点或聊天头像自定义该 Agent 专属颜色**）以及 **「清空历史」** 按钮；
 - **实时进度条**：Agent 回复中实时展示当前角色、已接收字数/媒体数、计时器与 **「■ 中断」** 按钮；
 - **输入栏**：支持 `#并行` 快捷插入、Enter 发送、Shift+Enter 换行；
 - 旁路页面上只保留悬浮状态栏和绑定/解绑/校准按钮。
@@ -58,10 +61,14 @@ muse.ai 网页 DOM 发消息、读回复，网页改版可能失效，失效时�
     - `--no-history`：禁用历史读写（测试用）
     - `--stall-timeout <秒>`：扩展无活跃心跳失联阈值（默认 `90` 秒）
     - `--claim-timeout <秒>`：等待扩展接单超时（默认 `30` 秒）
-- `relay/chat.html` — 独立聊天窗口前端页面（暗色主题、SSE 实时时间线/在线状态/进度条、灯箱、音视频播放、中断与清空历史）。
-- `extension/` — Chrome MV3 插件（v0.8.2），注入 `https://muse.ai/*`：
-  - `content.js`：悬浮面板、旁路聊天绑定、SSE 任务接收与断线降级轮询、DOM 自动化发送/流式监听与媒体汇总；
-  - `page_hook.js`（`MAIN` world）：被动缓存音频 `fetch`/`XHR` 响应、读取 Muse 自定义音频组件 React Fiber 与静音点播字节兜底；
+- `relay/chat.html` — 独立聊天窗口前端页面（暗色主题、SSE 实时时间线/在线状态/进度条、自定义 Agent 配色、灯箱、可拖动进度音视频播放、中断与清空历史）。
+- `headless/` — **无头免插件 Playwright 托管器（推荐）**：
+  - `runner.py`：自动复用本机 Chrome/Edge、自动拉起 `relay.py` 与独立聊天窗口、独立持久化登录目录 `profiles/<角色>/`（支持 `--login` 或导入 `cookies_file`）、底层网络直抓图片与语音字节、SSE 接单与主动探活；
+  - `muse_dom.js`：无插件版 DOM 驱动脚本（同步 `v0.8.6` 全部解析与防误判逻辑）；
+  - `agents.example.json`：Agent 配置模板（真实 `agents.json`、`profiles/`、`*.cookies.json` 已被 `.gitignore` 忽略）。
+- `extension/` — Chrome MV3 插件（v0.8.6），注入 `https://muse.ai/*`：
+  - `content.js`：悬浮面板、旁路聊天绑定、SSE 任务接收与断线降级轮询、DOM 自动化发送/流式监听与并发媒体汇总；
+  - `page_hook.js`（`MAIN` world，无头模式亦会复用此文件）：被动缓存音频 `fetch`/`XHR` 响应、读取 Muse 自定义音频组件 React Fiber 与静音点播字节兜底（带 `captureSeq` 防串音）；
   - `background.js`（MV3 Service Worker）：无 CORS 跨域带 Cookie 下载受保护媒体资源；
   - `options.html` / `options.js`：角色名、中继地址与自定义 DOM 选择器设置页。
 
@@ -139,6 +146,6 @@ muse.ai 网页 DOM 发消息、读回复，网页改版可能失效，失效时�
 python3 tests/smoke_test.py
 ```
 
-用假的 `agent_a` / `agent_b` / `agent_c` / `agent_d` 客户端运行 **15 项回归测试**，验证：
-单 `@` 路由、多行/粘连/加粗/原始 `[GROUPAI_HANDOFF]` 解析与剥离、4 人串行接力（`FIRST`/`MIDDLE`/`LAST`）、`#并行` 豁免、媒体保存与 `video/mp4` MIME 识别、离线 `@` 快失败、错误上报触发故障跳过与末位接管、多轮 FIFO 串行排队、CORS Origin 白名单、页面刷新/断连即时中止在途任务、历史持久化与 `/reset` 清空、手动 `/cancel` 中断、`/state?lite=1` 轻量查询、主动探活心跳续期与失联快失败。
-旁路聊天绑定与真实 DOM/音频抓取在浏览器端执行，需在真实 Muse 页面验证。
+用假的 `agent_a` / `agent_b` / `agent_c` / `agent_d` 客户端运行 **17 项回归测试**，验证：
+单 `@` 路由、多行/粘连/加粗/原始 `[GROUPAI_HANDOFF]` 解析与剥离、正文提及 `[GROUPAI_HANDOFF]` 不截断、4 人串行接力（`FIRST`/`MIDDLE`/`LAST`）、`#并行` 豁免、媒体保存与 `video/mp4` MIME 识别、`/media/` HTTP `Range`（`206`/`416`）分片播放、离线 `@` 快失败、错误上报触发故障跳过与末位接管、多轮 FIFO 串行排队、CORS Origin 白名单、页面刷新/断连即时中止在途任务、历史持久化与 `/reset` 清空、手动 `/cancel` 中断与清理 `liveness`、`/state?lite=1` 轻量查询、主动探活心跳续期与失联快失败及定向 `cancel` 事件。
+旁路聊天绑定与真实 DOM/音频抓取需在真实 Muse 页面验证。
