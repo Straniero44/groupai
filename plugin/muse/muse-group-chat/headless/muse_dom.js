@@ -481,13 +481,74 @@
     return srcChild ? (srcChild.src || srcChild.getAttribute("src") || "") : "";
   }
 
-  function mediaElements(chatRoot, composer) {
+  function findLatestPromptElement(chatRoot, composer, anchors) {
+    if (!anchors || !anchors.length) return null;
+    const root = chatRoot || document.body;
+    const composerBox = findComposerContainer(composer, root);
+    const colBounds = composerColumnBounds(composer, root);
+    const skipTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEXTAREA", "INPUT", "NAV", "ASIDE"]);
+    // 优先用最靠后且最具唯一性的锚点（如“用户 说：...”或尾行）定位本轮刚发出的提示词气泡节点
+    const ordered = [...anchors].sort((a, b) => {
+      const aUser = a.includes("说：") ? 0 : 1;
+      const bUser = b.includes("说：") ? 0 : 1;
+      return aUser - bUser;
+    });
+    for (const anchor of ordered) {
+      let lastMatchEl = null;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+        acceptNode(node) {
+          if (node.nodeType === Node.ELEMENT_NODE) {
+            if (composerBox && composerBox.contains(node)) return NodeFilter.FILTER_REJECT;
+            if (skipTags.has(node.tagName)) return NodeFilter.FILTER_REJECT;
+            if (colBounds && node !== root && !node.contains(composer)) {
+              const nr = node.getBoundingClientRect();
+              if (nr.width > 0 && nr.height > 0 &&
+                  (nr.left >= colBounds.right + 12 || nr.right <= colBounds.left - 12)) {
+                return NodeFilter.FILTER_REJECT;
+              }
+            }
+            return NodeFilter.FILTER_SKIP;
+          }
+          if (!node.nodeValue || !node.nodeValue.includes(anchor)) return NodeFilter.FILTER_SKIP;
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      });
+      let n;
+      while ((n = walker.nextNode())) {
+        if (n.parentElement) lastMatchEl = nearestBlock(n.parentElement, root);
+      }
+      if (lastMatchEl) return lastMatchEl;
+      // 若提示词单行被拆进多个 inline span，降级扫块级元素文本
+      for (const blk of root.querySelectorAll("p, div, pre, li")) {
+        if (composerBox && composerBox.contains(blk)) continue;
+        if (blk === root || blk.contains(composer)) continue;
+        if (blk.children.length > 8) continue;
+        const txt = blk.textContent || "";
+        if (txt.length <= 4000 && txt.includes(anchor)) {
+          lastMatchEl = blk;
+        }
+      }
+      if (lastMatchEl) return lastMatchEl;
+    }
+    return null;
+  }
+
+  function isStrictlyAfter(anchorEl, targetEl) {
+    if (!anchorEl || !targetEl) return true;
+    if (anchorEl === targetEl) return false;
+    const pos = anchorEl.compareDocumentPosition(targetEl);
+    if (pos & Node.DOCUMENT_POSITION_CONTAINED_BY) return false;
+    return Boolean(pos & Node.DOCUMENT_POSITION_FOLLOWING);
+  }
+
+  function mediaElements(chatRoot, composer, afterEl = null) {
     const root = chatRoot || document.body;
     const colBounds = composerColumnBounds(composer || findComposer(), root);
     const found = [];
     const seenSrc = new Set();
     for (const el of root.querySelectorAll("img, audio, video, a[href]")) {
       if (el.closest("nav, aside")) continue;
+      if (afterEl && !isStrictlyAfter(afterEl, el)) continue;
       if (colBounds) {
         const er = el.getBoundingClientRect();
         if (er.width > 0 && er.height > 0 &&
@@ -682,9 +743,10 @@
           current = afterPromptBody;
         }
       }
+      const promptEl = findLatestPromptElement(chatRoot, composer, turnState.anchors);
       const freshAudioCount = audioWidgetElements(chatRoot)
-        .filter((el) => !turnState.beforeAudioWidgets.has(el)).length;
-      const freshDomMediaCount = mediaElements(chatRoot, composer)
+        .filter((el) => !turnState.beforeAudioWidgets.has(el) && isStrictlyAfter(promptEl, el)).length;
+      const freshDomMediaCount = mediaElements(chatRoot, composer, promptEl)
         .filter((el) => !turnState.beforeMedia.has(mediaSrcOf(el))).length;
       const stopActive = isGenerating(composer, chatRoot, turnState.beforeStopBtns);
       const domRecentlyActive =
@@ -704,8 +766,9 @@
       if (!turnState) return { domUrls: [], audioBlobs: [], audioUrls: [], newAudioWidgets: 0, cacheSize: 0 };
       const composer = findComposer();
       const chatRoot = findChatRoot(composer);
+      const promptEl = findLatestPromptElement(chatRoot, composer, turnState.anchors);
       const domUrls = [];
-      for (const el of mediaElements(chatRoot, composer)) {
+      for (const el of mediaElements(chatRoot, composer, promptEl)) {
         const src = mediaSrcOf(el);
         if (!src || turnState.beforeMedia.has(src)) continue;
         const kind = el.tagName === "IMG" ? "image"
@@ -715,7 +778,7 @@
         domUrls.push({ src, kind, name: (src.split("/").pop() || "").split("?")[0] });
       }
       const freshWidgets = audioWidgetElements(chatRoot)
-        .filter((el) => !turnState.beforeAudioWidgets.has(el));
+        .filter((el) => !turnState.beforeAudioWidgets.has(el) && isStrictlyAfter(promptEl, el));
       let audioRes = { urls: [], blobs: [], cacheSize: 0 };
       if (freshWidgets.length > 0) {
         audioRes = await extractAudioFromWidgets(freshWidgets, true);
