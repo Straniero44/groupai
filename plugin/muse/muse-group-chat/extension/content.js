@@ -16,7 +16,7 @@
     sendSelector: "",
     messageSelector: "",
   };
-  const EXT_VERSION = "0.8.4";
+  const EXT_VERSION = "0.8.5";
   let cfg = { ...DEFAULTS };
   const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let busy = false;
@@ -763,19 +763,20 @@
   }
 
   const CROSS_ORIGIN_SKIP_PAGE_FETCH_RE = /^https?:\/\/[^/]*\.metaaivm\.com\//i;
+  const HANDOFF_BLOCK_RE =
+    /(?:^|\n)[ \t]*(?:```[a-zA-Z]*[ \t]*\n[ \t]*)?\[\s*GROUPAI_HANDOFF\s*\](?=[ \t]*(?:\n|$|\*{0,2}(?:participants|queue|user_msg|task_plan|prev_turns|handoff|prompt_parts|shared_snapshot)\*{0,2}\s*[:：]))/i;
 
   async function captureMedia(chatRoot, beforeSrcs, sincePerfTime = 0, beforeAudioWidgets = new Set()) {
-    const candidates = [];
+    const domCandidates = [];
     const seen = new Set();
     const out = [];
-    const deferredAudioFallbacks = [];
     for (const el of mediaElements(chatRoot)) {
       const src = mediaSrcOf(el);
       if (!src || beforeSrcs.has(src) || seen.has(src)) continue;
       seen.add(src);
-      candidates.push({ el, src, forcedKind: "" });
+      domCandidates.push({ el, src, forcedKind: "" });
     }
-    // 按 DOM 节点集合差精准识别本次新出现的 Muse 语音组件（不受虚拟滚动裁掉旧消息导致数量不变的影响）
+    // 按 DOM 节点集合差精准识别本次新出现的 Muse 语音组件（不受虚拟滚动影响）
     const allDocWidgets = audioWidgetElements();
     const freshWidgets = allDocWidgets.filter((el) => !beforeAudioWidgets.has(el));
     const debug = {
@@ -790,88 +791,92 @@
       bgErrors: [],
       hookBlobs: 0,
     };
-    if (freshWidgets.length > 0) {
-      const extracted = await extractAudioFromWidgets(freshWidgets, false);
-      debug.widgetUrls = extracted.urls.slice(0, 5);
-      debug.cacheSize = extracted.cacheSize || 0;
-      for (const b of extracted.blobs) {
-        if (b && b.data_b64) {
-          debug.hookBlobs++;
-          const name = (b.url || "").split("/").pop().split("?")[0] || "voice.mp3";
-          out.push({ kind: "audio", mime: b.mime || "audio/mpeg", name, data_b64: b.data_b64 });
-        }
-      }
-      for (const rawUrl of extracted.urls) {
-        let src = rawUrl;
-        try { src = new URL(rawUrl, location.href).href; } catch {}
-        if (!src || beforeSrcs.has(src) || seen.has(src)) continue;
-        seen.add(src);
-        candidates.push({ el: null, src, forcedKind: "audio" });
-      }
-    }
-    for (const src of recentPerfAudioUrls(sincePerfTime, beforeSrcs)) {
-      if (seen.has(src)) continue;
-      seen.add(src);
-      candidates.push({ el: null, src, forcedKind: "audio" });
-    }
 
-    let audioFailed = false;
-    for (const { el, src, forcedKind } of candidates.slice(0, 10)) {
-      if (forcedKind === "audio" && debug.hookBlobs > 0) continue;
+    const fetchOneCandidate = async ({ el, src, forcedKind }) => {
       const kindHint = forcedKind || inferMediaKind(el, src, "");
       const name = src.split("/").pop().split("?")[0] || kindHint;
       try {
-        // 1. 尝试页面内直接 fetch（跳过已知 CORS 必拒的跨源域名，避免白白重试）
+        // 1. 页面内直连（跳过已知 CORS 必拒的跨源域名）
         if (!CROSS_ORIGIN_SKIP_PAGE_FETCH_RE.test(src)) {
           const blob = await fetchBlobSmart(src);
           if (blob && blob.size > 0 && blob.size <= 25 * 1024 * 1024) {
             const data_b64 = await blobToBase64(blob);
             const mime = blob.type || (forcedKind === "audio" ? "audio/mpeg" : "application/octet-stream");
-            out.push({ kind: forcedKind || inferMediaKind(el, src, mime), mime, name, data_b64 });
-            continue;
+            return { kind: forcedKind || inferMediaKind(el, src, mime), mime, name, data_b64 };
           }
         }
-        // 2. 跨域受保护资源（如 *.metaaivm.com 的语音/图片）：走 MV3 后台 Service Worker 无 CORS + 带 Cookie 下载
+        // 2. MV3 后台 Service Worker 无 CORS + 带 Cookie 下载
         if (/^https?:\/\//i.test(src)) {
           const bg = await fetchViaBackground(src);
           if (bg && bg.ok && bg.data_b64) {
             debug.bgFetched++;
             const mime = bg.mime || (forcedKind === "audio" ? "audio/mpeg" : "application/octet-stream");
-            out.push({ kind: forcedKind || inferMediaKind(el, src, mime), mime, name, data_b64: bg.data_b64 });
-            continue;
+            return { kind: forcedKind || inferMediaKind(el, src, mime), mime, name, data_b64: bg.data_b64 };
           }
           if (bg) debug.bgErrors.push(`${bg.status || bg.error || "fail"}`);
-          if (forcedKind === "audio") {
-            audioFailed = true;
-            // 暂缓放入 source_url，优先尝试第 4 层页面鉴权字节截获，避免重复语音与无谓后端下载超时
-            deferredAudioFallbacks.push({
-              kind: kindHint,
-              mime: "audio/mpeg",
-              name,
-              source_url: src,
-            });
-          } else {
-            out.push({ kind: kindHint, mime: "", name, source_url: src });
-          }
+          return {
+            kind: kindHint,
+            mime: forcedKind === "audio" ? "audio/mpeg" : "",
+            name,
+            source_url: src,
+          };
         }
       } catch { /* 抓不到的媒体跳过，不阻塞文字回复 */ }
+      return null;
+    };
+
+    // 图片等 DOM 媒体与语音组件提取完全并发执行；语音组件直接走 page_hook 缓存/静音点播拿字节，跳过对 metaaivm.com 注定失败的后台重试
+    const audioPromise = freshWidgets.length > 0
+      ? extractAudioFromWidgets(freshWidgets, true)
+      : Promise.resolve({ urls: [], blobs: [], cacheSize: 0 });
+    const domPromise = Promise.all(domCandidates.slice(0, 10).map(fetchOneCandidate));
+
+    const [extracted, domResults] = await Promise.all([audioPromise, domPromise]);
+    for (const item of domResults) {
+      if (item) out.push(item);
     }
 
-    // 4. 若语音链接直连和后台 fetch 均失败（需要页面内鉴权 Token），静音点播直接截获已鉴权的响应字节
-    if (audioFailed && freshWidgets.length > 0 && debug.hookBlobs === 0) {
-      const forced = await extractAudioFromWidgets(freshWidgets, true);
-      debug.cacheSize = forced.cacheSize || debug.cacheSize;
-      for (const b of forced.blobs) {
-        if (b && b.data_b64) {
-          debug.hookBlobs++;
-          const name = (b.url || "").split("/").pop().split("?")[0] || "voice.mp3";
-          out.push({ kind: "audio", mime: b.mime || "audio/mpeg", name, data_b64: b.data_b64 });
+    debug.widgetUrls = extracted.urls.slice(0, 5);
+    debug.cacheSize = extracted.cacheSize || 0;
+    const capturedAudioUrls = new Set();
+    for (const b of extracted.blobs) {
+      if (b && b.data_b64) {
+        debug.hookBlobs++;
+        if (b.url) {
+          capturedAudioUrls.add(b.url);
+          capturedAudioUrls.add(b.url.split("?")[0]);
         }
+        const name = (b.url || "").split("/").pop().split("?")[0] || "voice.mp3";
+        out.push({ kind: "audio", mime: b.mime || "audio/mpeg", name, data_b64: b.data_b64 });
       }
     }
-    // 仅在第 4 层也未截获到字节时，才回退交给本地 Python 中继尝试下载
-    if (debug.hookBlobs === 0 && deferredAudioFallbacks.length > 0) {
-      out.push(...deferredAudioFallbacks);
+
+    // 仅对 page_hook 未直接截获到字节的语音 URL 才走降级拉取
+    const fallbackAudioCandidates = [];
+    if (debug.hookBlobs === 0 || extracted.urls.length > debug.hookBlobs) {
+      for (const rawUrl of extracted.urls) {
+        let src = rawUrl;
+        try { src = new URL(rawUrl, location.href).href; } catch {}
+        if (!src || beforeSrcs.has(src) || seen.has(src)) continue;
+        if (capturedAudioUrls.has(src) || capturedAudioUrls.has(src.split("?")[0])) continue;
+        seen.add(src);
+        fallbackAudioCandidates.push({ el: null, src, forcedKind: "audio" });
+      }
+    }
+    if (debug.hookBlobs === 0) {
+      for (const src of recentPerfAudioUrls(sincePerfTime, beforeSrcs)) {
+        if (seen.has(src) || capturedAudioUrls.has(src)) continue;
+        seen.add(src);
+        fallbackAudioCandidates.push({ el: null, src, forcedKind: "audio" });
+      }
+    }
+    if (fallbackAudioCandidates.length > 0) {
+      const fbResults = await Promise.all(
+        fallbackAudioCandidates.slice(0, Math.max(0, 10 - out.length)).map(fetchOneCandidate)
+      );
+      for (const item of fbResults) {
+        if (item) out.push(item);
+      }
     }
 
     debug.captured = out.length;
@@ -950,11 +955,20 @@
       let lastDomMutationAt = 0;
       let lastHeartbeatSentAt = Date.now();
       let sawAnyActivity = false;
+      let sawStopActive = false;
       let liveState = "waiting_start";
       let liveDetail = `${cfg.role} 已发送，等待 Muse 开始响应…`;
       let liveGenerating = false;
       let checking = false;
       let throttleTimer = null;
+      let settleTimer = null;
+
+      const clearSettleTimer = () => {
+        if (settleTimer) {
+          clearTimeout(settleTimer);
+          settleTimer = null;
+        }
+      };
 
       const sendLivenessHeartbeat = (force = false) => {
         if (settled) return;
@@ -976,6 +990,7 @@
         settled = true;
         currentCancelFn = null;
         if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = null; }
+        clearSettleTimer();
         observer.disconnect();
         tickListeners.delete(check);
         clearInterval(timer);
@@ -1040,6 +1055,7 @@
           const stopActive = isGenerating(composer, chatRoot, beforeStopBtns);
           const domRecentlyActive = lastDomMutationAt > 0 && (now - lastDomMutationAt < 10000);
 
+          if (stopActive) sawStopActive = true;
           if (stopActive || current || freshMediaCount > 0) {
             sawAnyActivity = true;
           }
@@ -1047,6 +1063,7 @@
           if (current || freshMediaCount > 0) {
             const mediaTag = freshMediaCount ? ` + ${freshMediaCount} 媒体` : "";
             if (current !== last || freshMediaCount !== lastMediaCount) {
+              clearSettleTimer();
               last = current;
               lastMediaCount = freshMediaCount;
               stableSince = now;
@@ -1058,16 +1075,18 @@
                 chars: last.length, media_count: lastMediaCount,
               });
             } else {
-              const hasHandoff = /\[\s*GROUPAI_HANDOFF\s*\]/.test(last);
+              const hasHandoff = HANDOFF_BLOCK_RE.test(last);
               const idleMs = now - stableSince;
-              // 只要 Muse 停止按钮仍在（长思考、写共享文件、生图、生成语音等），持续耐心等待并上报活跃心跳，不再 20s 误截断！
+              // 只要 Muse 停止按钮仍在（长思考、写共享文件、生图、生成语音等），持续耐心等待并上报活跃心跳
               if (stopActive) {
+                clearSettleTimer();
                 liveState = "generating";
                 liveGenerating = true;
                 liveDetail = `${cfg.role} 思考/调用工具中（${last.length} 字${mediaTag}）…`;
                 sendLivenessHeartbeat(false);
               } else if (needsHandoff && !hasHandoff) {
-                // FIRST/MIDDLE 必须等到 [GROUPAI_HANDOFF] 才允许交棒
+                clearSettleTimer();
+                // FIRST/MIDDLE 必须等到真实 [GROUPAI_HANDOFF] 区块才允许交棒
                 liveState = domRecentlyActive ? "generating" : "waiting_handoff";
                 liveGenerating = domRecentlyActive;
                 liveDetail = domRecentlyActive
@@ -1075,10 +1094,19 @@
                   : `${cfg.role} 已收到 ${last.length} 字${mediaTag}，等待 [GROUPAI_HANDOFF]…`;
                 sendLivenessHeartbeat(false);
               } else {
-                const requiredStableMs = needsHandoff ? 2500 : (mayGenerateMedia ? 3500 : 2500);
+                // 若本轮明确观测到停止按钮从出现→消失，大幅缩短收尾静默等待并用精准定时器唤醒，消除 1s 轮询取整延迟
+                const requiredStableMs = sawStopActive
+                  ? (needsHandoff ? 800 : (mayGenerateMedia ? 1200 : 800))
+                  : (needsHandoff ? 2000 : (mayGenerateMedia ? 3000 : 2000));
                 if (idleMs >= requiredStableMs) {
                   finish(last, null);
                   return;
+                }
+                if (!settleTimer) {
+                  settleTimer = setTimeout(() => {
+                    settleTimer = null;
+                    check();
+                  }, Math.max(50, requiredStableMs - idleMs + 30));
                 }
                 liveState = "streaming";
                 liveGenerating = true;

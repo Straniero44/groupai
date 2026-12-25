@@ -660,19 +660,27 @@ def parse_mentions(text):
     return mentioned, cleaned or text.strip()
 
 
-HANDOFF_MARKER_RE = re.compile(r"\[\s*GROUPAI_HANDOFF\s*\]")
+# 仅匹配独立成行（或紧跟协议字段名）的真实 [GROUPAI_HANDOFF] 协议区块，绝不截断正文中提及 "[GROUPAI_HANDOFF]" 的正常句子
+HANDOFF_MARKER_RE = re.compile(
+    r"(?:^|\n)[ \t]*(?:```[a-zA-Z]*[ \t]*\n[ \t]*)?\[\s*GROUPAI_HANDOFF\s*\](?=[ \t]*(?:\n|$|\*{0,2}(?:"
+    + "|".join(HANDOFF_FIELDS)
+    + r")\*{0,2}\s*[:：]))",
+    re.IGNORECASE,
+)
 
 
 def split_handoff(reply):
     """Split a reply into user-visible text and the internal handoff block.
 
-    The [GROUPAI_HANDOFF] block is member-to-member protocol: it is stripped
-    from the timeline the user sees and only injected into later members'
-    prompts. Tolerates syntax-highlighted span splits like `[\\nGROUPAI_HANDOFF\\n]`.
+    Only strips a standalone/protocol [GROUPAI_HANDOFF] block (tolerating
+    syntax-highlighted span splits like `[\\nGROUPAI_HANDOFF\\n]` and glued
+    keys like `[GROUPAI_HANDOFF]participants: ...`), never truncating normal
+    prose that merely mentions `[GROUPAI_HANDOFF]` mid-sentence.
     """
-    m = HANDOFF_MARKER_RE.search(reply)
-    if not m:
+    matches = list(HANDOFF_MARKER_RE.finditer(reply))
+    if not matches:
         return reply.strip(), ""
+    m = matches[-1]
     visible = reply[:m.start()].rstrip()
     # Strip trailing markdown code fence opener if model wrapped the handoff block
     visible = re.sub(r"\n?```(?:text|yaml|markdown)?\s*$", "", visible).strip()
@@ -698,7 +706,8 @@ def parse_handoff(block):
     current_key = None
     for raw_line in normalized.splitlines():
         stripped = raw_line.strip()
-        if not stripped or stripped == "[GROUPAI_HANDOFF]" or stripped.startswith("```"):
+        if (not stripped or stripped == "[GROUPAI_HANDOFF]" or stripped.startswith("```")
+                or re.match(r"^\[\s*/\s*GROUPAI_HANDOFF\s*\]$", stripped, re.IGNORECASE)):
             continue
         m = re.match(r"^\s*(?:[-*•]\s*)?\*{0,2}(\w+)\*{0,2}\s*[:：]\s*(.*)$", raw_line)
         if m and m.group(1).lower() in HANDOFF_FIELDS:

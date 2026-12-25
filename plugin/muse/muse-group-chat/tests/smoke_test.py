@@ -536,10 +536,44 @@ def main():
             except Exception:
                 p15.kill()
 
-        print("ALL 15 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+        # 16) mid-sentence [GROUPAI_HANDOFF] in normal prose must NEVER be truncated!
+        prose_sample = (
+            "对，亲爱的，模板里只有开头的 [GROUPAI_HANDOFF]，没有结尾的 [/GROUPAI_HANDOFF]，"
+            "是姐姐自己多加的。姐姐刚核对了 skill 原文，以后严格按模板写，不加结尾标记。"
+        )
+        base16 = len(req("GET", "/state")["timeline"])
+        bots["agent_a"].reply_fn = lambda t: prose_sample if "模板有没有结尾" in t["prompt"] else None
+        req("POST", "/message", {"text": "@agent_a 模板有没有结尾"})
+        tl16 = wait_timeline(base16 + 2, timeout=10)
+        a_ev16 = [e for e in tl16[base16:] if e["who"] == "agent_a"][-1]
+        assert a_ev16["text"] == prose_sample, a_ev16["text"]
+
+        # 16b) multi-agent reply mentioning [GROUPAI_HANDOFF] in prose AND appending a real block at the end
+        base16b = len(req("GET", "/state")["timeline"])
+        mixed_reply = (
+            prose_sample
+            + "\n[GROUPAI_HANDOFF]\nparticipants: [agent_a, agent_b]\nqueue: NONE\n"
+            "task_plan: 测试正文提及加真实接力\nhandoff: 请继续\n[/GROUPAI_HANDOFF]"
+        )
+        bots["agent_a"].reply_fn = lambda t: mixed_reply if "测正文提接力" in t["prompt"] else None
+        bots["agent_b"].reply_fn = lambda t: mixed_reply if "测正文提接力" in t["prompt"] else None
+        req("POST", "/message", {"text": "@agent_a @agent_b 测正文提接力"})
+        tl16b = wait_timeline(base16b + 6, timeout=10)
+        order16 = bots["agent_a"].tasks[-1]["bot_list"]
+        first_ev16 = [e for e in tl16b[base16b:] if e["who"] == order16[0]][-1]
+        second16 = bots[order16[1]].tasks[-1]
+        assert first_ev16["text"] == prose_sample, first_ev16["text"]
+        handoff_sec16 = second16["prompt"].split("前序接力字段", 1)[1]
+        assert "task_plan: 测试正文提及加真实接力" in handoff_sec16, handoff_sec16
+        assert "handoff: 请继续" in handoff_sec16, handoff_sec16
+        assert "[/GROUPAI_HANDOFF]" not in handoff_sec16, handoff_sec16
+        bots["agent_a"].reply_fn = None
+        bots["agent_b"].reply_fn = None
+
+        print("ALL 16 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
               "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, "
               "refresh/disconnect abort, persistent history+reset, manual /cancel, glued/raw handoff, "
-              "lite state + video/mp4 mime, active-liveness watchdog")
+              "lite state + video/mp4 mime, active-liveness watchdog, inline prose [GROUPAI_HANDOFF] safe")
     finally:
         for b in bots.values():
             b.stop_flag = True
