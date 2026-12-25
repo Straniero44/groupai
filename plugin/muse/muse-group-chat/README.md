@@ -63,15 +63,9 @@ muse-group-chat/
 pip install playwright
 ```
 
-### 2. 配置角色并完成一次性登录
+### 2. 为每个角色完成一次性登录（自动新增或更新配置）
 
-复制模板生成本地配置（或直接运行 `--login` 自动生成后按需修改角色名）：
-
-```bash
-cp headless/agents.example.json headless/agents.json
-```
-
-编辑 `headless/agents.json` 将 `role` 改为你的实际 Agent 名称，然后为每个账号运行**仅一次**登录：
+直接运行 `--login <角色名>` 即可（无需提前手改 `headless/agents.json`：角色不存在会自动新增条目，已存在则更新其登录态与旁路 URL）：
 
 ```bash
 python3 headless/runner.py --login agent_a
@@ -79,7 +73,7 @@ python3 headless/runner.py --login agent_b
 ```
 
 - 会弹出一次可见窗口：登录对应 Muse 账号，点进该账号的**专用旁路聊天（`/thread/<uuid>`）**后回终端按回车；
-- 自动保存登录态到 `headless/profiles/<角色>/` 并写入实时 `side_chat_url`；
+- 自动保存登录态到 `headless/profiles/<角色>/` 并写入或更新 `side_chat_url`；
 - 也支持在 `headless/agents.json` 中填写 `cookies_file` 导入 Cookie-Editor 导出的 JSON。
 
 ### 3. 一键无头启动（以后只需这一条命令）

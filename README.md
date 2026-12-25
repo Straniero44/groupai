@@ -63,8 +63,7 @@ shared/record.md    # 多人场次共享统计（联动 wenai 时使用）
 # 1. 安装 Playwright（仅需一次）
 pip install playwright
 
-# 2. 复制配置并修改 role 为你的实际 Agent 名，然后每个账号完成一次登录并保存旁路聊天 URL
-cp plugin/muse/muse-group-chat/headless/agents.example.json plugin/muse/muse-group-chat/headless/agents.json
+# 2. 每个账号完成一次登录并保存旁路聊天 URL（角色不存在自动新增，已存在则更新）
 python3 plugin/muse/muse-group-chat/headless/runner.py --login agent_a
 python3 plugin/muse/muse-group-chat/headless/runner.py --login agent_b
 

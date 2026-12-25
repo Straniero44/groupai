@@ -113,13 +113,20 @@ def is_relay_up(relay_url):
         return False
 
 
-def ensure_config(path):
+def ensure_config(path, empty_agents=False):
     if path.exists():
         return json.loads(path.read_text(encoding="utf-8"))
-    if EXAMPLE_CONFIG.exists():
+    if not empty_agents and EXAMPLE_CONFIG.exists():
         shutil.copyfile(EXAMPLE_CONFIG, path)
     else:
-        path.write_text(json.dumps({"relay": "http://127.0.0.1:8765", "agents": []}, indent=2), encoding="utf-8")
+        default_cfg = {
+            "relay": "http://127.0.0.1:8765",
+            "user": "用户",
+            "browser": "auto",
+            "headless": True,
+            "agents": [],
+        }
+        save_config(path, default_cfg)
     print(f"已创建配置文件：{path}")
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -211,23 +218,37 @@ def launch_context(pw, profile_dir, browser_pref="auto", headless=True):
 def run_login(cfg_path, cfg, role_filter=""):
     from playwright.sync_api import sync_playwright
 
-    agents = cfg.get("agents") or []
+    agents = cfg.setdefault("agents", [])
+    role_filter = (role_filter or "").strip()
     targets = [
-        a for a in agents
+        (a, False) for a in agents
         if not role_filter or a.get("role", "").lower() == role_filter.lower()
     ]
     if not targets:
-        print(f"未在 {cfg_path} 中找到角色：{role_filter}")
-        sys.exit(1)
+        if not role_filter:
+            print(f"{cfg_path} 中没有配置任何 Agent，请使用 --login <角色名> 新增并登录。")
+            sys.exit(1)
+        new_agent = {
+            "role": role_filter,
+            "side_chat_url": "",
+            "profile_dir": f"profiles/{role_filter}",
+            "cookies_file": "",
+            "composer_selector": "",
+            "send_selector": "",
+            "message_selector": "",
+        }
+        print(f"[{role_filter}] 未在 {cfg_path.name} 中找到该角色，登录完成后将自动新增到配置中。")
+        targets = [(new_agent, True)]
 
     with sync_playwright() as pw:
-        for agent in targets:
+        for agent, is_new in targets:
             role = agent["role"]
             pdir = pathlib.Path(agent.get("profile_dir") or f"profiles/{role}")
             if not pdir.is_absolute():
                 pdir = cfg_path.parent / pdir
             start_url = agent.get("side_chat_url") or "https://muse.ai/"
-            print(f"\n[{role}] 正在打开登录窗口：{start_url}")
+            action_label = "新增并登录" if is_new else "更新登录态与旁路配置"
+            print(f"\n[{role}] 正在打开登录窗口（{action_label}）：{start_url}")
             print(f"[{role}] 请在浏览器中登录 Muse，并打开你要绑定的旁路聊天页面。")
             ctx = launch_context(pw, pdir, browser_pref=cfg.get("browser", "auto"), headless=False)
             try:
@@ -254,11 +275,13 @@ def run_login(cfg_path, cfg, role_filter=""):
                 if len(live_urls) > 1:
                     print(f"[{role}] 检测到 {len(live_urls)} 个标签页：" + " | ".join(live_urls))
                 cur_url = uuid_urls[-1] if uuid_urls else (muse_urls[-1] if muse_urls else (live_urls[-1] if live_urls else ""))
+                if is_new and agent not in agents:
+                    agents.append(agent)
                 if cur_url.startswith("https://muse.ai"):
                     if CHAT_UUID_RE.search(cur_url):
                         agent["side_chat_url"] = cur_url
                         save_config(cfg_path, cfg)
-                        print(f"[{role}] 已保存旁路聊天 URL：{cur_url}")
+                        print(f"[{role}] 已{'新增并保存' if is_new else '更新'}旁路聊天 URL：{cur_url}")
                     else:
                         print(
                             f"[{role}] 警告：当前 URL ({cur_url}) 不包含旁路聊天 ID（UUID），"
@@ -268,7 +291,12 @@ def run_login(cfg_path, cfg, role_filter=""):
                             agent["side_chat_url"] = cur_url
                             save_config(cfg_path, cfg)
                         else:
+                            if is_new:
+                                save_config(cfg_path, cfg)
                             print(f"[{role}] 登录态已保存（保留原 side_chat_url：{agent['side_chat_url']}）")
+                elif is_new:
+                    save_config(cfg_path, cfg)
+                    print(f"[{role}] 已新增角色到 {cfg_path.name}（未检测到 muse.ai 页面，请稍后补填 side_chat_url）。")
             finally:
                 ctx.close()
     print("\n登录保存完成！现在可以运行 `python headless/runner.py` 进入纯后台无窗口模式。")
@@ -890,7 +918,7 @@ def main():
     args = ap.parse_args()
 
     cfg_path = pathlib.Path(args.config).resolve()
-    cfg = ensure_config(cfg_path)
+    cfg = ensure_config(cfg_path, empty_agents=bool(args.login))
 
     if args.login is not None:
         run_login(cfg_path, cfg, role_filter=args.login)
