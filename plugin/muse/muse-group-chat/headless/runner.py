@@ -37,13 +37,13 @@ MUSE_DOM_JS = HERE / "muse_dom.js"
 RELAY_PY = ROOT / "relay" / "relay.py"
 DEFAULT_CONFIG = HERE / "agents.json"
 EXAMPLE_CONFIG = HERE / "agents.example.json"
-RUNNER_VERSION = "headless-0.1.1"
+RUNNER_VERSION = "headless-0.1.2"
 MEDIA_CAP = 25 * 1024 * 1024
 IGNORED_MEDIA_SHA256 = {
     "ff3273268c9a8f48ddedbba7f0a915086445fcf195049d41654e92d6568216f2",
 }
 SKIP_URL_RE = re.compile(
-    r"(/_next/|/static/|favicon|avatar|icon|logo|\.svg(\?|$)|\.css(\?|$)|\.js(\?|$))",
+    r"(/_next/|/static/|/images/landing/|muse\.ai/images/|favicon|avatar|icon|logo|\.svg(\?|$)|\.css(\?|$)|\.js(\?|$))",
     re.IGNORECASE,
 )
 AUDIO_URL_RE = re.compile(
@@ -509,8 +509,8 @@ class HeadlessAgentWorker(threading.Thread):
                 stop_active = bool(snap.get("stopActive"))
                 dom_active = bool(snap.get("domRecentlyActive"))
                 with self.capture_lock:
-                    net_media_count = len(self.captured_media)
-                fresh_media = max(int(snap.get("freshMediaCount") or 0), net_media_count)
+                    net_audio_count = sum(1 for m in self.captured_media if m.get("kind") == "audio")
+                fresh_media = max(int(snap.get("freshMediaCount") or 0), net_audio_count)
 
                 if stop_active:
                     saw_stop = True
@@ -614,12 +614,40 @@ class HeadlessAgentWorker(threading.Thread):
             ) and not dom_media.get("audioBlobs"):
                 page.wait_for_timeout(600)
 
+            dom_urls_list = dom_media.get("domUrls") or []
+            dom_img_urls = {d["src"] for d in dom_urls_list if d.get("src")}
             with self.capture_lock:
-                items = [
-                    {k: v for k, v in m.items() if k != "url"}
-                    for m in self.captured_media
-                ]
-                captured_urls = set(self.seen_media_urls)
+                # 音频直接采信网络层捕获（语音组件无 <audio> 标签）；图片仅采信真正在聊天列新挂载的 DOM <img>，过滤右侧头像与背景图
+                items = []
+                captured_urls = set()
+                for m in self.captured_media:
+                    u = m.get("url") or ""
+                    if m.get("kind") == "image" and u not in dom_img_urls:
+                        continue
+                    captured_urls.add(u)
+                    items.append({k: v for k, v in m.items() if k != "url"})
+
+            # 补充 DOM 聊天列中新出现但未走 _on_response 的图片（如缓存图片或 blob: 图片）
+            for d in dom_urls_list:
+                src = d.get("src") or ""
+                if not src or src in captured_urls or len(items) >= 10:
+                    continue
+                if d.get("data_b64"):
+                    captured_urls.add(src)
+                    items.append({
+                        "kind": d.get("kind") or "image",
+                        "mime": d.get("mime") or "image/webp",
+                        "name": d.get("name") or "image.webp",
+                        "data_b64": d["data_b64"],
+                    })
+                elif src.startswith(("http://", "https://")):
+                    captured_urls.add(src)
+                    items.append({
+                        "kind": d.get("kind") or "image",
+                        "mime": "",
+                        "name": d.get("name") or "image",
+                        "source_url": src,
+                    })
 
             # Merge any audio bytes returned directly by page_hook.js if network hook missed them
             hook_blobs = 0

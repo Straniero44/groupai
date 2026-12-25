@@ -305,19 +305,54 @@
     return true;
   }
 
+  function narrowToComposerColumn(root, composer) {
+    if (!root || !composer) return root;
+    const cr = composer.getBoundingClientRect();
+    if (cr.width <= 0 || cr.height <= 0) return root;
+    let cur = root;
+    for (let step = 0; step < 4; step++) {
+      const cs = getComputedStyle(cur);
+      const isRowFlex = cs.display.includes("flex") && !cs.flexDirection.startsWith("column");
+      const isGrid = cs.display.includes("grid");
+      if (!isRowFlex && !isGrid) break;
+      const children = [...cur.children].filter((ch) => {
+        const r = ch.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      if (children.length < 2) break;
+      const overlapping = children.filter((ch) => {
+        const r = ch.getBoundingClientRect();
+        const overlapW = Math.min(r.right, cr.right) - Math.max(r.left, cr.left);
+        return overlapW > cr.width * 0.4 && r.height > window.innerHeight * 0.45;
+      });
+      if (overlapping.length === 1) {
+        cur = overlapping[0];
+      } else {
+        break;
+      }
+    }
+    return cur;
+  }
+
   function findChatRoot(composer) {
+    if (composer) {
+      const ownMain = composer.closest("main");
+      if (ownMain && isVisible(ownMain)) return narrowToComposerColumn(ownMain, composer);
+    }
     const main = document.querySelector("main");
-    if (main && isVisible(main)) return main;
+    if (main && isVisible(main) && (!composer || main.contains(composer))) {
+      return narrowToComposerColumn(main, composer);
+    }
     // 从 composer 向上找包含消息列表的最近大容器（不含侧边栏）
     let node = composer ? composer.parentElement : null;
     while (node && node !== document.body) {
       const r = node.getBoundingClientRect();
-      if (r.height > window.innerHeight * 0.55 && r.width > 360) {
-        return node;
+      if (r.height > window.innerHeight * 0.5 && r.width > 320) {
+        return narrowToComposerColumn(node, composer);
       }
       node = node.parentElement;
     }
-    return document.body;
+    return narrowToComposerColumn(document.body, composer);
   }
 
   function findComposerContainer(composer, chatRoot) {
@@ -488,19 +523,38 @@
     if (chatText.startsWith(beforeChatText)) {
       return { region: chatText.slice(beforeChatText.length), matchedBoundary: true };
     }
-    // 虚拟滚动或末尾时间文案变化导致头部不匹配时，依次用旧文本末尾多个切片定位新区域起点
-    const slices = [
-      beforeChatText.slice(-120),
-      beforeChatText.length > 240 ? beforeChatText.slice(-240, -120) : "",
-      beforeChatText.length > 360 ? beforeChatText.slice(-360, -240) : "",
-    ];
-    for (const seg of slices) {
-      const idx = seg.length >= 24 ? chatText.lastIndexOf(seg) : -1;
-      if (idx >= 0) {
-        return { region: chatText.slice(idx + seg.length), matchedBoundary: true };
+    // 若聊天区后方存在右侧活动面板等静态 DOM 尾部，先剥离公共尾部再切片
+    let coreBefore = beforeChatText;
+    let coreChat = chatText;
+    let s = 0;
+    const maxS = Math.min(beforeChatText.length, chatText.length);
+    while (
+      s < maxS &&
+      beforeChatText.charCodeAt(beforeChatText.length - 1 - s) ===
+        chatText.charCodeAt(chatText.length - 1 - s)
+    ) {
+      s++;
+    }
+    if (s >= 40) {
+      coreBefore = beforeChatText.slice(0, beforeChatText.length - s);
+      coreChat = chatText.slice(0, chatText.length - s);
+      if (coreChat.startsWith(coreBefore)) {
+        return { region: coreChat.slice(coreBefore.length), matchedBoundary: true };
       }
     }
-    return { region: chatText, matchedBoundary: false };
+    // 虚拟滚动或末尾时间文案变化导致头部不匹配时，依次用旧文本末尾多个切片定位新区域起点
+    const slices = [
+      coreBefore.slice(-120),
+      coreBefore.length > 240 ? coreBefore.slice(-240, -120) : "",
+      coreBefore.length > 360 ? coreBefore.slice(-360, -240) : "",
+    ];
+    for (const seg of slices) {
+      const idx = seg.length >= 24 ? coreChat.lastIndexOf(seg) : -1;
+      if (idx >= 0) {
+        return { region: coreChat.slice(idx + seg.length), matchedBoundary: true };
+      }
+    }
+    return { region: coreChat, matchedBoundary: false };
   }
 
   function extractReplyAfterPrompt(chatText, beforeChatText, anchors, beforeAnchorCounts) {

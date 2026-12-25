@@ -96,20 +96,53 @@
     ].filter(Boolean).join(" ").trim();
   }
 
+  function narrowToComposerColumn(root, composer) {
+    if (!root || !composer) return root;
+    const cr = composer.getBoundingClientRect();
+    if (cr.width <= 0 || cr.height <= 0) return root;
+    let cur = root;
+    for (let step = 0; step < 4; step++) {
+      const cs = getComputedStyle(cur);
+      const isRowFlex = cs.display.includes("flex") && !cs.flexDirection.startsWith("column");
+      const isGrid = cs.display.includes("grid");
+      if (!isRowFlex && !isGrid) break;
+      const children = [...cur.children].filter((ch) => {
+        const r = ch.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      if (children.length < 2) break;
+      const overlapping = children.filter((ch) => {
+        const r = ch.getBoundingClientRect();
+        const overlapW = Math.min(r.right, cr.right) - Math.max(r.left, cr.left);
+        return overlapW > cr.width * 0.4 && r.height > window.innerHeight * 0.45;
+      });
+      if (overlapping.length === 1) {
+        cur = overlapping[0];
+      } else {
+        break;
+      }
+    }
+    return cur;
+  }
+
   function findChatRoot(composer) {
     if (composer) {
       const ownMain = composer.closest("main");
-      if (ownMain && isVisible(ownMain)) return ownMain;
+      if (ownMain && isVisible(ownMain)) return narrowToComposerColumn(ownMain, composer);
     }
     const main = document.querySelector("main");
-    if (main && isVisible(main) && (!composer || main.contains(composer))) return main;
+    if (main && isVisible(main) && (!composer || main.contains(composer))) {
+      return narrowToComposerColumn(main, composer);
+    }
     let node = composer ? composer.parentElement : null;
     while (node && node !== document.body) {
       const r = node.getBoundingClientRect();
-      if (r.height > window.innerHeight * 0.5 && r.width > 320) return node;
+      if (r.height > window.innerHeight * 0.5 && r.width > 320) {
+        return narrowToComposerColumn(node, composer);
+      }
       node = node.parentElement;
     }
-    return document.body;
+    return narrowToComposerColumn(document.body, composer);
   }
 
   function findComposerContainer(composer, chatRoot) {
@@ -336,16 +369,35 @@
     if (chatText.startsWith(beforeChatText)) {
       return { region: chatText.slice(beforeChatText.length), matchedBoundary: true };
     }
+    // 若页面聊天区后方存在静态侧边栏/右侧活动面板（DOM 顺序在聊天列表之后），先剥离公共尾部再切片
+    let coreBefore = beforeChatText;
+    let coreChat = chatText;
+    let s = 0;
+    const maxS = Math.min(beforeChatText.length, chatText.length);
+    while (
+      s < maxS &&
+      beforeChatText.charCodeAt(beforeChatText.length - 1 - s) ===
+        chatText.charCodeAt(chatText.length - 1 - s)
+    ) {
+      s++;
+    }
+    if (s >= 40) {
+      coreBefore = beforeChatText.slice(0, beforeChatText.length - s);
+      coreChat = chatText.slice(0, chatText.length - s);
+      if (coreChat.startsWith(coreBefore)) {
+        return { region: coreChat.slice(coreBefore.length), matchedBoundary: true };
+      }
+    }
     const slices = [
-      beforeChatText.slice(-120),
-      beforeChatText.length > 240 ? beforeChatText.slice(-240, -120) : "",
-      beforeChatText.length > 360 ? beforeChatText.slice(-360, -240) : "",
+      coreBefore.slice(-120),
+      coreBefore.length > 240 ? coreBefore.slice(-240, -120) : "",
+      coreBefore.length > 360 ? coreBefore.slice(-360, -240) : "",
     ];
     for (const seg of slices) {
-      const idx = seg.length >= 24 ? chatText.lastIndexOf(seg) : -1;
-      if (idx >= 0) return { region: chatText.slice(idx + seg.length), matchedBoundary: true };
+      const idx = seg.length >= 24 ? coreChat.lastIndexOf(seg) : -1;
+      if (idx >= 0) return { region: coreChat.slice(idx + seg.length), matchedBoundary: true };
     }
-    return { region: chatText, matchedBoundary: false };
+    return { region: coreChat, matchedBoundary: false };
   }
 
   function extractReplyAfterPrompt(chatText, beforeChatText, anchors, beforeAnchorCounts) {
@@ -421,7 +473,11 @@
     return found;
   }
 
-  function audioWidgetElements() {
+  function audioWidgetElements(chatRoot) {
+    const root = chatRoot || document;
+    const inside = [...root.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')]
+      .filter((el) => !el.closest("nav, aside"));
+    if (inside.length > 0 || root === document) return inside;
     return [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')]
       .filter((el) => !el.closest("nav, aside"));
   }
@@ -485,7 +541,7 @@
       const beforeMedia = new Set(
         mediaElements(chatRoot).map((el) => mediaSrcOf(el)).filter(Boolean)
       );
-      const beforeAudioWidgets = new Set(audioWidgetElements());
+      const beforeAudioWidgets = new Set(audioWidgetElements(chatRoot));
       const beforeStopBtns = new Set(findStopButtons(composer));
       const anchors = buildPromptAnchors(promptText);
       const beforeAnchorCounts = new Map(
@@ -570,7 +626,7 @@
           current = afterPromptBody;
         }
       }
-      const freshAudioCount = audioWidgetElements()
+      const freshAudioCount = audioWidgetElements(chatRoot)
         .filter((el) => !turnState.beforeAudioWidgets.has(el)).length;
       const freshDomMediaCount = mediaElements(chatRoot)
         .filter((el) => !turnState.beforeMedia.has(mediaSrcOf(el))).length;
@@ -602,11 +658,32 @@
           : "";
         domUrls.push({ src, kind, name: (src.split("/").pop() || "").split("?")[0] });
       }
-      const freshWidgets = audioWidgetElements()
+      const freshWidgets = audioWidgetElements(chatRoot)
         .filter((el) => !turnState.beforeAudioWidgets.has(el));
       let audioRes = { urls: [], blobs: [], cacheSize: 0 };
       if (freshWidgets.length > 0) {
         audioRes = await extractAudioFromWidgets(freshWidgets, true);
+      }
+      // 顺便给新 DOM 图片做页面内 blob 转 base64（防止缓存图片未触发 Playwright response 事件）
+      for (const d of domUrls) {
+        if (d.kind === "image" && d.src && d.src.startsWith("blob:")) {
+          try {
+            const resp = await fetch(d.src);
+            if (resp.ok) {
+              const blob = await resp.blob();
+              if (blob.size > 4096 && blob.size <= 25 * 1024 * 1024) {
+                const b64 = await new Promise((resolve, reject) => {
+                  const fr = new FileReader();
+                  fr.onload = () => resolve(String(fr.result).split(",")[1]);
+                  fr.onerror = reject;
+                  fr.readAsDataURL(blob);
+                });
+                d.data_b64 = b64;
+                d.mime = blob.type || "image/webp";
+              }
+            }
+          } catch {}
+        }
       }
       return {
         domUrls: domUrls.slice(0, 10),
