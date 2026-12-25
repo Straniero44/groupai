@@ -235,7 +235,12 @@ def run_login(cfg_path, cfg, role_filter=""):
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
                 page.goto(start_url, wait_until="domcontentloaded", timeout=60000)
                 input(f"[{role}] 完成登录并停留在旁路聊天页面后，按回车保存并关闭窗口… ")
-                cur_url = page.url
+                muse_pages = [p for p in ctx.pages if (p.url or "").startswith("https://muse.ai")]
+                uuid_pages = [p for p in muse_pages if CHAT_UUID_RE.search(p.url or "")]
+                if len(ctx.pages) > 1:
+                    print(f"[{role}] 检测到 {len(ctx.pages)} 个标签页：" + " | ".join(p.url for p in ctx.pages))
+                chosen_page = uuid_pages[-1] if uuid_pages else (muse_pages[-1] if muse_pages else page)
+                cur_url = chosen_page.url or ""
                 if cur_url.startswith("https://muse.ai"):
                     if CHAT_UUID_RE.search(cur_url):
                         agent["side_chat_url"] = cur_url
