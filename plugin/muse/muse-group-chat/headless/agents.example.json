@@ -5,18 +5,18 @@
   "headless": true,
   "agents": [
     {
-      "role": "Anne",
+      "role": "agent_a",
       "side_chat_url": "",
-      "profile_dir": "profiles/Anne",
+      "profile_dir": "profiles/agent_a",
       "cookies_file": "",
       "composer_selector": "",
       "send_selector": "",
       "message_selector": ""
     },
     {
-      "role": "April",
+      "role": "agent_b",
       "side_chat_url": "",
-      "profile_dir": "profiles/April",
+      "profile_dir": "profiles/agent_b",
       "cookies_file": "",
       "composer_selector": "",
       "send_selector": "",

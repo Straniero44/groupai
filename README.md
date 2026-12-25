@@ -66,8 +66,8 @@ shared/record.md    # 多人场次共享统计（联动 wenai 时使用）
 pip install playwright
 
 # 首次每个账号登录一次并保存旁路聊天 URL
-python3 plugin/muse/muse-group-chat/headless/runner.py --login Anne
-python3 plugin/muse/muse-group-chat/headless/runner.py --login April
+python3 plugin/muse/muse-group-chat/headless/runner.py --login agent_a
+python3 plugin/muse/muse-group-chat/headless/runner.py --login agent_b
 
 # 以后一条命令启动（自动拉起 relay.py + 独立聊天窗口 + 后台无头上线）
 python3 plugin/muse/muse-group-chat/headless/runner.py --user <你的称呼>

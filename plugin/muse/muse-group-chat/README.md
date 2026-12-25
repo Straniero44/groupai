@@ -85,8 +85,8 @@ muse.ai 网页 DOM 发消息、读回复，网页改版可能失效，失效时�
 2. 复制配置（首次运行 `--login` 也会自动生成 `headless/agents.json`）并完成每个账号**仅一次**的登录与旁路聊天 URL 保存：
 
    ```bash
-   python3 headless/runner.py --login Anne
-   python3 headless/runner.py --login April
+   python3 headless/runner.py --login agent_a
+   python3 headless/runner.py --login agent_b
    ```
 
    （会弹一次可见窗口登录 Muse 并停留在要绑定的旁路聊天页面，回车后自动保存登录态到 `headless/profiles/<角色>/` 并把 URL 写入 `headless/agents.json`。也支持在 `agents.json` 中填 `cookies_file` 导入 Cookie-Editor JSON。）
