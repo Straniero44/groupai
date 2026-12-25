@@ -16,11 +16,12 @@
     sendSelector: "",
     messageSelector: "",
   };
-  const EXT_VERSION = "0.8.5";
+  const EXT_VERSION = "0.8.6";
   let cfg = { ...DEFAULTS };
   const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let busy = false;
   let fetchingTask = false;
+  let activeTaskId = "";
   let currentCancelFn = null;
   let taskStream = null;
   let taskStreamUrl = "";
@@ -1094,10 +1095,13 @@
                   : `${cfg.role} 已收到 ${last.length} 字${mediaTag}，等待 [GROUPAI_HANDOFF]…`;
                 sendLivenessHeartbeat(false);
               } else {
-                // 若本轮明确观测到停止按钮从出现→消失，大幅缩短收尾静默等待并用精准定时器唤醒，消除 1s 轮询取整延迟
-                const requiredStableMs = sawStopActive
-                  ? (needsHandoff ? 800 : (mayGenerateMedia ? 1200 : 800))
-                  : (needsHandoff ? 2000 : (mayGenerateMedia ? 3000 : 2000));
+                // 若媒体气泡先于正文挂载（0 字），放宽等待避免误收成纯媒体；若本轮明确观测到停止按钮从出现→消失，缩短收尾等待
+                const hasText = Boolean(last && last.trim());
+                const requiredStableMs = !hasText
+                  ? (mayGenerateMedia ? 4500 : 4000)
+                  : (sawStopActive
+                      ? (needsHandoff ? 800 : (mayGenerateMedia ? 1200 : 800))
+                      : (needsHandoff ? 2000 : (mayGenerateMedia ? 3000 : 2000)));
                 if (idleMs >= requiredStableMs) {
                   finish(last, null);
                   return;
@@ -1172,6 +1176,7 @@
     }
     if (!task || busy) return;
     busy = true;
+    activeTaskId = String(task.task_id || "");
     const tag = task.is_initiator ? "（任务发起人）" : "";
     setStatus(`${cfg.role}${tag} 正在回复… Agent 列表：` +
               `[${(task.bot_list || []).join(", ")}]`);
@@ -1186,7 +1191,7 @@
     } catch (err) {
       if (err && err.isCancelled) {
         busy = false;
-        setStatus("已手动中断");
+        setStatus("已中断");
       } else {
         const msg = String(err?.message || err);
         busy = false;
@@ -1200,6 +1205,7 @@
       }
     } finally {
       currentCancelFn = null;
+      activeTaskId = "";
       busy = false;
       // 若队列里还有下一条任务，立刻拉取
       setTimeout(() => tryFetchTask(), 100);
@@ -1230,8 +1236,17 @@
       taskStream = es;
       es.addEventListener("ready", () => tryFetchTask());
       es.addEventListener("wakeup", () => tryFetchTask());
-      es.addEventListener("cancel", () => {
-        if (currentCancelFn) currentCancelFn();
+      es.addEventListener("cancel", (e) => {
+        if (!currentCancelFn) return;
+        let targetTaskId = "";
+        try {
+          const d = JSON.parse(e.data || "{}");
+          if (d && d.task_id) targetTaskId = String(d.task_id);
+        } catch {}
+        // 无 task_id 表示全局手动中断；带 task_id 时只取消对应任务，防止超时跳过后扩展永久卡死在 busy=true
+        if (!targetTaskId || targetTaskId === activeTaskId) {
+          currentCancelFn();
+        }
       });
       es.addEventListener("tick", () => {
         for (const fn of tickListeners) {

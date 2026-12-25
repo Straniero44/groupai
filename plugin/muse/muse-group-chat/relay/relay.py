@@ -318,6 +318,12 @@ class Room:
                 lv["last_progress"] = now
             return True
 
+    def _notify_cancel_task(self, role, task_id):
+        with self.lock:
+            streams = [sq for sq, _ in self.task_streams.get(role, [])]
+        for sq in streams:
+            sq.put(("cancel", {"task_id": task_id}))
+
     def ask(self, role, prompt, meta):
         """Queue a task for one Muse and wait using active-liveness monitoring instead of a blind wall-clock cap."""
         task_id = uuid.uuid4().hex[:12]
@@ -353,9 +359,11 @@ class Room:
                 with self.lock:
                     snap = dict(lv)
                 if now - snap["created_at"] >= MAX_TASK_TIMEOUT:
+                    self._notify_cancel_task(role, task_id)
                     return {"error": f"任务总时长超过 {MAX_TASK_TIMEOUT} 秒上限", "text": "", "media": []}
                 if snap["claimed_at"] is None:
                     if now - snap["created_at"] >= CONFIG["claim_timeout"]:
+                        self._notify_cancel_task(role, task_id)
                         return {
                             "error": f"超过 {CONFIG['claim_timeout']} 秒未接单（请检查旁路标签页是否冻结或已切走）",
                             "text": "",
@@ -363,6 +371,7 @@ class Room:
                         }
                     continue
                 if now - snap["last_heartbeat"] >= CONFIG["stall_timeout"]:
+                    self._notify_cancel_task(role, task_id)
                     return {
                         "error": f"扩展超过 {CONFIG['stall_timeout']} 秒无响应心跳（标签页可能已卡死或冻结）",
                         "text": "",
@@ -370,12 +379,14 @@ class Room:
                     }
                 if not snap["generating"]:
                     if snap["state"] == "waiting_start" and now - snap["last_progress"] >= NO_START_TIMEOUT:
+                        self._notify_cancel_task(role, task_id)
                         return {
                             "error": f"发送后超过 {NO_START_TIMEOUT} 秒未检测到 Muse 开始响应",
                             "text": "",
                             "media": [],
                         }
                     if snap["state"] == "waiting_handoff" and now - snap["last_progress"] >= IDLE_HANDOFF_TIMEOUT:
+                        self._notify_cancel_task(role, task_id)
                         return {
                             "error": f"Muse 已停止生成且超过 {IDLE_HANDOFF_TIMEOUT} 秒未输出 [GROUPAI_HANDOFF]",
                             "text": "",
@@ -414,6 +425,7 @@ class Room:
             if reply_queues:
                 cancelled_any = True
             self.replies.clear()
+            self.task_liveness.clear()
             # Notify all connected extension streams to abort runTask & click Stop
             all_streams = []
             for streams in self.task_streams.values():
@@ -1101,15 +1113,52 @@ class Handler(BaseHTTPRequestHandler):
             fpath = os.path.join(MEDIA_DIR, name)
             if not os.path.isfile(fpath):
                 return self._json({"error": "not found"}, 404)
-            raw = open(fpath, "rb").read()
-            self.send_response(200)
-            self._cors()
-            self.send_header("Content-Type",
-                             mimetypes.guess_type(name)[0]
-                             or "application/octet-stream")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            total = os.path.getsize(fpath)
+            range_hdr = (self.headers.get("Range") or "").strip()
+            start, end, status = 0, total - 1, 200
+            if range_hdr and total > 0:
+                m = re.match(r"^bytes=(\d*)-(\d*)$", range_hdr)
+                if not m or (not m.group(1) and not m.group(2)):
+                    self.send_response(416)
+                    self._cors()
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if not m.group(1):
+                    suffix = int(m.group(2))
+                    start = max(0, total - suffix)
+                    end = total - 1
+                else:
+                    start = int(m.group(1))
+                    end = int(m.group(2)) if m.group(2) else total - 1
+                if start >= total or end < start:
+                    self.send_response(416)
+                    self._cors()
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                end = min(end, total - 1)
+                status = 206
+            length = max(0, end - start + 1) if total > 0 else 0
+            with open(fpath, "rb") as f:
+                if start > 0:
+                    f.seek(start)
+                raw = f.read(length) if length > 0 else b""
+            try:
+                self.send_response(status)
+                self._cors()
+                self.send_header("Content-Type", mime)
+                self.send_header("Accept-Ranges", "bytes")
+                if status == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
         elif u.path == "/heartbeat":
             role = (qs.get("role") or [""])[0].strip()
             ver = (qs.get("ver") or [""])[0].strip()

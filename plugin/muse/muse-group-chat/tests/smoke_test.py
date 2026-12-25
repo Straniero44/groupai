@@ -510,7 +510,29 @@ def main():
             assert any(e["who"] == "slow_muse" and "长耗时任务顺利完成" in e["text"] for e in tl15), tl15
 
             # 15b: completely silent frozen extension fails fast at stall_timeout (~2s)
+            #      AND sends targeted cancel event with task_id to free extension busy=true
             base15 = len(tl15)
+            cancel_events = []
+            stop_sse = threading.Event()
+            def watch_task_sse():
+                try:
+                    with urllib.request.urlopen(b15 + "/task-stream?role=slow_muse", timeout=10) as resp:
+                        cur_ev = ""
+                        while not stop_sse.is_set():
+                            line = resp.readline()
+                            if not line:
+                                break
+                            s = line.decode("utf-8", errors="ignore").strip()
+                            if s.startswith("event:"):
+                                cur_ev = s[6:].strip()
+                            elif s.startswith("data:") and cur_ev == "cancel":
+                                cancel_events.append(json.loads(s[5:].strip() or "{}"))
+                                break
+                except Exception:
+                    pass
+            sse_t = threading.Thread(target=watch_task_sse, daemon=True)
+            sse_t.start()
+            time.sleep(0.15)
             req15("POST", "/message", {"text": "@slow_muse 测无心跳快失败"})
             t15b = None
             for _ in range(30):
@@ -529,6 +551,9 @@ def main():
             seg15 = req15("GET", "/state")["timeline"][base15:]
             assert any("无响应心跳" in e["text"] for e in seg15 if e["kind"] == "system"), seg15
             assert time.time() - t_silent < 6, "Frozen extension must abort quickly at stall_timeout"
+            sse_t.join(timeout=2)
+            stop_sse.set()
+            assert cancel_events and cancel_events[0].get("task_id") == t15b["task_id"], cancel_events
         finally:
             p15.terminate()
             try:
@@ -570,10 +595,30 @@ def main():
         bots["agent_a"].reply_fn = None
         bots["agent_b"].reply_fn = None
 
-        print("ALL 16 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+        # 17) /media/ supports HTTP Range (206 Partial Content + Accept-Ranges) & 416 on invalid range
+        media_url17 = media_events[-1]["media"][0]["url"]
+        r_part = urllib.request.Request(BASE + media_url17, headers={"Range": "bytes=0-3"})
+        with urllib.request.urlopen(r_part, timeout=5) as resp:
+            assert resp.status == 206, resp.status
+            assert resp.headers.get("Accept-Ranges") == "bytes"
+            assert resp.headers.get("Content-Range", "").startswith("bytes 0-3/"), resp.headers.get("Content-Range")
+            assert resp.read() == b"\x89PNG", "Partial content must match first 4 bytes"
+        r_bad = urllib.request.Request(BASE + media_url17, headers={"Range": "bytes=99999-100000"})
+        try:
+            urllib.request.urlopen(r_bad, timeout=5)
+            raise AssertionError("Out-of-range request must return 416")
+        except urllib.error.HTTPError as e:
+            assert e.code == 416, e.code
+
+        # 17b) /cancel clears task_liveness immediately
+        assert req("POST", "/cancel", {}).get("ok") is True
+        assert req("GET", "/state?lite=1").get("liveness") == {}
+
+        print("ALL 17 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
               "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, "
               "refresh/disconnect abort, persistent history+reset, manual /cancel, glued/raw handoff, "
-              "lite state + video/mp4 mime, active-liveness watchdog, inline prose [GROUPAI_HANDOFF] safe")
+              "lite state + video/mp4 mime, active-liveness watchdog + targeted cancel, "
+              "inline prose [GROUPAI_HANDOFF] safe, media Range 206/416")
     finally:
         for b in bots.values():
             b.stop_flag = True

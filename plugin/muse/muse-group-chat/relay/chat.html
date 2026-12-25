@@ -597,9 +597,14 @@ const PRESET_COLORS = [
   "#6366f1", "#8b5cf6", "#a855f7", "#d946ef",
 ];
 let customColors = {};
+let hasLocalColors = false;
 try {
-  const saved = JSON.parse(localStorage.getItem(COLOR_STORAGE_KEY) || "{}");
-  if (saved && typeof saved === "object") customColors = saved;
+  const rawSaved = localStorage.getItem(COLOR_STORAGE_KEY);
+  if (rawSaved !== null) {
+    hasLocalColors = true;
+    const saved = JSON.parse(rawSaved);
+    if (saved && typeof saved === "object") customColors = saved;
+  }
 } catch {}
 
 connText.textContent = location.host || "127.0.0.1";
@@ -947,10 +952,13 @@ async function refreshBots() {
     if (data.status) lastStatusMap = data.status;
     if (!colorsSyncedFromServer && data.colors && typeof data.colors === "object") {
       colorsSyncedFromServer = true;
-      const merged = { ...data.colors, ...customColors };
-      customColors = merged;
-      saveCustomColors(false);
-      applyAgentColorsToTimeline();
+      // 仅当本地从未保存过配色时才用服务端初始化，避免覆盖用户主动重置为“默认”的空配置
+      if (!hasLocalColors && Object.keys(data.colors).length > 0) {
+        customColors = { ...data.colors };
+        hasLocalColors = true;
+        saveCustomColors(false);
+        applyAgentColorsToTimeline();
+      }
     }
     renderLiveStatus();
     renderBots();

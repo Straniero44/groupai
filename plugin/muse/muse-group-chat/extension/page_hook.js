@@ -5,6 +5,8 @@
   window.__museAudioHookInstalled = true;
 
   let captureActive = false;
+  let captureSeq = 0;
+  let activeCaptureSeq = 0;
   let capturedUrls = [];
   let capturedBlobs = [];
   let onCaptureEvent = null;
@@ -36,8 +38,9 @@
     }
   }
 
-  function recordUrl(u) {
+  function recordUrl(u, seq = activeCaptureSeq) {
     if (!u || typeof u !== "string") return;
+    if (!seq || seq !== activeCaptureSeq) return;
     if (!/^(https?:|blob:|\/api\/|\/files\/)/i.test(u)) return;
     if (!capturedUrls.includes(u)) {
       capturedUrls.push(u);
@@ -48,18 +51,21 @@
   async function bufToBase64(buf) {
     const bytes = new Uint8Array(buf);
     let bin = "";
-    const chunk = 0x8000;
+    const chunk = 0x4000;
     for (let i = 0; i < bytes.length; i += chunk) {
       bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
     }
     return btoa(bin);
   }
 
-  async function recordAudioBlob(blob, urlHint) {
+  async function recordAudioBlob(blob, urlHint, seq = activeCaptureSeq) {
     try {
+      if (!seq || seq !== activeCaptureSeq) return;
       if (!blob || !blob.size || blob.size > 25 * 1024 * 1024) return;
       const buf = await blob.arrayBuffer();
+      if (seq !== activeCaptureSeq) return;
       const data_b64 = await bufToBase64(buf);
+      if (seq !== activeCaptureSeq) return;
       capturedBlobs.push({
         url: urlHint || "",
         mime: blob.type || "audio/mpeg",
@@ -149,16 +155,16 @@
   window.fetch = function (input, init) {
     const p = origFetch(input, init);
     const url = typeof input === "string" ? input : (input && input.url) || "";
-    const activeNow = captureActive;
+    const reqSeq = captureActive ? activeCaptureSeq : 0;
     const urlLooksAudio = /\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(url);
-    if (activeNow || urlLooksAudio || /audio|voice|tts/i.test(url)) {
+    if (reqSeq || urlLooksAudio || /audio|voice|tts/i.test(url)) {
       p.then((resp) => {
         try {
           if (!resp.ok) return;
           const ct = (resp.headers.get("content-type") || "").toLowerCase();
           const isStrictAudio = ct.startsWith("audio/") || urlLooksAudio;
           const isCaptureBinary =
-            activeNow && (
+            Boolean(reqSeq) && (
               ct.includes("octet-stream") ||
               (!ct.includes("json") && !ct.includes("text/") && !ct.includes("html") &&
                !ct.includes("javascript") && !ct.startsWith("image/") &&
@@ -169,9 +175,9 @@
               if (!b || !b.size || b.size > 25 * 1024 * 1024) return;
               putCache(fetchedAudioCache, url, b);
               putCache(fetchedAudioCache, url.split("?")[0], b);
-              if (captureActive || activeNow) {
-                recordUrl(url);
-                recordAudioBlob(b, url);
+              if (reqSeq && reqSeq === activeCaptureSeq) {
+                recordUrl(url, reqSeq);
+                recordAudioBlob(b, url, reqSeq);
               }
             }).catch(() => {});
           }
@@ -189,9 +195,9 @@
     return origXhrOpen.call(this, method, url, ...rest);
   };
   XMLHttpRequest.prototype.send = function (...args) {
-    const activeNow = captureActive;
+    const reqSeq = captureActive ? activeCaptureSeq : 0;
     const url = this.__museUrl || "";
-    if (activeNow || /\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(url) || /audio|voice|tts/i.test(url)) {
+    if (reqSeq || /\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(url) || /audio|voice|tts/i.test(url)) {
       this.addEventListener("load", () => {
         try {
           const ct = (this.getResponseHeader("content-type") || "").toLowerCase();
@@ -205,9 +211,9 @@
             if (blob && blob.size && blob.size <= 25 * 1024 * 1024) {
               putCache(fetchedAudioCache, url, blob);
               putCache(fetchedAudioCache, url.split("?")[0], blob);
-              if (captureActive || activeNow) {
-                recordUrl(url);
-                recordAudioBlob(blob, url);
+              if (reqSeq && reqSeq === activeCaptureSeq) {
+                recordUrl(url, reqSeq);
+                recordAudioBlob(blob, url, reqSeq);
               }
             }
           }
@@ -310,6 +316,8 @@
     if (!playBtn) return { urls: fiberUrls, blobs: [] };
     capturedUrls = [];
     capturedBlobs = [];
+    const mySeq = ++captureSeq;
+    activeCaptureSeq = mySeq;
     captureActive = true;
     try {
       await new Promise((resolve) => {
@@ -330,8 +338,11 @@
         onCaptureEvent();
       });
     } finally {
-      captureActive = false;
-      onCaptureEvent = null;
+      if (activeCaptureSeq === mySeq) {
+        captureActive = false;
+        activeCaptureSeq = 0;
+        onCaptureEvent = null;
+      }
       try {
         const pauseBtn = widgetEl.querySelector('button[aria-label*="暂停"], button[aria-label*="Pause" i]');
         if (pauseBtn) pauseBtn.click();
