@@ -5,12 +5,11 @@ Reuses relay/relay.py and relay/chat.html 100% as-is while eliminating Chrome ex
 manual side-chat binding, visible Muse browser windows, and Windows minimization throttling.
 
 Usage:
-  1. Copy headless/agents.example.json -> headless/agents.json (first run creates it automatically).
-  2. One-time login per account (opens a visible window once, saves session into profiles/<role>/):
-       python headless/runner.py --login Anne
-       python headless/runner.py --login April
+  1. One-time login per account (auto-creates headless/agents.json & saves session into profiles/<role>/):
+       python headless/runner.py --login agent_a
+       python headless/runner.py --login agent_b
      (Or provide a Cookie-Editor JSON export via cookies_file in agents.json.)
-  3. Run everything headless with one command (auto-starts relay.py + standalone chat window):
+  2. Run everything headless with one command (auto-starts relay.py + standalone chat window):
        python headless/runner.py
 """
 import argparse
@@ -37,7 +36,7 @@ MUSE_DOM_JS = HERE / "muse_dom.js"
 RELAY_PY = ROOT / "relay" / "relay.py"
 DEFAULT_CONFIG = HERE / "agents.json"
 EXAMPLE_CONFIG = HERE / "agents.example.json"
-RUNNER_VERSION = "headless-0.2.2"
+RUNNER_VERSION = "headless-0.2.3"
 MEDIA_CAP = 25 * 1024 * 1024
 IGNORED_MEDIA_SHA256 = {
     "ff3273268c9a8f48ddedbba7f0a915086445fcf195049d41654e92d6568216f2",
@@ -428,7 +427,7 @@ class HeadlessAgentWorker(threading.Thread):
             with self.capture_lock:
                 if url in self.seen_media_urls:
                     return
-                if len(self.captured_media) >= 10:
+                if len(self.captured_media) >= 60:
                     return
             body = resp.body()
             if not body or len(body) > MEDIA_CAP:
@@ -655,9 +654,13 @@ class HeadlessAgentWorker(threading.Thread):
             )
             dom_media = page.evaluate("() => window.__museHeadless.collectMedia()") or {}
             # Small grace wait (pumping Playwright event loop) so any response triggered by silent-play lands in _on_response
-            if dom_media.get("newAudioWidgets") and not any(
-                m["kind"] == "audio" for m in self.captured_media
-            ) and not dom_media.get("audioBlobs"):
+            widget_audio_urls_pre = set(dom_media.get("audioUrls") or [])
+            with self.capture_lock:
+                has_matching_net_audio = any(
+                    m.get("kind") == "audio" and (not widget_audio_urls_pre or m.get("url") in widget_audio_urls_pre)
+                    for m in self.captured_media
+                )
+            if dom_media.get("newAudioWidgets") and not has_matching_net_audio and not dom_media.get("audioBlobs"):
                 page.wait_for_timeout(600)
 
             dom_urls_list = dom_media.get("domUrls") or []
@@ -746,13 +749,35 @@ class HeadlessAgentWorker(threading.Thread):
                         "data_b64": d["data_b64"],
                     })
                 elif src.startswith(("http://", "https://")):
-                    captured_urls.add(src)
-                    items.append({
-                        "kind": d.get("kind") or "image",
-                        "mime": "",
-                        "name": d.get("name") or "image",
-                        "source_url": src,
-                    })
+                    # 优先通过 Playwright 上下文带完整 Cookie/TLS 栈拉取，避免受保护域名被 Python 直连拒连
+                    fetched_ok = False
+                    try:
+                        api_resp = page.context.request.get(src, timeout=15000)
+                        if api_resp.ok:
+                            raw_img = api_resp.body()
+                            if raw_img and len(raw_img) <= MEDIA_CAP:
+                                digest = hashlib.sha256(raw_img).hexdigest()
+                                if digest not in IGNORED_MEDIA_SHA256 and digest not in turn_hashes and digest not in self.delivered_media_set:
+                                    turn_hashes.add(digest)
+                                    captured_urls.add(src)
+                                    ct = (api_resp.headers.get("content-type") or "").split(";")[0].strip()
+                                    items.append({
+                                        "kind": d.get("kind") or "image",
+                                        "mime": ct or "image/webp",
+                                        "name": d.get("name") or "image.webp",
+                                        "data_b64": base64.b64encode(raw_img).decode("ascii"),
+                                    })
+                                    fetched_ok = True
+                    except Exception:
+                        pass
+                    if not fetched_ok and src not in captured_urls:
+                        captured_urls.add(src)
+                        items.append({
+                            "kind": d.get("kind") or "image",
+                            "mime": "",
+                            "name": d.get("name") or "image",
+                            "source_url": src,
+                        })
 
             # 4. 仅在确实有新增语音组件且音频完全未拿到字节时回退 source_url
             if added_audio == 0 and (new_audio_widgets > 0 or has_dom_audio):
@@ -840,10 +865,19 @@ class HeadlessAgentWorker(threading.Thread):
                             pass
                         page.wait_for_timeout(500)
                     if not ready:
-                        self._log("警告：25s 内未检测到 Muse 输入框，可能尚未登录或页面结构变化。请运行 --login " + self.role)
-                    else:
-                        self._log(f"就绪并上线（{page.url}）")
+                        shot_path = self.cfg_dir / f"debug_{self.role}_login.png"
+                        try:
+                            page.screenshot(path=str(shot_path), timeout=5000)
+                        except Exception:
+                            pass
+                        self._log(
+                            f"错误：25s 内未检测到 Muse 输入框（当前 URL：{page.url}，已截图 {shot_path.name}），"
+                            f"拒绝假在线。请运行：python headless/runner.py --login {self.role}"
+                        )
+                        return
+                    self._log(f"就绪并上线（{page.url}）")
 
+                    expected_path = urllib.parse.urlparse(side_url).path.rstrip("/")
                     sse_thread.start()
                     while not self.stop_event.is_set():
                         self.task_wake.wait(timeout=3.0)
@@ -864,6 +898,18 @@ class HeadlessAgentWorker(threading.Thread):
                             task = None
                         if not task:
                             continue
+                        # 接单前自检页面是否意外跳离旁路聊天，若偏离则自动跳回并等输入框就绪
+                        try:
+                            cur_path = urllib.parse.urlparse(page.url or "").path.rstrip("/")
+                            if expected_path and cur_path != expected_path:
+                                self._log(f"检测到页面偏离旁路（{page.url}），自动恢复至 {side_url}…")
+                                page.goto(side_url, wait_until="domcontentloaded", timeout=60000)
+                                for _ in range(30):
+                                    if page.evaluate("() => Boolean(window.__museHeadless && window.__museHeadless.hasComposer())"):
+                                        break
+                                    page.wait_for_timeout(500)
+                        except Exception as exc:
+                            self._log(f"页面自检恢复失败：{exc}")
                         self._log(f"接到任务 {task['task_id']}（identity={task.get('identity')}）")
                         try:
                             res, cancelled = self._run_one_task(page, task)

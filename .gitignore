@@ -1,4 +1,6 @@
 .DS_Store
+__pycache__/
+*.pyc
 *.bak
 *.bak.*
 .groupai_guard_state.json

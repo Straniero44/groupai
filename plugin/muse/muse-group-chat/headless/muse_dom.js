@@ -573,7 +573,7 @@
         ? beforeChatText
         : extractCleanChatText(document.body, composer);
       const beforeMedia = new Set(
-        mediaElements(chatRoot).map((el) => mediaSrcOf(el)).filter(Boolean)
+        mediaElements(chatRoot, composer).map((el) => mediaSrcOf(el)).filter(Boolean)
       );
       const beforeAudioWidgets = new Set(audioWidgetElements(chatRoot));
       const beforeStopBtns = new Set(findStopButtons(composer));
@@ -584,6 +584,7 @@
       const beforeBodyAnchorCounts = new Map(
         anchors.map((a) => [a, countOccurrences(beforeBodyText, a)])
       );
+      const obsBounds = composerColumnBounds(composer, chatRoot);
       turnState = {
         promptText: String(promptText || ""),
         beforeNodesLen: beforeNodes.length,
@@ -602,13 +603,29 @@
       if (window.__museDomObs) {
         try { window.__museDomObs.disconnect(); } catch {}
       }
-      const obs = new MutationObserver(() => {
-        if (turnState) {
+      const obs = new MutationObserver((records) => {
+        if (!turnState) return;
+        let inChatCol = !obsBounds;
+        if (!inChatCol) {
+          for (const rec of records) {
+            const t = rec.target;
+            const el = t && t.nodeType === Node.ELEMENT_NODE ? t : (t && t.parentElement);
+            if (!el) continue;
+            if (el === document.body || el === chatRoot) { inChatCol = true; break; }
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 && r.height === 0) continue;
+            if (r.left < obsBounds.right + 12 && r.right > obsBounds.left - 12) {
+              inChatCol = true;
+              break;
+            }
+          }
+        }
+        if (inChatCol) {
           turnState.mutationCount++;
           turnState.lastMutationAt = Date.now();
         }
       });
-      obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+      obs.observe(chatRoot, { childList: true, subtree: true, characterData: true });
       window.__museDomObs = obs;
 
       setComposerText(composer, promptText);
@@ -662,7 +679,7 @@
       }
       const freshAudioCount = audioWidgetElements(chatRoot)
         .filter((el) => !turnState.beforeAudioWidgets.has(el)).length;
-      const freshDomMediaCount = mediaElements(chatRoot)
+      const freshDomMediaCount = mediaElements(chatRoot, composer)
         .filter((el) => !turnState.beforeMedia.has(mediaSrcOf(el))).length;
       const stopActive = isGenerating(composer, chatRoot, turnState.beforeStopBtns);
       const domRecentlyActive =
@@ -683,7 +700,7 @@
       const composer = findComposer();
       const chatRoot = findChatRoot(composer);
       const domUrls = [];
-      for (const el of mediaElements(chatRoot)) {
+      for (const el of mediaElements(chatRoot, composer)) {
         const src = mediaSrcOf(el);
         if (!src || turnState.beforeMedia.has(src)) continue;
         const kind = el.tagName === "IMG" ? "image"
