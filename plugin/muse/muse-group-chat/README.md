@@ -65,7 +65,34 @@ muse.ai 网页 DOM 发消息、读回复，网页改版可能失效，失效时�
   - `background.js`（MV3 Service Worker）：无 CORS 跨域带 Cookie 下载受保护媒体资源；
   - `options.html` / `options.js`：角色名、中继地址与自定义 DOM 选择器设置页。
 
-## 安装
+## 安装（方式一：无头免插件托管，推荐——无需开浏览器窗口）
+
+不想装 Chrome 插件、也不想桌面开着多个 Muse 浏览器窗口时，直接用内置的 Playwright 无头托管器（自动复用本机 Chrome/Edge，无需额外下载 Chromium，且会自动拉起 `relay.py` 与独立聊天窗口）：
+
+1. 安装 Playwright（仅需一次）：
+
+   ```bash
+   pip install playwright
+   ```
+
+2. 复制配置（首次运行 `--login` 也会自动生成 `headless/agents.json`）并完成每个账号**仅一次**的登录与旁路聊天 URL 保存：
+
+   ```bash
+   python3 headless/runner.py --login Anne
+   python3 headless/runner.py --login April
+   ```
+
+   （会弹一次可见窗口登录 Muse 并停留在要绑定的旁路聊天页面，回车后自动保存登录态到 `headless/profiles/<角色>/` 并把 URL 写入 `headless/agents.json`。也支持在 `agents.json` 中填 `cookies_file` 导入 Cookie-Editor JSON。）
+
+3. 以后一条命令直接启动（**桌面上只弹出「多人群聊」独立窗口，无任何 Muse 浏览器窗口**）：
+
+   ```bash
+   python3 headless/runner.py
+   ```
+
+   常用参数：`--headed`（调试时显示窗口）、`--no-relay`（连接已运行的 `relay.py`）、`--no-window`（不弹聊天窗口）、`--user <称呼>`。
+
+## 安装（方式二：Chrome 插件模式）
 
 1. 启动中继（保持终端窗口开着）：
 

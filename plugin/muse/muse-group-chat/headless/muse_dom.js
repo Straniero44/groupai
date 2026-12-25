@@ -1,0 +1,613 @@
+// Injected into https://muse.ai/* by headless/runner.py (no Chrome extension needed).
+// Mirrors the battle-tested DOM helpers from extension/content.js and cooperates with
+// extension/page_hook.js (loaded via add_init_script) for lazy-audio extraction.
+(() => {
+  if (window.__museHeadless) return;
+
+  const BLOCK_TAGS = new Set([
+    "ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "DD", "DETAILS",
+    "DIALOG", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE",
+    "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR",
+    "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TBODY",
+    "TD", "TFOOT", "TH", "THEAD", "TR", "UL",
+  ]);
+  const NON_SEND_RE =
+    /attach|upload|file|image|photo|mic|voice|record|audio|emoji|new|close|stop|cancel|附件|上传|图片|语音|麦克风|新建|关闭|停止|取消|表情/i;
+  const STOP_BTN_RE =
+    /^(stop|停止)$|\bstop(\s+generating)?\b|停止生成|停止回复|中止生成/i;
+  const TRAILING_UI_LINE_RE =
+    /^(copy|copied|regenerate|retry|stop|like|dislike|share|edit|show more|show less|view more|view details|hide details|expand|collapse|复制|已复制|重新生成|重试|停止生成|点赞|踩|分享|编辑|查看更多|查看详情|展开|收起|折叠|\d{1,2}:\d{2}(?:\s*\/\s*\d{1,2}:\d{2})?)$/i;
+  const TRANSIENT_STATUS_RE =
+    /^(仍在发送中|发送中\.{0,3}|正在发送\.{0,3}|sending\.{0,3}|思考中\.{0,3}|正在思考\.{0,3}|thinking\.{0,3}|生成中\.{0,3}|generating\.{0,3}|加载中\.{0,3}|loading\.{0,3}|查看更多|查看详情|展开|收起|折叠|show more|show less|view more|view details|hide details|正在调用工具\.{0,3}|calling tools?\.{0,3})$/i;
+  const HANDOFF_BLOCK_RE =
+    /(?:^|\n)[ \t]*(?:```[a-zA-Z]*[ \t]*\n[ \t]*)?\[\s*GROUPAI_HANDOFF\s*\](?=[ \t]*(?:\n|$|\*{0,2}(?:participants|queue|user_msg|task_plan|prev_turns|handoff|prompt_parts|shared_snapshot)\*{0,2}\s*[:：]))/i;
+  const MEDIA_URL_EXT_RE =
+    /\.(png|jpe?g|webp|gif|bmp|mp3|wav|ogg|m4a|opus|aac|flac|mp4|webm|mov)(\?|$)/i;
+
+  let cfg = { composerSelector: "", sendSelector: "", messageSelector: "" };
+  let turnState = null;
+
+  function isVisible(el) {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) return true;
+    const cs = getComputedStyle(el);
+    return cs.display !== "none" && cs.visibility !== "hidden" && cs.opacity !== "0";
+  }
+
+  function findComposer() {
+    if (cfg.composerSelector) {
+      const el = document.querySelector(cfg.composerSelector);
+      if (el && isVisible(el)) return el;
+    }
+    const candidates = [...document.querySelectorAll(
+      'textarea, [contenteditable="true"], [role="textbox"]'
+    )].filter((el) => isVisible(el));
+    return candidates[candidates.length - 1] || null;
+  }
+
+  function composerValue(el) {
+    if (!el) return "";
+    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+      return (el.value || "").trim();
+    }
+    return (el.innerText || el.textContent || "").trim();
+  }
+
+  function setComposerText(el, text) {
+    el.focus();
+    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+      const proto = el.tagName === "TEXTAREA"
+        ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
+      el.dispatchEvent(new InputEvent("input", {
+        bubbles: true, cancelable: true, inputType: "insertText", data: text,
+      }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    } else {
+      document.execCommand("selectAll", false, null);
+      document.execCommand("insertText", false, text);
+      if (!composerValue(el)) {
+        el.textContent = text;
+        el.dispatchEvent(new InputEvent("input", {
+          bubbles: true, cancelable: true, inputType: "insertText", data: text,
+        }));
+      }
+    }
+  }
+
+  function realClick(el) {
+    const r = el.getBoundingClientRect();
+    const opts = {
+      bubbles: true, cancelable: true,
+      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
+    };
+    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+      el.dispatchEvent(new MouseEvent(type, opts));
+    }
+  }
+
+  function buttonHint(b) {
+    return [
+      b.getAttribute("aria-label"),
+      b.getAttribute("title"),
+      b.getAttribute("data-testid"),
+      b.textContent,
+    ].filter(Boolean).join(" ").trim();
+  }
+
+  function findChatRoot(composer) {
+    const main = document.querySelector("main");
+    if (main && isVisible(main)) return main;
+    let node = composer ? composer.parentElement : null;
+    while (node && node !== document.body) {
+      const r = node.getBoundingClientRect();
+      if (r.height > window.innerHeight * 0.55 && r.width > 360) return node;
+      node = node.parentElement;
+    }
+    return document.body;
+  }
+
+  function findComposerContainer(composer, chatRoot) {
+    if (!composer) return null;
+    const form = composer.closest("form");
+    if (form && (!chatRoot || (form !== chatRoot && !form.contains(chatRoot)))) {
+      return form;
+    }
+    let node = composer;
+    for (let depth = 0; depth < 3 && node.parentElement && node.parentElement !== document.body; depth++) {
+      const parent = node.parentElement;
+      if (chatRoot && (parent === chatRoot || parent.contains(chatRoot))) break;
+      const r = parent.getBoundingClientRect();
+      if (r.height === 0 || r.height > 260) break;
+      if (parent.querySelector('[data-testid="hatch-chat-attachment-presentation-audio"]')) break;
+      node = parent;
+    }
+    return node;
+  }
+
+  function clickSend(composer) {
+    if (cfg.sendSelector) {
+      const btn = document.querySelector(cfg.sendSelector);
+      if (btn && !btn.disabled) { realClick(btn); return true; }
+    }
+    const buttons = [...document.querySelectorAll("button")]
+      .filter((b) => isVisible(b) && !b.disabled);
+    const labelled = buttons.find((b) =>
+      /\b(send|submit)\b|发送/i.test(buttonHint(b)) &&
+      !NON_SEND_RE.test(buttonHint(b)));
+    if (labelled) { realClick(labelled); return true; }
+
+    const cr = composer.getBoundingClientRect();
+    const hasRect = cr.width > 0 || cr.height > 0;
+    let scopeButtons = buttons;
+    if (!hasRect) {
+      let box = findComposerContainer(composer);
+      for (let d = 0; d < 3 && box && box !== document.body; d++) {
+        const btns = [...box.querySelectorAll("button")].filter((b) => isVisible(b) && !b.disabled);
+        if (btns.length > 0 && btns.length <= 10) { scopeButtons = btns; break; }
+        if (box.parentElement && box.parentElement !== document.body && box.parentElement.tagName !== "MAIN") {
+          box = box.parentElement;
+        } else {
+          break;
+        }
+      }
+    }
+    const near = scopeButtons
+      .filter((b) => !NON_SEND_RE.test(buttonHint(b)))
+      .map((b) => ({ b, r: b.getBoundingClientRect() }))
+      .filter(({ r }) =>
+        !hasRect || (
+          r.left >= cr.left - 20 && r.right <= cr.right + 120 &&
+          r.top >= cr.top - 20 && r.bottom <= cr.bottom + 90
+        ))
+      .sort((a, b2) =>
+        ((b2.b.type === "submit") - (a.b.type === "submit")) ||
+        (b2.r.right - a.r.right) ||
+        (b2.r.bottom - a.r.bottom));
+    if (near.length) { realClick(near[0].b); return true; }
+    for (const type of ["keydown", "keypress", "keyup"]) {
+      composer.dispatchEvent(new KeyboardEvent(type, {
+        key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true,
+      }));
+    }
+    return true;
+  }
+
+  function findStopButtons(composer) {
+    const cr = composer ? composer.getBoundingClientRect() : null;
+    const hasRect = Boolean(cr && cr.height > 0);
+    let pool = [];
+    if (hasRect) {
+      pool = [...document.querySelectorAll("button")].filter((b) => {
+        if (!isVisible(b) || b.disabled) return false;
+        const r = b.getBoundingClientRect();
+        return r.top >= cr.top - 40 && r.bottom <= cr.bottom + 100;
+      });
+    } else if (composer) {
+      let box = findComposerContainer(composer);
+      for (let d = 0; d < 3 && box && box !== document.body; d++) {
+        const btns = [...box.querySelectorAll("button")].filter((b) => isVisible(b) && !b.disabled);
+        if (btns.length > 0 && btns.length <= 12) { pool = btns; break; }
+        if (box.parentElement && box.parentElement !== document.body && box.parentElement.tagName !== "MAIN") {
+          box = box.parentElement;
+        } else {
+          break;
+        }
+      }
+    }
+    return pool.filter((b) => STOP_BTN_RE.test(buttonHint(b)));
+  }
+
+  function isGenerating(composer, chatRoot, beforeStopBtns) {
+    for (const b of findStopButtons(composer)) {
+      if (!beforeStopBtns || !beforeStopBtns.has(b)) return true;
+    }
+    const root = chatRoot || document.body;
+    const streamingEl = root.querySelector('[data-streaming="true"], [data-status="streaming"]');
+    return Boolean(streamingEl && isVisible(streamingEl));
+  }
+
+  function assistantNodes(chatRoot) {
+    if (cfg.messageSelector) {
+      return [...document.querySelectorAll(cfg.messageSelector)];
+    }
+    const root = chatRoot || document;
+    for (const sel of [
+      '[data-message-author-role="assistant"]',
+      '[data-role="assistant"]',
+      '[data-author="assistant"]',
+      '.assistant-message',
+    ]) {
+      const found = [...root.querySelectorAll(sel)];
+      if (found.length) return found;
+    }
+    return [];
+  }
+
+  function nearestBlock(el, root) {
+    let node = el;
+    while (node && node !== root) {
+      if (BLOCK_TAGS.has(node.tagName)) return node;
+      node = node.parentElement;
+    }
+    return root;
+  }
+
+  function extractCleanChatText(chatRoot, composer) {
+    const root = chatRoot || document.body;
+    const composerBox = findComposerContainer(composer, root);
+    const skipTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEXTAREA", "INPUT", "NAV", "ASIDE"]);
+    let out = "";
+    let lastBlock = null;
+    const walker = document.createTreeWalker(
+      root,
+      NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+      {
+        acceptNode(node) {
+          if (node.nodeType === Node.ELEMENT_NODE) {
+            if (composerBox && composerBox.contains(node)) return NodeFilter.FILTER_REJECT;
+            if (skipTags.has(node.tagName)) return NodeFilter.FILTER_REJECT;
+            if (node.tagName === "BR") return NodeFilter.FILTER_ACCEPT;
+            return NodeFilter.FILTER_SKIP;
+          }
+          if (!node.parentElement) return NodeFilter.FILTER_REJECT;
+          return node.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        },
+      }
+    );
+    let n;
+    while ((n = walker.nextNode())) {
+      if (n.nodeType === Node.ELEMENT_NODE && n.tagName === "BR") {
+        if (out && !out.endsWith("\n")) out += "\n";
+        continue;
+      }
+      const el = n.parentElement;
+      const inPre = Boolean(el.closest("pre, code"));
+      const raw = n.nodeValue;
+      if (!inPre && !raw.trim()) continue;
+      if (inPre && !raw.trim() && !raw.includes("\n")) {
+        if (out && !out.endsWith(" ") && !out.endsWith("\n")) out += " ";
+        continue;
+      }
+      const blk = nearestBlock(el, root);
+      if (lastBlock && blk !== lastBlock && out && !out.endsWith("\n")) out += "\n";
+      out += inPre ? raw : raw.replace(/[ \t]+/g, " ");
+      lastBlock = blk;
+    }
+    return out.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  function buildPromptAnchors(promptText) {
+    const lines = String(promptText || "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 6);
+    const anchors = [];
+    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 6); i--) {
+      const line = lines[i];
+      anchors.push(line);
+      if (line.length > 36) anchors.push(line.slice(-36));
+      const noBullet = line.replace(/^[-*]\s+/, "").trim();
+      if (noBullet && noBullet !== line && noBullet.length >= 6) anchors.push(noBullet);
+      const noAngles = noBullet.replace(/<[^>]*>/g, "").trim();
+      if (noAngles && noAngles !== noBullet && noAngles.length >= 6) anchors.push(noAngles);
+    }
+    return [...new Set(anchors)];
+  }
+
+  function cleanTrailingUiNoise(text) {
+    const lines = String(text || "").split(/\r?\n/).filter((line) => {
+      const s = line.trim();
+      if (!s) return true;
+      if (/^\d{1,2}:\d{2}(?:\s*\/\s*\d{1,2}:\d{2})?$/.test(s)) return false;
+      if (TRANSIENT_STATUS_RE.test(s)) return false;
+      return true;
+    });
+    while (lines.length && (!lines[lines.length - 1].trim() ||
+           TRAILING_UI_LINE_RE.test(lines[lines.length - 1].trim()))) {
+      lines.pop();
+    }
+    while (lines.length && !lines[0].trim()) lines.shift();
+    return lines.join("\n").trim();
+  }
+
+  function countOccurrences(haystack, needle) {
+    if (!haystack || !needle) return 0;
+    let count = 0;
+    let pos = 0;
+    while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+      count++;
+      pos += needle.length;
+    }
+    return count;
+  }
+
+  function extractNewRegion(chatText, beforeChatText) {
+    if (!beforeChatText) return { region: chatText, matchedBoundary: true };
+    if (chatText.startsWith(beforeChatText)) {
+      return { region: chatText.slice(beforeChatText.length), matchedBoundary: true };
+    }
+    const slices = [
+      beforeChatText.slice(-120),
+      beforeChatText.length > 240 ? beforeChatText.slice(-240, -120) : "",
+      beforeChatText.length > 360 ? beforeChatText.slice(-360, -240) : "",
+    ];
+    for (const seg of slices) {
+      const idx = seg.length >= 24 ? chatText.lastIndexOf(seg) : -1;
+      if (idx >= 0) return { region: chatText.slice(idx + seg.length), matchedBoundary: true };
+    }
+    return { region: chatText, matchedBoundary: false };
+  }
+
+  function extractReplyAfterPrompt(chatText, beforeChatText, anchors, beforeAnchorCounts) {
+    const { region, matchedBoundary } = extractNewRegion(chatText, beforeChatText);
+    if (matchedBoundary) {
+      for (const anchor of anchors) {
+        const idx = region.lastIndexOf(anchor);
+        if (idx >= 0) return cleanTrailingUiNoise(region.slice(idx + anchor.length));
+      }
+      return "";
+    }
+    for (let i = 0; i < anchors.length; i++) {
+      const anchor = anchors[i];
+      if (beforeAnchorCounts) {
+        const prevCount = beforeAnchorCounts.get(anchor) || 0;
+        if (countOccurrences(chatText, anchor) <= prevCount) continue;
+      }
+      const idx = region.lastIndexOf(anchor);
+      if (idx < 0) continue;
+      let tail = region.slice(idx + anchor.length);
+      if (i > 0) {
+        for (let j = 0; j < Math.min(i, 2); j++) {
+          const endIdx = tail.indexOf(anchors[j]);
+          if (endIdx >= 0 && endIdx < 300) {
+            tail = tail.slice(endIdx + anchors[j].length);
+            break;
+          }
+        }
+      }
+      return cleanTrailingUiNoise(tail);
+    }
+    return "";
+  }
+
+  function looksLikePromptEcho(text, promptText) {
+    if (!text) return true;
+    const t = text.trim();
+    const p = String(promptText || "").trim();
+    if (t === p || t.endsWith(p)) return true;
+    if (t.startsWith("[多人群聊]") && p.startsWith("[多人群聊]")) return true;
+    return false;
+  }
+
+  function mediaSrcOf(el) {
+    if (!el) return "";
+    if (el.tagName === "A") return el.href || "";
+    const direct = el.currentSrc || el.src || el.getAttribute("data-src") || "";
+    if (direct) return direct;
+    const srcChild = el.querySelector && el.querySelector("source[src]");
+    return srcChild ? (srcChild.src || srcChild.getAttribute("src") || "") : "";
+  }
+
+  function mediaElements(chatRoot) {
+    const root = chatRoot || document.body;
+    const found = [];
+    const seenSrc = new Set();
+    for (const el of root.querySelectorAll("img, audio, video, a[href]")) {
+      if (el.closest("nav, aside")) continue;
+      const src = mediaSrcOf(el);
+      if (!src || src.startsWith("data:image/svg") || seenSrc.has(src)) continue;
+      if (el.tagName === "A") {
+        if (!MEDIA_URL_EXT_RE.test(src) && !el.hasAttribute("download")) continue;
+      } else if (el.tagName === "IMG") {
+        const alt = (el.getAttribute("alt") || "").trim();
+        if (/^(file|document|attachment|icon|avatar|文件|图标|头像)$/i.test(alt)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.width <= 96 && r.height <= 96) continue;
+        if (el.naturalWidth > 0 && el.naturalHeight > 0 && el.naturalWidth < 96 && el.naturalHeight < 96) continue;
+      }
+      seenSrc.add(src);
+      found.push(el);
+    }
+    return found;
+  }
+
+  function audioWidgetElements() {
+    return [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')]
+      .filter((el) => !el.closest("nav, aside"));
+  }
+
+  function extractAudioFromWidgets(widgetEls, forceBytes = true) {
+    if (!widgetEls || !widgetEls.length) return Promise.resolve({ urls: [], blobs: [], cacheSize: 0 });
+    return new Promise((resolve) => {
+      const reqId = Math.random().toString(36).slice(2);
+      const cleanup = () => {
+        for (const el of widgetEls) {
+          try { el.removeAttribute("data-muse-audio-req"); } catch {}
+        }
+      };
+      for (const el of widgetEls) {
+        try { el.setAttribute("data-muse-audio-req", reqId); } catch {}
+      }
+      const timer = setTimeout(() => {
+        window.removeEventListener("muse-group-chat-extract-audio-result", onRes);
+        cleanup();
+        resolve({ urls: [], blobs: [], cacheSize: 0 });
+      }, 8000);
+      const onRes = (ev) => {
+        if (!ev.detail || ev.detail.reqId !== reqId) return;
+        clearTimeout(timer);
+        window.removeEventListener("muse-group-chat-extract-audio-result", onRes);
+        cleanup();
+        resolve({
+          urls: Array.isArray(ev.detail.urls) ? ev.detail.urls : [],
+          blobs: Array.isArray(ev.detail.blobs) ? ev.detail.blobs : [],
+          cacheSize: Number(ev.detail.cacheSize || 0),
+        });
+      };
+      window.addEventListener("muse-group-chat-extract-audio-result", onRes);
+      window.dispatchEvent(new CustomEvent("muse-group-chat-extract-audio", {
+        detail: { reqId, forceBytes },
+      }));
+    });
+  }
+
+  window.__museHeadless = {
+    configure(newCfg) {
+      cfg = { ...cfg, ...(newCfg || {}) };
+    },
+
+    hasComposer() {
+      return Boolean(findComposer());
+    },
+
+    beginTurn(promptText) {
+      const composer = findComposer();
+      if (!composer) return { ok: false, error: "找不到 Muse 输入框（请检查是否已登录或配置 composer_selector）" };
+      const chatRoot = findChatRoot(composer);
+      const beforeNodes = assistantNodes(chatRoot);
+      const beforeLastNodeText = beforeNodes.length
+        ? (beforeNodes[beforeNodes.length - 1].innerText || "").trim()
+        : "";
+      const beforeChatText = extractCleanChatText(chatRoot, composer);
+      const beforeMedia = new Set(
+        mediaElements(chatRoot).map((el) => mediaSrcOf(el)).filter(Boolean)
+      );
+      const beforeAudioWidgets = new Set(audioWidgetElements());
+      const beforeStopBtns = new Set(findStopButtons(composer));
+      const anchors = buildPromptAnchors(promptText);
+      const beforeAnchorCounts = new Map(
+        anchors.map((a) => [a, countOccurrences(beforeChatText, a)])
+      );
+      turnState = {
+        promptText: String(promptText || ""),
+        beforeNodesLen: beforeNodes.length,
+        beforeLastNodeText,
+        beforeChatText,
+        beforeMedia,
+        beforeAudioWidgets,
+        beforeStopBtns,
+        anchors,
+        beforeAnchorCounts,
+        mutationCount: 0,
+        lastMutationAt: 0,
+      };
+      if (window.__museDomObs) {
+        try { window.__museDomObs.disconnect(); } catch {}
+      }
+      const obs = new MutationObserver(() => {
+        if (turnState) {
+          turnState.mutationCount++;
+          turnState.lastMutationAt = Date.now();
+        }
+      });
+      obs.observe(chatRoot, { childList: true, subtree: true, characterData: true });
+      window.__museDomObs = obs;
+
+      setComposerText(composer, promptText);
+      return { ok: true };
+    },
+
+    trySend() {
+      const composer = findComposer();
+      if (!composer) return { ok: false, cleared: false };
+      if (!composerValue(composer)) return { ok: true, cleared: true };
+      clickSend(composer);
+      return { ok: true, cleared: !composerValue(composer) };
+    },
+
+    isComposerEmpty() {
+      const composer = findComposer();
+      return !composer || !composerValue(composer);
+    },
+
+    pollTurn() {
+      if (!turnState) return { ok: false, error: "no_turn" };
+      const composer = findComposer();
+      const chatRoot = findChatRoot(composer);
+      let current = "";
+      const nodes = assistantNodes(chatRoot);
+      if (nodes.length > 0) {
+        const latest = (nodes[nodes.length - 1].innerText || "").trim();
+        const isNewNode = nodes.length > turnState.beforeNodesLen || latest !== turnState.beforeLastNodeText;
+        if (isNewNode && !looksLikePromptEcho(latest, turnState.promptText)) {
+          current = cleanTrailingUiNoise(latest);
+        }
+      }
+      if (!current) {
+        const chatText = extractCleanChatText(chatRoot, composer);
+        const afterPrompt = extractReplyAfterPrompt(
+          chatText, turnState.beforeChatText, turnState.anchors, turnState.beforeAnchorCounts
+        );
+        if (afterPrompt && !looksLikePromptEcho(afterPrompt, turnState.promptText)) {
+          current = afterPrompt;
+        }
+      }
+      const freshAudioCount = audioWidgetElements()
+        .filter((el) => !turnState.beforeAudioWidgets.has(el)).length;
+      const freshDomMediaCount = mediaElements(chatRoot)
+        .filter((el) => !turnState.beforeMedia.has(mediaSrcOf(el))).length;
+      const stopActive = isGenerating(composer, chatRoot, turnState.beforeStopBtns);
+      const domRecentlyActive =
+        turnState.lastMutationAt > 0 && (Date.now() - turnState.lastMutationAt < 10000);
+      return {
+        ok: true,
+        text: current,
+        hasHandoff: HANDOFF_BLOCK_RE.test(current),
+        freshMediaCount: freshDomMediaCount + freshAudioCount,
+        freshAudioCount,
+        stopActive,
+        domRecentlyActive,
+      };
+    },
+
+    async collectMedia() {
+      if (!turnState) return { domUrls: [], audioBlobs: [], audioUrls: [], newAudioWidgets: 0, cacheSize: 0 };
+      const composer = findComposer();
+      const chatRoot = findChatRoot(composer);
+      const domUrls = [];
+      for (const el of mediaElements(chatRoot)) {
+        const src = mediaSrcOf(el);
+        if (!src || turnState.beforeMedia.has(src)) continue;
+        const kind = el.tagName === "IMG" ? "image"
+          : el.tagName === "AUDIO" ? "audio"
+          : el.tagName === "VIDEO" ? "video"
+          : "";
+        domUrls.push({ src, kind, name: (src.split("/").pop() || "").split("?")[0] });
+      }
+      const freshWidgets = audioWidgetElements()
+        .filter((el) => !turnState.beforeAudioWidgets.has(el));
+      let audioRes = { urls: [], blobs: [], cacheSize: 0 };
+      if (freshWidgets.length > 0) {
+        audioRes = await extractAudioFromWidgets(freshWidgets, true);
+      }
+      return {
+        domUrls: domUrls.slice(0, 10),
+        audioBlobs: audioRes.blobs || [],
+        audioUrls: audioRes.urls || [],
+        newAudioWidgets: freshWidgets.length,
+        cacheSize: audioRes.cacheSize || 0,
+      };
+    },
+
+    clickStop() {
+      const composer = findComposer();
+      for (const b of findStopButtons(composer)) {
+        if (!turnState || !turnState.beforeStopBtns.has(b)) {
+          realClick(b);
+          return true;
+        }
+      }
+      return false;
+    },
+
+    endTurn() {
+      if (window.__museDomObs) {
+        try { window.__museDomObs.disconnect(); } catch {}
+        window.__museDomObs = null;
+      }
+      turnState = null;
+    },
+  };
+})();

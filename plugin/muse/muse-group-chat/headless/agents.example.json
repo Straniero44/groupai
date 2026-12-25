@@ -1,0 +1,26 @@
+{
+  "relay": "http://127.0.0.1:8765",
+  "user": "用户",
+  "browser": "auto",
+  "headless": true,
+  "agents": [
+    {
+      "role": "Anne",
+      "side_chat_url": "",
+      "profile_dir": "profiles/Anne",
+      "cookies_file": "",
+      "composer_selector": "",
+      "send_selector": "",
+      "message_selector": ""
+    },
+    {
+      "role": "April",
+      "side_chat_url": "",
+      "profile_dir": "profiles/April",
+      "cookies_file": "",
+      "composer_selector": "",
+      "send_selector": "",
+      "message_selector": ""
+    }
+  ]
+}
