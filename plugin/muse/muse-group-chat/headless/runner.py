@@ -37,7 +37,7 @@ MUSE_DOM_JS = HERE / "muse_dom.js"
 RELAY_PY = ROOT / "relay" / "relay.py"
 DEFAULT_CONFIG = HERE / "agents.json"
 EXAMPLE_CONFIG = HERE / "agents.example.json"
-RUNNER_VERSION = "headless-0.1.2"
+RUNNER_VERSION = "headless-0.1.3"
 MEDIA_CAP = 25 * 1024 * 1024
 IGNORED_MEDIA_SHA256 = {
     "ff3273268c9a8f48ddedbba7f0a915086445fcf195049d41654e92d6568216f2",

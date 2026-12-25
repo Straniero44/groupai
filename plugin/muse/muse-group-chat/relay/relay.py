@@ -732,6 +732,9 @@ HANDOFF_INLINE_KEY_RE = re.compile(
 )
 
 
+SINGLE_LINE_HANDOFF_FIELDS = frozenset({"participants", "queue", "shared_snapshot"})
+
+
 def parse_handoff(block):
     """Parse single-line, multi-line, bolded, or inline-glued fields from [GROUPAI_HANDOFF]."""
     if not block:
@@ -753,6 +756,9 @@ def parse_handoff(block):
             val = m.group(2).strip()
             buckets[current_key] = [val] if val else []
         elif current_key is not None:
+            # 单行字段（如 shared_snapshot: NONE）拿到值后不再吞入后续无关页面尾部行
+            if current_key in SINGLE_LINE_HANDOFF_FIELDS and buckets.get(current_key):
+                continue
             buckets[current_key].append(stripped)
     fields = {}
     for k, lines in buckets.items():

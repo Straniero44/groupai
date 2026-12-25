@@ -411,9 +411,27 @@
     return root;
   }
 
+  function composerColumnBounds(composer, chatRoot) {
+    if (!composer || document.hidden) return null;
+    const cr = composer.getBoundingClientRect();
+    if (cr.width < 60 || cr.height <= 0) return null;
+    let left = cr.left;
+    let right = cr.right;
+    const box = findComposerContainer(composer, chatRoot);
+    if (box) {
+      const br = box.getBoundingClientRect();
+      if (br.width > 0 && br.width <= window.innerWidth * 0.78) {
+        left = Math.min(left, br.left);
+        right = Math.max(right, br.right);
+      }
+    }
+    return { left, right };
+  }
+
   function extractCleanChatText(chatRoot, composer) {
     const root = chatRoot || document.body;
     const composerBox = findComposerContainer(composer, root);
+    const colBounds = composerColumnBounds(composer, root);
     const skipTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEXTAREA", "INPUT", "NAV", "ASIDE"]);
     let out = "";
     let lastBlock = null;
@@ -426,6 +444,13 @@
             if (panel.contains(node)) return NodeFilter.FILTER_REJECT;
             if (composerBox && composerBox.contains(node)) return NodeFilter.FILTER_REJECT;
             if (skipTags.has(node.tagName)) return NodeFilter.FILTER_REJECT;
+            if (colBounds && node !== root && !node.contains(composer)) {
+              const nr = node.getBoundingClientRect();
+              if (nr.width > 0 && nr.height > 0 &&
+                  (nr.left >= colBounds.right + 12 || nr.right <= colBounds.left - 12)) {
+                return NodeFilter.FILTER_REJECT;
+              }
+            }
             if (node.tagName === "BR") return NodeFilter.FILTER_ACCEPT;
             return NodeFilter.FILTER_SKIP;
           }

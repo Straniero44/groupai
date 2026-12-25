@@ -275,9 +275,27 @@
     return root;
   }
 
+  function composerColumnBounds(composer, chatRoot) {
+    if (!composer) return null;
+    const cr = composer.getBoundingClientRect();
+    if (cr.width < 60 || cr.height <= 0) return null;
+    let left = cr.left;
+    let right = cr.right;
+    const box = findComposerContainer(composer, chatRoot);
+    if (box) {
+      const br = box.getBoundingClientRect();
+      if (br.width > 0 && br.width <= window.innerWidth * 0.78) {
+        left = Math.min(left, br.left);
+        right = Math.max(right, br.right);
+      }
+    }
+    return { left, right };
+  }
+
   function extractCleanChatText(chatRoot, composer) {
     const root = chatRoot || document.body;
     const composerBox = findComposerContainer(composer, root);
+    const colBounds = composerColumnBounds(composer, root);
     const skipTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEXTAREA", "INPUT", "NAV", "ASIDE"]);
     let out = "";
     let lastBlock = null;
@@ -289,6 +307,14 @@
           if (node.nodeType === Node.ELEMENT_NODE) {
             if (composerBox && composerBox.contains(node)) return NodeFilter.FILTER_REJECT;
             if (skipTags.has(node.tagName)) return NodeFilter.FILTER_REJECT;
+            // 按输入框水平列裁剪：直接剔除左侧旁聊栏与右侧角色/活动记录面板
+            if (colBounds && node !== root && !node.contains(composer)) {
+              const nr = node.getBoundingClientRect();
+              if (nr.width > 0 && nr.height > 0 &&
+                  (nr.left >= colBounds.right + 12 || nr.right <= colBounds.left - 12)) {
+                return NodeFilter.FILTER_REJECT;
+              }
+            }
             if (node.tagName === "BR") return NodeFilter.FILTER_ACCEPT;
             return NodeFilter.FILTER_SKIP;
           }
@@ -450,12 +476,20 @@
     return srcChild ? (srcChild.src || srcChild.getAttribute("src") || "") : "";
   }
 
-  function mediaElements(chatRoot) {
+  function mediaElements(chatRoot, composer) {
     const root = chatRoot || document.body;
+    const colBounds = composerColumnBounds(composer || findComposer(), root);
     const found = [];
     const seenSrc = new Set();
     for (const el of root.querySelectorAll("img, audio, video, a[href]")) {
       if (el.closest("nav, aside")) continue;
+      if (colBounds) {
+        const er = el.getBoundingClientRect();
+        if (er.width > 0 && er.height > 0 &&
+            (er.left >= colBounds.right + 12 || er.right <= colBounds.left - 12)) {
+          continue;
+        }
+      }
       const src = mediaSrcOf(el);
       if (!src || src.startsWith("data:image/svg") || seenSrc.has(src)) continue;
       if (el.tagName === "A") {
