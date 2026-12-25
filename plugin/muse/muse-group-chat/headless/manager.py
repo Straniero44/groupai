@@ -97,6 +97,8 @@ class MuseRpcWorker(threading.Thread):
             detail = f"{role} 正在下载附件（{chars} 字{media_tag}）…"
         elif state == "waiting_handoff":
             detail = f"{role} 已收到 {chars} 字{media_tag}，等待 [GROUPAI_HANDOFF]…"
+        elif state == "generating" and (chars > 0 or media_count > 0):
+            detail = f"{role} 思考/调用工具中（已收 {chars} 字{media_tag}）…"
         elif chars > 0 or media_count > 0:
             detail = f"{role} 接收回复中（{chars} 字{media_tag}）…"
         else:
@@ -190,7 +192,7 @@ class MuseRpcWorker(threading.Thread):
 
     def stop(self):
         self.stop_event.set()
-        self.cancel_active_turn(timeout=3.0)
+        self.cancel_active_turn(timeout=1.5)
         with self._task_lock:
             cur_role = self._registered_role
             cur_q = self._task_q
@@ -360,9 +362,24 @@ class MuseRpcWorker(threading.Thread):
             last_hb = time.time()
             while not self.stop_event.is_set():
                 if not br.is_alive():
-                    self._log("无头浏览器进程意外退出")
-                    self.manager._set_account_status(self.account_id, "error", "后台会话意外断开")
-                    break
+                    reattached = False
+                    if br.has_process():
+                        new_page = br.reattach_page()
+                        if new_page is not None:
+                            try:
+                                new_page.add_binding("__museRpcEmit", self._on_bridge_emit)
+                                self._inject_bridge(new_page)
+                                with self._page_lock:
+                                    self.page = new_page
+                                page = new_page
+                                reattached = True
+                                self._log("页面目标已自动重附着并恢复内部 RPC 通道")
+                            except Exception:
+                                reattached = False
+                    if not reattached:
+                        self._log("无头浏览器进程意外退出")
+                        self.manager._set_account_status(self.account_id, "error", "后台会话意外断开")
+                        break
 
                 with self._task_lock:
                     q = self._task_q
@@ -602,11 +619,13 @@ class AccountManager:
             })
         acc["sessions"] = merged
         if not cur_sid and merged:
-            # Prefer a non-primary thread if one exists so main chat stays clean
-            non_primary = [s for s in merged if not s.get("is_primary") and s.get("can_send_messages", True)]
-            chosen = non_primary[0] if non_primary else merged[0]
-            acc["session_id"] = chosen["session_id"]
-            acc["session_title"] = chosen.get("title") or chosen.get("snippet") or chosen["session_id"][:8]
+            # Prefer a writable non-primary thread if one exists so main chat stays clean
+            writable = [s for s in merged if s.get("can_send_messages", True)]
+            non_primary = [s for s in writable if not s.get("is_primary")]
+            chosen = non_primary[0] if non_primary else (writable[0] if writable else None)
+            if chosen:
+                acc["session_id"] = chosen["session_id"]
+                acc["session_title"] = chosen.get("title") or chosen.get("snippet") or chosen["session_id"][:8]
         elif cur_sid:
             for s in merged:
                 if s.get("session_id") == cur_sid and s.get("title"):
@@ -659,10 +678,15 @@ class AccountManager:
         with self._lock:
             workers = list(self._workers.values())
             self._workers.clear()
+        stop_threads = []
         for w in workers:
-            w.stop()
+            t = threading.Thread(target=w.stop, daemon=True)
+            t.start()
+            stop_threads.append(t)
+        for t in stop_threads:
+            t.join(timeout=3.0)
         for w in workers:
-            w.join(timeout=3.0)
+            w.join(timeout=2.0)
 
     def start_login(self, account_id="", role_hint=""):
         """Launch a visible Chrome/Edge window for interactive Muse login and auto-detect completion."""
@@ -858,9 +882,11 @@ class AccountManager:
                     pass
             self._login_browser = None
             # Clean up orphan profile dir created for an unfinished/cancelled new-account login
-            if is_new and not saved_account and pdir.is_dir() and self.base_dir in pdir.parents:
+            pdir_res = pdir.resolve()
+            base_res = self.base_dir.resolve()
+            if is_new and not saved_account and pdir_res.is_dir() and base_res in pdir_res.parents:
                 time.sleep(0.2)
-                shutil.rmtree(pdir, ignore_errors=True)
+                shutil.rmtree(pdir_res, ignore_errors=True)
 
     def select_session(self, account_id, session_id, title=""):
         session_id = str(session_id or "").strip()
@@ -870,13 +896,15 @@ class AccountManager:
             acc = self._accounts.get(account_id)
             if not acc:
                 return {"ok": False, "error": "account not found"}
-            acc["session_id"] = session_id
             found_title = title.strip()
-            if not found_title:
-                for s in acc.get("sessions") or []:
-                    if s.get("session_id") == session_id:
+            for s in acc.get("sessions") or []:
+                if s.get("session_id") == session_id:
+                    if s.get("can_send_messages") is False:
+                        return {"ok": False, "error": "该会话为只读会话（无法发送消息），请选择其他会话"}
+                    if not found_title:
                         found_title = s.get("title") or s.get("snippet") or session_id[:8]
-                        break
+                    break
+            acc["session_id"] = session_id
             acc["session_title"] = found_title or session_id[:8]
             acc["pending_rename_title"] = ""
             worker = self._workers.get(account_id)
@@ -981,7 +1009,9 @@ class AccountManager:
             pdir = pathlib.Path(acc["profile_dir"])
             if not pdir.is_absolute():
                 pdir = self.base_dir / pdir
-            if pdir.is_dir() and self.base_dir in pdir.parents:
-                shutil.rmtree(pdir, ignore_errors=True)
+            pdir_res = pdir.resolve()
+            base_res = self.base_dir.resolve()
+            if pdir_res.is_dir() and base_res in pdir_res.parents:
+                shutil.rmtree(pdir_res, ignore_errors=True)
         self._broadcast()
         return {"ok": True}

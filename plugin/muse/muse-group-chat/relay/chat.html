@@ -1095,7 +1095,7 @@ function renderAccountsPanel() {
     toggleAccountsPanel(true);
   }
 
-  const activeCount = accounts.filter((a) => a.active && a.status === "online").length;
+  const activeCount = accounts.filter((a) => a.active && a.status === "online" && a.session_id).length;
   acctToggleBtn.textContent = accounts.length
     ? `⚙ 账号与会话 (${activeCount}/${accounts.length})`
     : "⚙ 账号与会话";
@@ -1119,7 +1119,7 @@ function renderAccountsPanel() {
   }
   const sig = JSON.stringify(accounts.map((a) => [
     a.id, a.role, a.active, a.status, a.status_detail, a.session_id,
-    (a.sessions || []).map((s) => [s.session_id, s.title, s.is_primary]),
+    (a.sessions || []).map((s) => [s.session_id, s.title, s.is_primary, s.can_send_messages !== false]),
     avatarColor(a.role || ""),
   ]));
   if (sig === lastAccountsRenderSig) return;
@@ -1219,11 +1219,16 @@ function renderAccountsPanel() {
     } else {
       for (const s of sessions) {
         const opt = document.createElement("option");
+        const readonly = s.can_send_messages === false;
         opt.value = s.session_id;
-        const prefix = s.is_primary ? "★ " : "";
+        const prefix = readonly ? "[只读] " : (s.is_primary ? "★ " : "");
         const label = s.title || s.snippet || s.session_id.slice(0, 8);
         opt.textContent = `${prefix}${label} (${s.session_id.slice(0, 6)})`;
-        if (s.session_id === acc.session_id) opt.selected = true;
+        if (s.session_id === acc.session_id) {
+          opt.selected = true;
+        } else if (readonly) {
+          opt.disabled = true;
+        }
         sel.appendChild(opt);
       }
     }

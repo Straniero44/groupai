@@ -1797,6 +1797,7 @@ def main():
             ACCOUNTS.start_all()
     ROOM.start_worker()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server.daemon_threads = True
     print(f"多人群聊中继已启动: http://127.0.0.1:{args.port}")
     if ACCOUNTS is not None:
         print("内置 Muse 无头 RPC 托管已启用（可在聊天窗口点击「+ 登录账号」添加或管理会话）。")
@@ -1824,6 +1825,10 @@ def main():
     finally:
         if ACCOUNTS is not None:
             ACCOUNTS.stop_all()
+        try:
+            server.server_close()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
