@@ -20,10 +20,10 @@ groupai/
 ├── SKILL.md                       # 协作协议全文（内核 + 传输适配层 + 3 态状态机 + 接力字段与共享上下文模板）
 ├── plugin/
 │   └── muse/                      # Muse 专用插件
-│       └── muse-group-chat/       # 多人群聊插件（形态 A 编排器中继：浏览器扩展 + 本地中继，见其 README）
-│           ├── extension/         # Chrome MV3 扩展（状态栏 + 旁路聊天绑定 + 媒体抓取）
-│           ├── relay/             # 本地中继 relay.py（串行投递 / 接力剥离 / 媒体接收）
-│           └── tests/             # 自测 smoke_test.py（假 Agent 客户端，无需浏览器）
+│       └── muse-group-chat/       # 多人群聊插件 v0.8.2（形态 A 编排器中继：浏览器扩展 + 本地中继，见其 README）
+│           ├── extension/         # Chrome MV3 扩展（content.js + background.js + page_hook.js：旁路绑定/语音图片抓取）
+│           ├── relay/             # 本地中继 relay.py + 独立聊天窗口 chat.html（SSE 实时推流/接力剥离/历史持久化/手动中断）
+│           └── tests/             # 14 项回归自测 smoke_test.py（假 Agent 客户端，无需浏览器）
 └── shared/                        # 共享数据模板
     ├── member.md                  # 授权用户、协作 Agent 列表与生图特征参考
     ├── context.md                 # 滚动共享上下文（FIRST/MIDDLE 追 1 条，LAST 覆写最终态并裁剪 ≤ 15 条）
@@ -60,11 +60,14 @@ shared/record.md    # 多人场次共享统计（联动 wenai 时使用）
 在 Muse 上走形态 A 时，用本仓库内置插件当中继编排器（零外部依赖，无需编译；本地中继只监听 127.0.0.1）：
 
 ```bash
-# 启动本地中继（保持窗口开着）
+# 启动本地中继（默认自动弹出独立聊天窗口，并持久化历史记录）
 python3 plugin/muse/muse-group-chat/relay/relay.py --user <你的称呼>
 
 # 可选参数
 #   --port 8765                                  中继端口（默认 8765）
+#   --window app|tk                              独立窗口模式（默认 app 独立应用窗口，可选 tk）
+#   --no-window                                  不打开独立窗口，仅运行中继服务
+#   --history <path> / --no-history              指定历史文件路径（默认 history.json）或禁用持久化
 ```
 
 中继启动后，每个 Agent 一个 Chrome Profile（各登一个 Muse 账号）安装浏览器扩展：打开 `chrome://extensions`，开启「开发者模式」，先运行 `python3 plugin/muse/muse-group-chat/extension/icons/decode_icons.py` 生成图标 PNG（仓库里图标是 base64 文本），再「加载已解压的扩展程序」选 `plugin/muse/muse-group-chat/extension/`。安装完成后在扩展选项页填写配置，下方各项均为默认值，按需微调即可：
@@ -80,7 +83,7 @@ python3 plugin/muse/muse-group-chat/relay/relay.py --user <你的称呼>
 }
 ```
 
-配置完成后，每个账号**新建一个旁路聊天**（不要用主聊天），打开后点面板「绑定旁路」启用：不在绑定的旁路聊天页面时扩展绝不取任务，主聊天永不被打扰。绑定后在中继启动时自动打开的独立聊天窗口发消息即可，旁路页面上只保留状态栏和绑定/解绑/校准按钮：
+配置完成后，每个账号**新建一个旁路聊天**（不要用主聊天），打开后点面板「绑定旁路」启用：不在绑定的旁路聊天页面时扩展绝不取任务，主聊天永不被打扰。绑定后在中继启动时自动打开的独立聊天窗口发消息即可（支持在线状态/实时进度条、图片放大、语音/视频内联播放、一键中断任务与历史持久化），旁路页面上只保留状态栏和绑定/解绑/校准按钮：
 
 - `@agent_a` 只问 agent_a（单聊，不触发串行接力）；
 - `@agent_a @agent_b` 一起问，中继随机排 Agent 列表后串行接力；
