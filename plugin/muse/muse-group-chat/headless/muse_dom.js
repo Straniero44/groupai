@@ -395,7 +395,7 @@
     if (chatText.startsWith(beforeChatText)) {
       return { region: chatText.slice(beforeChatText.length), matchedBoundary: true };
     }
-    // 若页面聊天区后方存在静态侧边栏/右侧活动面板（DOM 顺序在聊天列表之后），先剥离公共尾部再切片
+    // 若聊天区后方仍有未裁剪到的静态尾部（且不是重复出现的协议块结尾），先剥离公共尾部
     let coreBefore = beforeChatText;
     let coreChat = chatText;
     let s = 0;
@@ -408,10 +408,13 @@
       s++;
     }
     if (s >= 40) {
-      coreBefore = beforeChatText.slice(0, beforeChatText.length - s);
-      coreChat = chatText.slice(0, chatText.length - s);
-      if (coreChat.startsWith(coreBefore)) {
-        return { region: coreChat.slice(coreBefore.length), matchedBoundary: true };
+      const suffix = chatText.slice(chatText.length - s);
+      if (!/GROUPAI_HANDOFF|shared_snapshot/i.test(suffix)) {
+        coreBefore = beforeChatText.slice(0, beforeChatText.length - s);
+        coreChat = chatText.slice(0, chatText.length - s);
+        if (coreChat.startsWith(coreBefore)) {
+          return { region: coreChat.slice(coreBefore.length), matchedBoundary: true };
+        }
       }
     }
     const slices = [
@@ -433,17 +436,19 @@
         const idx = region.lastIndexOf(anchor);
         if (idx >= 0) return cleanTrailingUiNoise(region.slice(idx + anchor.length));
       }
-      return "";
+      // 注意：若因顶部浮条变化 + 新旧回复末尾文本相似导致 region 切偏（未包含任何提示词锚点），
+      // 绝不直接返回空串，必须继续走下方基于锚点计数严格递增的全量精确定位！
     }
+    const searchText = matchedBoundary ? chatText : region;
     for (let i = 0; i < anchors.length; i++) {
       const anchor = anchors[i];
       if (beforeAnchorCounts) {
         const prevCount = beforeAnchorCounts.get(anchor) || 0;
         if (countOccurrences(chatText, anchor) <= prevCount) continue;
       }
-      const idx = region.lastIndexOf(anchor);
+      const idx = searchText.lastIndexOf(anchor);
       if (idx < 0) continue;
-      let tail = region.slice(idx + anchor.length);
+      let tail = searchText.slice(idx + anchor.length);
       if (i > 0) {
         for (let j = 0; j < Math.min(i, 2); j++) {
           const endIdx = tail.indexOf(anchors[j]);
