@@ -237,12 +237,20 @@ def run_login(cfg_path, cfg, role_filter=""):
                 input(f"[{role}] 完成登录并停留在旁路聊天页面后，按回车保存并关闭窗口… ")
                 cur_url = page.url
                 if cur_url.startswith("https://muse.ai"):
-                    if CHAT_UUID_RE.search(cur_url) or not agent.get("side_chat_url"):
+                    if CHAT_UUID_RE.search(cur_url):
                         agent["side_chat_url"] = cur_url
                         save_config(cfg_path, cfg)
                         print(f"[{role}] 已保存旁路聊天 URL：{cur_url}")
                     else:
-                        print(f"[{role}] 登录态已保存（保留原 side_chat_url：{agent['side_chat_url']}）")
+                        print(
+                            f"[{role}] 警告：当前 URL ({cur_url}) 不包含旁路聊天 ID（UUID），"
+                            "看起来像是首页或主聊天！建议先点进专用旁路聊天再回车，或手动填入 headless/agents.json。"
+                        )
+                        if not agent.get("side_chat_url"):
+                            agent["side_chat_url"] = cur_url
+                            save_config(cfg_path, cfg)
+                        else:
+                            print(f"[{role}] 登录态已保存（保留原 side_chat_url：{agent['side_chat_url']}）")
             finally:
                 ctx.close()
     print("\n登录保存完成！现在可以运行 `python headless/runner.py` 进入纯后台无窗口模式。")
@@ -437,6 +445,7 @@ class HeadlessAgentWorker(threading.Thread):
             last_hb = sent_at
             saw_activity = False
             saw_stop = False
+            saved_debug_shot = False
 
             self._report_status(
                 f"{self.role} 已发送，等待 Muse 开始响应…",
@@ -530,6 +539,16 @@ class HeadlessAgentWorker(threading.Thread):
                             task_id=task_id, state="generating", generating=True, chars=0, media_count=0,
                         )
                 else:
+                    if not saw_activity and not saved_debug_shot and now - sent_at >= 15.0:
+                        saved_debug_shot = True
+                        shot_path = self.cfg_dir / f"debug_{self.role}.png"
+                        try:
+                            page.screenshot(path=str(shot_path), timeout=5000)
+                            self._log(
+                                f"等待 15s 仍未检测到响应（当前 URL：{page.url}），已保存诊断截图：{shot_path}"
+                            )
+                        except Exception as exc:
+                            self._log(f"等待 15s 仍未检测到响应（当前 URL：{page.url}，截图失败：{exc}）")
                     if not saw_activity and now - sent_at >= 120.0:
                         raise RuntimeError("发送后超过 120 秒未检测到 Muse 开始响应")
                     if now - last_hb >= 5.0:
