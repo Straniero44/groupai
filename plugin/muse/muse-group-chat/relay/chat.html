@@ -108,6 +108,96 @@
     font-size: 11px;
     opacity: 0.78;
   }
+  .chip .color-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.45);
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: transform .12s ease, border-color .12s ease;
+  }
+  .chip .color-dot:hover {
+    transform: scale(1.25);
+    border-color: #fff;
+  }
+  #colorPopover {
+    position: fixed;
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    background: #1b2232;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 12px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    z-index: 10000;
+    width: 214px;
+  }
+  #colorPopover.open { display: flex; }
+  #colorPopover .cp-title {
+    font-size: 12px;
+    color: var(--text);
+    font-weight: 600;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  #colorPopover .cp-swatches {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 7px;
+  }
+  #colorPopover .cp-swatch {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    cursor: pointer;
+    padding: 0;
+    transition: transform .12s ease, border-color .12s ease;
+  }
+  #colorPopover .cp-swatch:hover { transform: scale(1.14); border-color: rgba(255,255,255,0.7); }
+  #colorPopover .cp-swatch.active { border-color: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,0.22); }
+  #colorPopover .cp-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  #colorPopover .cp-custom-label {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 8px;
+    cursor: pointer;
+  }
+  #colorPopover .cp-custom-label:hover { background: rgba(255, 255, 255, 0.12); }
+  #colorPopover .cp-custom-input {
+    width: 18px;
+    height: 18px;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+  #colorPopover .cp-reset {
+    font-size: 12px;
+    color: var(--muted);
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 8px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  #colorPopover .cp-reset:hover { color: var(--text); background: rgba(255,255,255,0.08); }
   .chip.on {
     color: #f0fdf4;
     background: var(--green-soft);
@@ -250,7 +340,10 @@
     flex-shrink: 0;
     margin-top: 2px;
     box-shadow: 0 2px 8px rgba(0,0,0,0.28);
+    cursor: pointer;
+    transition: transform .12s ease;
   }
+  .avatar:hover { transform: scale(1.08); }
   .bubble-wrap {
     display: flex;
     flex-direction: column;
@@ -467,6 +560,17 @@
 </footer>
 
 <div id="lightbox"><img id="lightboxImg" alt=""></div>
+<div id="colorPopover">
+  <div class="cp-title"><span id="cpName">选择颜色</span></div>
+  <div id="cpSwatches" class="cp-swatches"></div>
+  <div class="cp-actions">
+    <label class="cp-custom-label">
+      <input id="cpCustom" class="cp-custom-input" type="color" value="#3b82f6">
+      <span>自定义</span>
+    </label>
+    <button id="cpReset" class="cp-reset" type="button">默认</button>
+  </div>
+</div>
 
 <script>
 const msgs = document.getElementById("msgs");
@@ -486,15 +590,123 @@ let activeWaitPill = null;
 let lastOnlineMap = {};
 let lastStatusMap = {};
 
+const COLOR_STORAGE_KEY = "muse_group_chat_agent_colors";
+const PRESET_COLORS = [
+  "#ec4899", "#f43f5e", "#f97316", "#eab308",
+  "#22c55e", "#10b981", "#06b6d4", "#3b82f6",
+  "#6366f1", "#8b5cf6", "#a855f7", "#d946ef",
+];
+let customColors = {};
+try {
+  const saved = JSON.parse(localStorage.getItem(COLOR_STORAGE_KEY) || "{}");
+  if (saved && typeof saved === "object") customColors = saved;
+} catch {}
+
 connText.textContent = location.host || "127.0.0.1";
 lightbox.onclick = () => lightbox.classList.remove("open");
 
-function avatarColor(name) {
+function defaultAvatarColor(name) {
   const palette = ["#ec4899", "#8b5cf6", "#06b6d4", "#f97316", "#10b981", "#6366f1"];
   let h = 0;
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
   return palette[h % palette.length];
 }
+
+function avatarColor(name) {
+  const key = String(name || "");
+  if (customColors[key]) return customColors[key];
+  return defaultAvatarColor(key);
+}
+
+function saveCustomColors(syncServer = true) {
+  try {
+    localStorage.setItem(COLOR_STORAGE_KEY, JSON.stringify(customColors));
+  } catch {}
+  if (syncServer) {
+    fetch("/colors", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ colors: customColors }),
+    }).catch(() => {});
+  }
+}
+
+function applyAgentColorsToTimeline() {
+  for (const row of msgs.querySelectorAll(".row.agent[data-agent]")) {
+    const name = row.getAttribute("data-agent") || "";
+    const color = avatarColor(name);
+    const av = row.querySelector(".avatar");
+    if (av) av.style.background = color;
+    const nameEl = row.querySelector(".meta b");
+    if (nameEl) nameEl.style.color = color;
+    const bubble = row.querySelector(".bubble");
+    if (bubble) bubble.style.borderLeft = `3px solid ${color}`;
+  }
+}
+
+const colorPopover = document.getElementById("colorPopover");
+const cpName = document.getElementById("cpName");
+const cpSwatches = document.getElementById("cpSwatches");
+const cpCustom = document.getElementById("cpCustom");
+const cpReset = document.getElementById("cpReset");
+let cpTargetAgent = "";
+
+function setAgentColor(name, color) {
+  if (!name) return;
+  if (color) {
+    customColors[name] = color;
+  } else {
+    delete customColors[name];
+  }
+  saveCustomColors(true);
+  applyAgentColorsToTimeline();
+  renderBots();
+}
+
+function openColorPicker(name, anchorEl) {
+  cpTargetAgent = name;
+  const cur = avatarColor(name);
+  cpName.textContent = `设置 ${name} 的颜色`;
+  cpCustom.value = /^#[0-9a-f]{6}$/i.test(cur) ? cur : "#3b82f6";
+  cpSwatches.innerHTML = "";
+  for (const hex of PRESET_COLORS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cp-swatch" + (cur.toLowerCase() === hex.toLowerCase() ? " active" : "");
+    btn.style.background = hex;
+    btn.title = hex;
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      setAgentColor(name, hex);
+      colorPopover.classList.remove("open");
+    };
+    cpSwatches.appendChild(btn);
+  }
+  const rect = anchorEl.getBoundingClientRect();
+  colorPopover.classList.add("open");
+  const popW = 214;
+  const popH = colorPopover.offsetHeight || 165;
+  const left = Math.min(Math.max(10, rect.left), window.innerWidth - popW - 10);
+  const top = rect.bottom + 8 + popH <= window.innerHeight
+    ? rect.bottom + 8
+    : Math.max(10, rect.top - popH - 8);
+  colorPopover.style.left = left + "px";
+  colorPopover.style.top = top + "px";
+}
+
+cpCustom.addEventListener("input", () => {
+  if (cpTargetAgent) setAgentColor(cpTargetAgent, cpCustom.value);
+});
+cpReset.onclick = (e) => {
+  e.stopPropagation();
+  if (cpTargetAgent) setAgentColor(cpTargetAgent, "");
+  colorPopover.classList.remove("open");
+};
+colorPopover.onclick = (e) => e.stopPropagation();
+document.addEventListener("click", () => colorPopover.classList.remove("open"));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") colorPopover.classList.remove("open");
+});
 
 function fmtTime(ts) {
   const d = ts ? new Date(ts * 1000) : new Date();
@@ -540,11 +752,18 @@ function addMsg(ev) {
     pill.appendChild(span);
     row.appendChild(pill);
   } else {
+    const agentCol = kind === "agent" ? avatarColor(ev.who || "A") : "";
     if (kind === "agent") {
+      row.setAttribute("data-agent", ev.who || "");
       const av = document.createElement("div");
       av.className = "avatar";
-      av.style.background = avatarColor(ev.who || "A");
+      av.style.background = agentCol;
       av.textContent = (ev.who || "A").slice(0, 1).toUpperCase();
+      av.title = `点击更改 ${ev.who || "Agent"} 的专属颜色`;
+      av.onclick = (e) => {
+        e.stopPropagation();
+        openColorPicker(ev.who || "A", av);
+      };
       row.appendChild(av);
     }
 
@@ -555,6 +774,7 @@ function addMsg(ev) {
     meta.className = "meta";
     const nameEl = document.createElement("b");
     nameEl.textContent = ev.who;
+    if (agentCol) nameEl.style.color = agentCol;
     const timeEl = document.createElement("span");
     timeEl.textContent = fmtTime(ev.ts);
     meta.appendChild(nameEl);
@@ -564,6 +784,7 @@ function addMsg(ev) {
     if (ev.text) {
       const bubble = document.createElement("div");
       bubble.className = "bubble";
+      if (agentCol) bubble.style.borderLeft = `3px solid ${agentCol}`;
       bubble.textContent = ev.text;
       wrap.appendChild(bubble);
     }
@@ -690,12 +911,21 @@ function renderBots() {
     const tag = busyInfo ? "回复中…" : (on ? "在线" : "离线");
     const dot = document.createElement("span");
     dot.className = "dot";
+    const colorDot = document.createElement("span");
+    colorDot.className = "color-dot";
+    colorDot.style.background = avatarColor(name);
+    colorDot.title = `点击更改 ${name} 的专属颜色`;
+    colorDot.onclick = (e) => {
+      e.stopPropagation();
+      openColorPicker(name, colorDot);
+    };
     const nameSpan = document.createElement("span");
     nameSpan.textContent = "@" + name;
     const tagSpan = document.createElement("span");
     tagSpan.className = "state-tag";
     tagSpan.textContent = tag;
     chip.appendChild(dot);
+    chip.appendChild(colorDot);
     chip.appendChild(nameSpan);
     chip.appendChild(tagSpan);
     chip.onclick = () => {
@@ -708,12 +938,20 @@ function renderBots() {
   }
 }
 
+let colorsSyncedFromServer = false;
 async function refreshBots() {
   try {
     const data = await (await fetch("/state?lite=1")).json();
     connDot.className = "conn-dot ok";
     lastOnlineMap = data.online || {};
     if (data.status) lastStatusMap = data.status;
+    if (!colorsSyncedFromServer && data.colors && typeof data.colors === "object") {
+      colorsSyncedFromServer = true;
+      const merged = { ...data.colors, ...customColors };
+      customColors = merged;
+      saveCustomColors(false);
+      applyAgentColorsToTimeline();
+    }
     renderLiveStatus();
     renderBots();
   } catch {

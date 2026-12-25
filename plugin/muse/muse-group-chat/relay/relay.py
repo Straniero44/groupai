@@ -90,6 +90,7 @@ class Room:
         self.status = {}                         # role -> {detail, ts} (live busy status)
         self.last_media_debug = {}               # role -> last media capture debug info
         self.last_handoff_debug = {}             # role -> last handoff parse debug info
+        self.ui_colors = {}                      # role -> hex color string (#rrggbb)
         self.task_streams = defaultdict(list)    # role -> [(queue.Queue, client_id)]
         self.turn_queue = queue.Queue()          # FIFO serial turn queue
         self._worker_started = False
@@ -104,23 +105,35 @@ class Room:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             tl = data.get("timeline") if isinstance(data, dict) else data
-            if isinstance(tl, list):
-                with self.lock:
+            colors = data.get("colors") if isinstance(data, dict) else None
+            with self.lock:
+                if isinstance(tl, list):
                     self.timeline = [ev for ev in tl if isinstance(ev, dict) and ev.get("id")]
+                if isinstance(colors, dict):
+                    self.ui_colors = {
+                        str(k): str(v) for k, v in colors.items()
+                        if isinstance(v, str) and re.match(r"^#[0-9a-fA-F]{6}$", v)
+                    }
         except Exception:
             pass
 
-    def _write_history(self, snapshot):
+    def _write_history(self, snapshot, colors_snapshot=None):
         path = self.history_path
         if not path:
             return
+        if colors_snapshot is None:
+            with self.lock:
+                colors_snapshot = dict(self.ui_colors)
         with self._save_lock:
             try:
                 parent = os.path.dirname(os.path.abspath(path))
                 os.makedirs(parent, exist_ok=True)
                 tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump({"timeline": snapshot}, f, ensure_ascii=False, indent=2)
+                    json.dump(
+                        {"timeline": snapshot, "colors": colors_snapshot},
+                        f, ensure_ascii=False, indent=2,
+                    )
                 for attempt in range(3):
                     try:
                         os.replace(tmp, path)
@@ -135,6 +148,19 @@ class Room:
                         pass
             except Exception:
                 pass
+
+    def set_colors(self, colors):
+        if not isinstance(colors, dict):
+            return
+        cleaned = {
+            str(k).strip(): str(v).strip()
+            for k, v in colors.items()
+            if str(k).strip() and isinstance(v, str) and re.match(r"^#[0-9a-fA-F]{6}$", v.strip())
+        }
+        with self.lock:
+            self.ui_colors = cleaned
+            snapshot = list(self.timeline)
+        self._write_history(snapshot, cleaned)
 
     def clear_history(self, clear_media=True):
         with self.lock:
@@ -1051,6 +1077,7 @@ class Handler(BaseHTTPRequestHandler):
                 versions = dict(ROOM.versions)
                 media_debug = dict(ROOM.last_media_debug)
                 handoff_debug = dict(ROOM.last_handoff_debug)
+                colors = dict(ROOM.ui_colors)
                 liveness = {
                     lv["role"]: {
                         "state": lv["state"],
@@ -1065,7 +1092,7 @@ class Handler(BaseHTTPRequestHandler):
                 timeline = None if lite else list(ROOM.timeline)
             payload = {"online": online, "status": status, "versions": versions,
                        "media_debug": media_debug, "handoff_debug": handoff_debug,
-                       "liveness": liveness, "bots": sorted(online)}
+                       "colors": colors, "liveness": liveness, "bots": sorted(online)}
             if timeline is not None:
                 payload["timeline"] = timeline
             self._json(payload)
@@ -1234,6 +1261,9 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/cancel":
             cancelled = ROOM.cancel_all()
             self._json({"ok": True, "cancelled": cancelled})
+        elif u.path == "/colors":
+            ROOM.set_colors(data.get("colors"))
+            self._json({"ok": True, "colors": dict(ROOM.ui_colors)})
         else:
             self._json({"error": "not found"}, 404)
 
