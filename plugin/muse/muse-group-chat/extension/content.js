@@ -16,7 +16,7 @@
     sendSelector: "",
     messageSelector: "",
   };
-  const EXT_VERSION = "0.8.2";
+  const EXT_VERSION = "0.8.3";
   let cfg = { ...DEFAULTS };
   const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let busy = false;
@@ -254,13 +254,25 @@
       !NON_SEND_RE.test(buttonHint(b)));
     if (labelled) { realClick(labelled); return true; }
     // 图标发送键（↑）没有文字标签：优先 type=submit，否则取输入框右下最近的非功能按钮
-    // 窗口最小化/隐藏时 rect 可能全为 0，改在输入框容器内部查找避免误点全页按钮
+    // 窗口最小化/隐藏时 rect 可能全为 0，向上找最近包含少量按钮的输入区容器，避免误点全页按钮
     const cr = composer.getBoundingClientRect();
     const hasRect = cr.width > 0 || cr.height > 0;
-    const composerBox = findComposerContainer(composer);
-    const scopeButtons = hasRect
-      ? buttons
-      : (composerBox ? [...composerBox.querySelectorAll("button")].filter((b) => isVisible(b) && !b.disabled) : []);
+    let scopeButtons = buttons;
+    if (!hasRect) {
+      let box = findComposerContainer(composer);
+      for (let d = 0; d < 3 && box && box !== document.body; d++) {
+        const btns = [...box.querySelectorAll("button")].filter((b) => isVisible(b) && !b.disabled);
+        if (btns.length > 0 && btns.length <= 10) {
+          scopeButtons = btns;
+          break;
+        }
+        if (box.parentElement && box.parentElement !== document.body && box.parentElement.tagName !== "MAIN") {
+          box = box.parentElement;
+        } else {
+          break;
+        }
+      }
+    }
     const near = scopeButtons
       .filter((b) => !NON_SEND_RE.test(buttonHint(b)))
       .map((b) => ({ b, r: b.getBoundingClientRect() }))
@@ -298,15 +310,21 @@
     return document.body;
   }
 
-  function findComposerContainer(composer) {
+  function findComposerContainer(composer, chatRoot) {
     if (!composer) return null;
     const form = composer.closest("form");
-    if (form) return form;
+    if (form && (!chatRoot || (form !== chatRoot && !form.contains(chatRoot)))) {
+      return form;
+    }
     let node = composer;
-    while (node.parentElement && node.parentElement !== document.body) {
-      const r = node.parentElement.getBoundingClientRect();
-      if (r.height > 260) break;
-      node = node.parentElement;
+    for (let depth = 0; depth < 3 && node.parentElement && node.parentElement !== document.body; depth++) {
+      const parent = node.parentElement;
+      if (chatRoot && (parent === chatRoot || parent.contains(chatRoot))) break;
+      const r = parent.getBoundingClientRect();
+      // 窗口最小化/隐藏时 rect 高度为 0，必须立刻停止上爬，否则会爬到整页根容器导致聊天正文全被过滤成 0 字！
+      if (r.height === 0 || r.height > 260) break;
+      if (parent.querySelector('[data-testid="hatch-chat-attachment-presentation-audio"]')) break;
+      node = parent;
     }
     return node;
   }
@@ -350,7 +368,7 @@
 
   function extractCleanChatText(chatRoot, composer) {
     const root = chatRoot || document.body;
-    const composerBox = findComposerContainer(composer);
+    const composerBox = findComposerContainer(composer, root);
     const skipTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEXTAREA", "INPUT", "NAV", "ASIDE"]);
     let out = "";
     let lastBlock = null;
@@ -460,26 +478,53 @@
     if (chatText.startsWith(beforeChatText)) {
       return { region: chatText.slice(beforeChatText.length), matchedBoundary: true };
     }
-    // 虚拟滚动或时间文案变化导致头部不匹配时，用旧文本尾部定位新区域起点
-    const tail = beforeChatText.slice(-120);
-    const idx = tail.length >= 20 ? chatText.lastIndexOf(tail) : -1;
-    if (idx >= 0) return { region: chatText.slice(idx + tail.length), matchedBoundary: true };
+    // 虚拟滚动或末尾时间文案变化导致头部不匹配时，依次用旧文本末尾多个切片定位新区域起点
+    const slices = [
+      beforeChatText.slice(-120),
+      beforeChatText.length > 240 ? beforeChatText.slice(-240, -120) : "",
+      beforeChatText.length > 360 ? beforeChatText.slice(-360, -240) : "",
+    ];
+    for (const seg of slices) {
+      const idx = seg.length >= 24 ? chatText.lastIndexOf(seg) : -1;
+      if (idx >= 0) {
+        return { region: chatText.slice(idx + seg.length), matchedBoundary: true };
+      }
+    }
     return { region: chatText, matchedBoundary: false };
   }
 
   function extractReplyAfterPrompt(chatText, beforeChatText, anchors, beforeAnchorCounts) {
     const { region, matchedBoundary } = extractNewRegion(chatText, beforeChatText);
-    for (const anchor of anchors) {
-      // 未能精确切出新区域时，要求该锚点出现次数严格大于发送前，防止误命中历史旧回复
-      if (!matchedBoundary && beforeAnchorCounts) {
+    if (matchedBoundary) {
+      for (const anchor of anchors) {
+        const idx = region.lastIndexOf(anchor);
+        if (idx >= 0) {
+          return cleanTrailingUiNoise(region.slice(idx + anchor.length));
+        }
+      }
+      return "";
+    }
+    // 未能精确切出边界时：先用计数严格增加的唯一提示词行定位本轮提示词，再越过提示词尾行（防把提示词里的 [GROUPAI_HANDOFF] 当回复）
+    for (let i = 0; i < anchors.length; i++) {
+      const anchor = anchors[i];
+      if (beforeAnchorCounts) {
         const prevCount = beforeAnchorCounts.get(anchor) || 0;
         if (countOccurrences(chatText, anchor) <= prevCount) continue;
       }
       const idx = region.lastIndexOf(anchor);
-      if (idx >= 0) {
-        const tail = region.slice(idx + anchor.length);
-        return cleanTrailingUiNoise(tail);
+      if (idx < 0) continue;
+      let tail = region.slice(idx + anchor.length);
+      if (i > 0) {
+        for (let j = 0; j < Math.min(i, 2); j++) {
+          const endAnchor = anchors[j];
+          const endIdx = tail.indexOf(endAnchor);
+          if (endIdx >= 0 && endIdx < 300) {
+            tail = tail.slice(endIdx + endAnchor.length);
+            break;
+          }
+        }
       }
+      return cleanTrailingUiNoise(tail);
     }
     return "";
   }
