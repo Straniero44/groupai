@@ -37,7 +37,7 @@ MUSE_DOM_JS = HERE / "muse_dom.js"
 RELAY_PY = ROOT / "relay" / "relay.py"
 DEFAULT_CONFIG = HERE / "agents.json"
 EXAMPLE_CONFIG = HERE / "agents.example.json"
-RUNNER_VERSION = "headless-0.2.1"
+RUNNER_VERSION = "headless-0.2.2"
 MEDIA_CAP = 25 * 1024 * 1024
 IGNORED_MEDIA_SHA256 = {
     "ff3273268c9a8f48ddedbba7f0a915086445fcf195049d41654e92d6568216f2",
@@ -523,8 +523,11 @@ class HeadlessAgentWorker(threading.Thread):
                 has_handoff = bool(snap.get("hasHandoff"))
                 stop_active = bool(snap.get("stopActive"))
                 dom_active = bool(snap.get("domRecentlyActive"))
+                is_muse_site = (page.url or "").startswith("https://muse.ai")
                 with self.capture_lock:
-                    net_audio_count = sum(1 for m in self.captured_media if m.get("kind") == "audio")
+                    net_audio_count = 0 if is_muse_site else sum(
+                        1 for m in self.captured_media if m.get("kind") == "audio"
+                    )
                 fresh_media = max(int(snap.get("freshMediaCount") or 0), net_audio_count)
 
                 if stop_active:
@@ -631,7 +634,10 @@ class HeadlessAgentWorker(threading.Thread):
 
             dom_urls_list = dom_media.get("domUrls") or []
             dom_img_urls = {d["src"] for d in dom_urls_list if d.get("src")}
+            has_dom_audio = any(d.get("kind") == "audio" for d in dom_urls_list)
             new_audio_widgets = int(dom_media.get("newAudioWidgets") or 0)
+            widget_audio_urls = set(dom_media.get("audioUrls") or [])
+            is_muse_site = (page.url or "").startswith("https://muse.ai")
             items = []
             captured_urls = set()
             turn_hashes = set()
@@ -663,7 +669,9 @@ class HeadlessAgentWorker(threading.Thread):
                     "data_b64": b["data_b64"],
                 })
 
-            # 2. 合并网络层捕获：图片仅保留真正挂载在聊天列 DOM 的新图；音频仅在新增组件未收齐（或无组件直连音频）时补充
+            # 2. 合并网络层捕获：
+            #    - 图片仅保留真正挂载在聊天列 DOM 的新图；
+            #    - 音频在 muse.ai 上必须存在新增语音组件（或 DOM <audio>），绝不把旧消息重绘波形的 blob: 误当成本轮语音！
             with self.capture_lock:
                 for m in self.captured_media:
                     u = m.get("url") or ""
@@ -674,8 +682,13 @@ class HeadlessAgentWorker(threading.Thread):
                         if u not in dom_img_urls:
                             continue
                     elif m.get("kind") == "audio":
-                        if new_audio_widgets > 0 and added_audio >= new_audio_widgets:
+                        if is_muse_site and new_audio_widgets == 0 and not has_dom_audio:
                             continue
+                        if new_audio_widgets > 0:
+                            if added_audio >= new_audio_widgets:
+                                continue
+                            if widget_audio_urls and u and u not in widget_audio_urls:
+                                continue
                         added_audio += 1
                     if u:
                         captured_urls.add(u)
@@ -713,8 +726,8 @@ class HeadlessAgentWorker(threading.Thread):
                         "source_url": src,
                     })
 
-            # 4. 仅在音频完全未拿到字节时回退 source_url
-            if added_audio == 0:
+            # 4. 仅在确实有新增语音组件且音频完全未拿到字节时回退 source_url
+            if added_audio == 0 and (new_audio_widgets > 0 or has_dom_audio):
                 for raw_u in dom_media.get("audioUrls") or []:
                     if raw_u and raw_u not in captured_urls and len(items) < 10:
                         captured_urls.add(raw_u)
