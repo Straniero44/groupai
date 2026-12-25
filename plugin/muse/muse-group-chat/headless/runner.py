@@ -32,12 +32,12 @@ import uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
-EXT_PAGE_HOOK = ROOT / "extension" / "page_hook.js"
+PAGE_HOOK_JS = HERE / "page_hook.js"
 MUSE_DOM_JS = HERE / "muse_dom.js"
 RELAY_PY = ROOT / "relay" / "relay.py"
 DEFAULT_CONFIG = HERE / "agents.json"
 EXAMPLE_CONFIG = HERE / "agents.example.json"
-RUNNER_VERSION = "headless-0.1.3"
+RUNNER_VERSION = "headless-0.2.0"
 MEDIA_CAP = 25 * 1024 * 1024
 IGNORED_MEDIA_SHA256 = {
     "ff3273268c9a8f48ddedbba7f0a915086445fcf195049d41654e92d6568216f2",
@@ -720,8 +720,8 @@ class HeadlessAgentWorker(threading.Thread):
                 ctx = launch_context(pw, pdir, browser_pref=self.browser_pref, headless=self.headless)
                 try:
                     maybe_import_cookies(ctx, self.agent, self.cfg_dir)
-                    if EXT_PAGE_HOOK.is_file():
-                        ctx.add_init_script(path=str(EXT_PAGE_HOOK))
+                    if PAGE_HOOK_JS.is_file():
+                        ctx.add_init_script(path=str(PAGE_HOOK_JS))
                     ctx.add_init_script(path=str(MUSE_DOM_JS))
                     page = ctx.pages[0] if ctx.pages else ctx.new_page()
                     page.on("response", self._on_response)

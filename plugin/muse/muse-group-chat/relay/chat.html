@@ -902,7 +902,7 @@ function renderBots() {
   if (!entries.length) {
     const empty = document.createElement("span");
     empty.className = "empty-bots";
-    empty.textContent = "暂无 Agent 在线（请在 Muse 旁路页面绑定）";
+    empty.textContent = "暂无 Agent 在线（请通过 headless/runner.py 启动托管）";
     bots.appendChild(empty);
     return;
   }
@@ -912,7 +912,7 @@ function renderBots() {
     chip.className = "chip" + (busyInfo ? " busy" : on ? " on" : "");
     chip.title = busyInfo
       ? busyInfo.detail
-      : (on ? `在线，点击插入 @${name}` : `${name} 当前离线（旁路页面未打开或未绑定）`);
+      : (on ? `在线，点击插入 @${name}` : `${name} 当前离线（无头托管会话未启动或已断开）`);
     const tag = busyInfo ? "回复中…" : (on ? "在线" : "离线");
     const dot = document.createElement("span");
     dot.className = "dot";

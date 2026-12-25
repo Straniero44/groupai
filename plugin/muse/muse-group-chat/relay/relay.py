@@ -4,9 +4,9 @@
 Binds to 127.0.0.1 only. No third-party dependencies.
 
 Model:
-  - One user + N Muse Agents (agent_a, agent_b, ...). Each Agent
-    runs in its own Chrome Profile / account with the extension installed,
-    bound to a dedicated SIDE chat (never the main chat; enforced client-side).
+  - One user + N Muse Agents (agent_a, agent_b, ...). Each Agent runs in its
+    own isolated headless browser profile managed by headless/runner.py,
+    pointed at a dedicated SIDE chat (never the main chat).
   - Panel POST /message {text}. Mentions are parsed from the text:
       "@agent_b 你好"           -> only agent_b receives a task
       "@agent_a @agent_b 你们好" -> both receive a task
@@ -52,8 +52,8 @@ from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-CLAIM_TIMEOUT = 30          # seconds for an online extension to claim a queued task
-STALL_TIMEOUT = 90          # seconds without ANY heartbeat from extension before assuming frozen
+CLAIM_TIMEOUT = 30          # seconds for an online headless worker to claim a queued task
+STALL_TIMEOUT = 90          # seconds without ANY heartbeat from worker before assuming frozen
 NO_START_TIMEOUT = 120      # seconds after send with 0 chars, 0 media, and not generating
 IDLE_HANDOFF_TIMEOUT = 180  # seconds after Muse stopped generating with still no [GROUPAI_HANDOFF]
 MAX_TASK_TIMEOUT = 1800     # 30-minute hard safety ceiling even while actively generating
@@ -65,7 +65,7 @@ PARALLEL_RE = re.compile(r"#并行|【并行】|#parallel", re.IGNORECASE)
 HANDOFF_FIELDS = ("participants", "queue", "user_msg", "task_plan",
                   "prev_turns", "handoff", "prompt_parts", "shared_snapshot")
 ALLOWED_ORIGIN_RE = re.compile(
-    r"^(https://(?:www\.)?muse\.ai|http://(?:127\.0\.0\.1|localhost)(?::\d+)?|chrome-extension://[a-z]+)$",
+    r"^(https://(?:www\.)?muse\.ai|http://(?:127\.0\.0\.1|localhost)(?::\d+)?)$",
     re.IGNORECASE,
 )
 CONFIG = {
@@ -373,7 +373,7 @@ class Room:
                 if now - snap["last_heartbeat"] >= CONFIG["stall_timeout"]:
                     self._notify_cancel_task(role, task_id)
                     return {
-                        "error": f"扩展超过 {CONFIG['stall_timeout']} 秒无响应心跳（标签页可能已卡死或冻结）",
+                        "error": f"托管客户端超过 {CONFIG['stall_timeout']} 秒无响应心跳（会话可能已卡死）",
                         "text": "",
                         "media": [],
                     }
@@ -1499,9 +1499,9 @@ def main():
     ap.add_argument("--no-history", action="store_true",
                     help="不读写历史记录文件（测试用）")
     ap.add_argument("--stall-timeout", type=int, default=STALL_TIMEOUT,
-                    help=f"扩展无心跳失联判定阈值秒数（默认 {STALL_TIMEOUT}）")
+                    help=f"客户端无心跳失联判定阈值秒数（默认 {STALL_TIMEOUT}）")
     ap.add_argument("--claim-timeout", type=int, default=CLAIM_TIMEOUT,
-                    help=f"等待扩展接单超时秒数（默认 {CLAIM_TIMEOUT}）")
+                    help=f"等待客户端接单超时秒数（默认 {CLAIM_TIMEOUT}）")
     args = ap.parse_args()
     CONFIG["user"] = args.user
     CONFIG["stall_timeout"] = max(2, args.stall_timeout)
@@ -1511,8 +1511,7 @@ def main():
     ROOM.start_worker()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"多人群聊中继已启动: http://127.0.0.1:{args.port}")
-    print("每个 Muse 账号一个 Chrome Profile 装插件，角色名各不相同，"
-          "并在各自新建的旁路聊天里绑定旁路。")
+    print("推荐使用 headless/runner.py 无头托管各 Muse 账号的旁路聊天会话。")
     if args.no_window:
         server.serve_forever()
         return

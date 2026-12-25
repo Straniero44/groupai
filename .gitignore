@@ -6,7 +6,6 @@
 plugin/muse/muse-group-chat/media/
 plugin/muse/muse-group-chat/history.json
 plugin/muse/muse-group-chat/history.json.*
-plugin/muse/muse-group-chat/extension/icons/*.png
 plugin/muse/muse-group-chat/headless/agents.json
 plugin/muse/muse-group-chat/headless/profiles/
 plugin/muse/muse-group-chat/headless/*.cookies.json

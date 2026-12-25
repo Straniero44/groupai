@@ -1,6 +1,6 @@
-// Injected into https://muse.ai/* by headless/runner.py (no Chrome extension needed).
-// Mirrors the battle-tested DOM helpers from extension/content.js and cooperates with
-// extension/page_hook.js (loaded via add_init_script) for lazy-audio extraction.
+// Injected into https://muse.ai/* by headless/runner.py.
+// Handles Muse side-chat DOM automation and cooperates with
+// headless/page_hook.js (loaded via add_init_script) for lazy-audio extraction.
 (() => {
   if (window.__museHeadless) return;
 

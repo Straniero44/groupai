@@ -20,9 +20,8 @@ groupai/
 ├── SKILL.md                       # 协作协议全文（内核 + 传输适配层 + 3 态状态机 + 接力字段与共享上下文模板）
 ├── plugin/
 │   └── muse/                      # Muse 专用插件
-│       └── muse-group-chat/       # 多人群聊插件 v0.8.6（形态 A 编排器中继：无头免插件版 / 浏览器扩展版 + 本地中继，见其 README）
-│           ├── headless/          # Playwright 无头免插件托管器（runner.py + muse_dom.js，免开 Muse 浏览器窗口，推荐）
-│           ├── extension/         # Chrome MV3 扩展（content.js + background.js + page_hook.js：旁路绑定/语音图片抓取）
+│       └── muse-group-chat/       # Muse 多人群聊中继器（形态 A 编排器中继：Playwright 无头免插件托管 + 本地中继，见其 README）
+│           ├── headless/          # Playwright 无头托管器（runner.py + muse_dom.js + page_hook.js，免装插件、免开浏览器窗口）
 │           ├── relay/             # 本地中继 relay.py + 独立聊天窗口 chat.html（SSE 实时推流/主动探活/自定义配色/Range 播音/历史持久化）
 │           └── tests/             # 17 项回归自测 smoke_test.py（假 Agent 客户端，无需浏览器）
 └── shared/                        # 共享数据模板
@@ -56,58 +55,31 @@ shared/record.md    # 多人场次共享统计（联动 wenai 时使用）
 - **形态 A（编排器中继）**：编排器按 Agent 列表顺序把请求定向投递给被选中的 Agent（请求带 Agent 列表与前序回复），收到回复后剥离 `[GROUPAI_HANDOFF]` 区块、把正文进群聊时间线、把接力字段注入下一位成员的请求；跳过/接管故障成员由编排器决定并通知。Muse 上可直接使用本仓库 `plugin/muse/muse-group-chat/`（Muse 专用，安装见其 README）。
 - **形态 B（对等任务委托）**：发起方与每个成员之间须有对等委托通道（如两两连接）；发起方按顺序逐个委托、逐个收集，最后向用户汇总。谁都可能当发起方时，成员间需两两建连。
 
-### 4. 安装并启用 `muse-group-chat` 多人群聊插件（形态 A，Muse 专用，强烈推荐）
+### 4. 启动 `muse-group-chat` 多人群聊中继器（形态 A，Muse 专用，强烈推荐）
 
-在 Muse 上走形态 A 时，用本仓库内置插件当中继编排器（本地中继只监听 127.0.0.1），支持 **无头免插件模式（推荐）** 与 **Chrome 插件模式** 两种接入方式：
-
-**方式一：无头免插件模式（Playwright，无需装插件、无需开 Muse 浏览器窗口）**
+在 Muse 上走形态 A 时，使用本仓库内置的 **Playwright 无头托管器 + 本地中继**（无需安装浏览器插件、无需桌面开着多个 Muse 浏览器窗口；本地中继仅监听 `127.0.0.1`，自动复用本机 Chrome/Edge）：
 
 ```bash
+# 1. 安装 Playwright（仅需一次）
 pip install playwright
 
-# 首次每个账号登录一次并保存旁路聊天 URL
+# 2. 复制配置并修改 role 为你的实际 Agent 名，然后每个账号完成一次登录并保存旁路聊天 URL
+cp plugin/muse/muse-group-chat/headless/agents.example.json plugin/muse/muse-group-chat/headless/agents.json
 python3 plugin/muse/muse-group-chat/headless/runner.py --login agent_a
 python3 plugin/muse/muse-group-chat/headless/runner.py --login agent_b
 
-# 以后一条命令启动（自动拉起 relay.py + 独立聊天窗口 + 后台无头上线）
+# 3. 以后一条命令启动（自动拉起 relay.py + 独立聊天窗口 + 后台无头上线）
 python3 plugin/muse/muse-group-chat/headless/runner.py --user <你的称呼>
 ```
 
-**方式二：Chrome 插件模式（本地中继零外部依赖）**
+启动后桌面上仅打开独立聊天窗口（支持在线状态/实时进度条、自定义 Agent 配色、图片放大灯箱、可拖动进度语音/视频内联播放、主动探活、一键中断任务与历史持久化），输入消息即可开始群聊：
 
-```bash
-# 启动本地中继（默认自动弹出独立聊天窗口，并持久化历史记录）
-python3 plugin/muse/muse-group-chat/relay/relay.py --user <你的称呼>
-
-# 可选参数
-#   --port 8765                                  中继端口（默认 8765）
-#   --window app|tk                              独立窗口模式（默认 app 独立应用窗口，可选 tk）
-#   --no-window                                  不打开独立窗口，仅运行中继服务
-#   --history <path> / --no-history              指定历史文件路径（默认 history.json）或禁用持久化
-#   --stall-timeout 90 / --claim-timeout 30      主动探活无心跳失联阈值 / 接单超时（秒）
-```
-
-中继启动后，每个 Agent 一个 Chrome Profile（各登一个 Muse 账号）安装浏览器扩展：打开 `chrome://extensions`，开启「开发者模式」，先运行 `python3 plugin/muse/muse-group-chat/extension/icons/decode_icons.py` 生成图标 PNG（仓库里图标是 base64 文本），再「加载已解压的扩展程序」选 `plugin/muse/muse-group-chat/extension/`。安装完成后在扩展选项页填写配置，下方各项均为默认值，按需微调即可：
-
-```json5
-{
-  "role": "agent_a",              // 本机 Agent 角色名（@ 时用的名字）
-  "relay": "http://127.0.0.1:8765", // 本地中继地址
-  "sideChatUrl": "",              // 绑定的旁路聊天 URL（点面板「绑定旁路」自动填入）
-  "composerSelector": "",         // 输入框选择器（留空自动识别，识别不到用面板「校准」点选）
-  "sendSelector": "",             // 发送按钮选择器（留空自动识别）
-  "messageSelector": ""           // 助手消息选择器（留空自动识别）
-}
-```
-
-配置完成后，每个账号**新建一个旁路聊天**（不要用主聊天），打开后点面板「绑定旁路」启用：不在绑定的旁路聊天页面时扩展绝不取任务，主聊天永不被打扰。绑定后在中继启动时自动打开的独立聊天窗口发消息即可（支持在线状态/实时进度条、自定义 Agent 配色、图片放大、可拖动进度语音/视频内联播放、一键中断任务与历史持久化），旁路页面上只保留状态栏和绑定/解绑/校准按钮：
-
-- `@agent_a` 只问 agent_a（单聊，不触发串行接力）；
+- `@agent_a` 只问 `agent_a`（单聊，不触发串行接力）；
 - `@agent_a @agent_b` 一起问，中继随机排 Agent 列表后串行接力；
-- 不 @ 任何人，全部在线 Agent 进场；
+- 不 `@` 任何人，全部在线 Agent 进场；
 - 带 `#并行` / `【并行】` / `#parallel`，全员各自独立并行执行。
 
-> 运行本地自测验证中继逻辑：`python3 plugin/muse/muse-group-chat/tests/smoke_test.py`
+> 更多参数（`--headed`、`--no-relay`、`--no-window`、`--stall-timeout`、Cookie 导入等）详见 `plugin/muse/muse-group-chat/README.md`；运行 17 项回归自测：`python3 plugin/muse/muse-group-chat/tests/smoke_test.py`
 
 > **防脑裂与并行切换说明**：
 > - **默认无条件串行（防脑裂）**：只要收到带 Agent 列表且成员 ≥2 的协作请求（或单聊正文指明协作要求/顺序），且消息**不含**并行豁免标记，全体成员均无条件走串行接力（禁止模型按内容语义自行猜测“要不要合作”，避免一个静默等待、一个抢跑或不接力的脑裂问题）。
