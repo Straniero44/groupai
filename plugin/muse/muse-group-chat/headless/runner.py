@@ -96,11 +96,38 @@ def find_browser_executable(preferred="auto"):
     return None
 
 
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+NON_MEDIA_CT_PREFIXES = ("text/", "application/json", "application/javascript", "application/xml", "application/xhtml")
+CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+)$", re.IGNORECASE)
+
+
+def _open_url(req_or_url, timeout=10):
+    raw_url = req_or_url.full_url if isinstance(req_or_url, urllib.request.Request) else str(req_or_url)
+    host = (urllib.parse.urlparse(raw_url).hostname or "").lower()
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return _NO_PROXY_OPENER.open(req_or_url, timeout=timeout)
+    return urllib.request.urlopen(req_or_url, timeout=timeout)
+
+
+def _is_full_206(headers):
+    cr = (headers.get("content-range") or "").strip()
+    m = CONTENT_RANGE_RE.match(cr)
+    if not m:
+        return False
+    start, end, total = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    return start == 0 and total > 0 and end == total - 1
+
+
+def _safe_profile_slug(role):
+    slug = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]+", "_", str(role or "").strip()).strip("_")
+    return slug or "agent"
+
+
 def http_json(method, url, body=None, timeout=10):
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     hdrs = {"Content-Type": "application/json"} if data is not None else {}
     req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open_url(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -230,7 +257,7 @@ def run_login(cfg_path, cfg, role_filter=""):
         new_agent = {
             "role": role_filter,
             "side_chat_url": "",
-            "profile_dir": f"profiles/{role_filter}",
+            "profile_dir": f"profiles/{_safe_profile_slug(role_filter)}",
             "cookies_file": "",
             "composer_selector": "",
             "send_selector": "",
@@ -346,7 +373,7 @@ class HeadlessAgentWorker(threading.Thread):
         )
         while not self.stop_event.is_set():
             try:
-                with urllib.request.urlopen(url, timeout=30) as resp:
+                with _open_url(url, timeout=30) as resp:
                     cur_event = ""
                     while not self.stop_event.is_set():
                         raw = resp.readline()
@@ -412,17 +439,20 @@ class HeadlessAgentWorker(threading.Thread):
             url = resp.url or ""
             if not url or url.startswith("data:") or SKIP_URL_RE.search(url):
                 return
-            if resp.status < 200 or resp.status >= 300:
+            if resp.status == 206:
+                if not _is_full_206(resp.headers):
+                    return
+            elif resp.status != 200:
                 return
             ct = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if ct and (any(ct.startswith(p) for p in NON_MEDIA_CT_PREFIXES) or "svg" in ct or "icon" in ct):
+                return
             cl = resp.headers.get("content-length") or ""
             if cl.isdigit() and int(cl) > MEDIA_CAP:
                 return
-            is_audio = ct.startswith("audio/") or bool(AUDIO_URL_RE.search(url))
-            is_image = ct.startswith("image/") or bool(IMAGE_URL_RE.search(url))
+            is_audio = ct.startswith("audio/") or (not ct or ct == "application/octet-stream") and bool(AUDIO_URL_RE.search(url))
+            is_image = ct.startswith("image/") or (not ct or ct == "application/octet-stream") and bool(IMAGE_URL_RE.search(url))
             if not (is_audio or is_image):
-                return
-            if "svg" in ct or "icon" in ct:
                 return
             with self.capture_lock:
                 if url in self.seen_media_urls:
@@ -486,11 +516,14 @@ class HeadlessAgentWorker(threading.Thread):
 
             page.wait_for_timeout(120)
             sent = False
-            for _ in range(2):
+            for attempt in range(2):
+                if attempt > 0 and page.evaluate("() => Boolean(window.__museHeadless && window.__museHeadless.hasSendActivity())"):
+                    sent = True
+                    break
                 page.evaluate("() => window.__museHeadless.trySend()")
                 for _ in range(8):
                     page.wait_for_timeout(100)
-                    if page.evaluate("() => window.__museHeadless.isComposerEmpty()"):
+                    if page.evaluate("() => Boolean(window.__museHeadless && window.__museHeadless.hasSendActivity())"):
                         sent = True
                         break
                 if sent:
@@ -653,6 +686,8 @@ class HeadlessAgentWorker(threading.Thread):
                 chars=len(last_text), media_count=last_media_count,
             )
             dom_media = page.evaluate("() => window.__museHeadless.collectMedia()") or {}
+            if self.cancel_event.is_set() or self.stop_event.is_set():
+                return None, True
             # Small grace wait (pumping Playwright event loop) so any response triggered by silent-play lands in _on_response
             widget_audio_urls_pre = set(dom_media.get("audioUrls") or [])
             with self.capture_lock:
@@ -756,10 +791,11 @@ class HeadlessAgentWorker(threading.Thread):
                         if api_resp.ok:
                             raw_img = api_resp.body()
                             if raw_img and len(raw_img) <= MEDIA_CAP:
+                                fetched_ok = True
+                                captured_urls.add(src)
                                 digest = hashlib.sha256(raw_img).hexdigest()
                                 if digest not in IGNORED_MEDIA_SHA256 and digest not in turn_hashes and digest not in self.delivered_media_set:
                                     turn_hashes.add(digest)
-                                    captured_urls.add(src)
                                     ct = (api_resp.headers.get("content-type") or "").split(";")[0].strip()
                                     items.append({
                                         "kind": d.get("kind") or "image",
@@ -767,7 +803,6 @@ class HeadlessAgentWorker(threading.Thread):
                                         "name": d.get("name") or "image.webp",
                                         "data_b64": base64.b64encode(raw_img).decode("ascii"),
                                     })
-                                    fetched_ok = True
                     except Exception:
                         pass
                     if not fetched_ok and src not in captured_urls:
@@ -791,9 +826,8 @@ class HeadlessAgentWorker(threading.Thread):
                             "source_url": raw_u,
                         })
 
-            with self.capture_lock:
-                for h in turn_hashes:
-                    self._remember_hash(h)
+            if self.cancel_event.is_set() or self.stop_event.is_set():
+                return None, True
 
             debug = {
                 "ver": RUNNER_VERSION,
@@ -804,7 +838,7 @@ class HeadlessAgentWorker(threading.Thread):
                 "netCaptured": len(self.captured_media),
                 "hookBlobs": hook_blobs,
             }
-            return {"text": last_text, "media": items[:10], "media_debug": debug}, False
+            return {"text": last_text, "media": items[:10], "media_debug": debug, "turn_hashes": list(turn_hashes)}, False
         finally:
             with self.capture_lock:
                 self.capturing = False
@@ -816,6 +850,19 @@ class HeadlessAgentWorker(threading.Thread):
                 self.active_task_id = ""
                 self.cancel_event.clear()
 
+    def _configure_dom(self, page):
+        if page.evaluate("() => Boolean(window.__museHeadless)"):
+            page.evaluate(
+                "c => window.__museHeadless.configure(c)",
+                {
+                    "composerSelector": self.agent.get("composer_selector", ""),
+                    "sendSelector": self.agent.get("send_selector", ""),
+                    "messageSelector": self.agent.get("message_selector", ""),
+                },
+            )
+            return True
+        return False
+
     def run(self):
         from playwright.sync_api import sync_playwright
 
@@ -824,7 +871,7 @@ class HeadlessAgentWorker(threading.Thread):
             self._log("未配置 side_chat_url，跳过启动。请先运行：python headless/runner.py --login " + self.role)
             return
 
-        pdir = pathlib.Path(self.agent.get("profile_dir") or f"profiles/{self.role}")
+        pdir = pathlib.Path(self.agent.get("profile_dir") or f"profiles/{_safe_profile_slug(self.role)}")
         if not pdir.is_absolute():
             pdir = self.cfg_dir / pdir
 
@@ -848,15 +895,7 @@ class HeadlessAgentWorker(threading.Thread):
                         if self.stop_event.is_set():
                             return
                         try:
-                            if not configured and page.evaluate("() => Boolean(window.__museHeadless)"):
-                                page.evaluate(
-                                    "c => window.__museHeadless.configure(c)",
-                                    {
-                                        "composerSelector": self.agent.get("composer_selector", ""),
-                                        "sendSelector": self.agent.get("send_selector", ""),
-                                        "messageSelector": self.agent.get("message_selector", ""),
-                                    },
-                                )
+                            if not configured and self._configure_dom(page):
                                 configured = True
                             if configured and page.evaluate("() => window.__museHeadless.hasComposer()"):
                                 ready = True
@@ -886,11 +925,13 @@ class HeadlessAgentWorker(threading.Thread):
                             break
                         try:
                             data = http_json(
-                                "GET",
-                                f"{self.relay}/next-task"
-                                f"?role={urllib.parse.quote(self.role)}"
-                                f"&client_id={urllib.parse.quote(self.client_id)}"
-                                f"&ver={urllib.parse.quote(RUNNER_VERSION)}",
+                                "POST",
+                                f"{self.relay}/next-task",
+                                {
+                                    "role": self.role,
+                                    "client_id": self.client_id,
+                                    "ver": RUNNER_VERSION,
+                                },
                                 timeout=8,
                             )
                             task = data.get("task")
@@ -898,14 +939,17 @@ class HeadlessAgentWorker(threading.Thread):
                             task = None
                         if not task:
                             continue
-                        # 接单前自检页面是否意外跳离旁路聊天，若偏离则自动跳回并等输入框就绪
+                        # 接单前自检页面是否意外跳离旁路聊天，若偏离则自动跳回、重新注入选择器配置并等输入框就绪
                         try:
                             cur_path = urllib.parse.urlparse(page.url or "").path.rstrip("/")
                             if expected_path and cur_path != expected_path:
                                 self._log(f"检测到页面偏离旁路（{page.url}），自动恢复至 {side_url}…")
                                 page.goto(side_url, wait_until="domcontentloaded", timeout=60000)
+                                reconfigured = False
                                 for _ in range(30):
-                                    if page.evaluate("() => Boolean(window.__museHeadless && window.__museHeadless.hasComposer())"):
+                                    if not reconfigured and self._configure_dom(page):
+                                        reconfigured = True
+                                    if reconfigured and page.evaluate("() => window.__museHeadless.hasComposer()"):
                                         break
                                     page.wait_for_timeout(500)
                         except Exception as exc:
@@ -916,7 +960,7 @@ class HeadlessAgentWorker(threading.Thread):
                             if cancelled:
                                 self._log(f"任务 {task['task_id']} 已中断")
                                 continue
-                            http_json(
+                            reply_ack = http_json(
                                 "POST",
                                 f"{self.relay}/reply",
                                 {
@@ -926,8 +970,12 @@ class HeadlessAgentWorker(threading.Thread):
                                     "media": res["media"],
                                     "media_debug": res["media_debug"],
                                 },
-                                timeout=30,
+                                timeout=60,
                             )
+                            if reply_ack and reply_ack.get("ok"):
+                                with self.capture_lock:
+                                    for h in res.get("turn_hashes") or []:
+                                        self._remember_hash(h)
                             self._log(
                                 f"完成任务 {task['task_id']}（{len(res['text'])} 字，"
                                 f"{len(res['media'])} 媒体）"

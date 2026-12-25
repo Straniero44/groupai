@@ -23,7 +23,7 @@ groupai/
 │       └── muse-group-chat/       # Muse 多人群聊中继器（形态 A 编排器中继：Playwright 无头免插件托管 + 本地中继，见其 README）
 │           ├── headless/          # Playwright 无头托管器（runner.py + muse_dom.js + page_hook.js，免装插件、免开浏览器窗口）
 │           ├── relay/             # 本地中继 relay.py + 独立聊天窗口 chat.html（SSE 实时推流/主动探活/自定义配色/Range 播音/历史持久化）
-│           └── tests/             # 17 项回归自测 smoke_test.py（假 Agent 客户端，无需浏览器）
+│           └── tests/             # 20 项回归自测 smoke_test.py（假 Agent 客户端，无需浏览器）
 └── shared/                        # 共享数据模板
     ├── member.md                  # 授权用户、协作 Agent 列表与生图特征参考
     ├── context.md                 # 滚动共享上下文（FIRST/MIDDLE 追 1 条，LAST 覆写最终态并裁剪 ≤ 15 条）
@@ -78,7 +78,7 @@ python3 plugin/muse/muse-group-chat/headless/runner.py --user <你的称呼>
 - 不 `@` 任何人，全部在线 Agent 进场；
 - 带 `#并行` / `【并行】` / `#parallel`，全员各自独立并行执行。
 
-> 更多参数（`--headed`、`--no-relay`、`--no-window`、`--stall-timeout`、Cookie 导入等）详见 `plugin/muse/muse-group-chat/README.md`；运行 17 项回归自测：`python3 plugin/muse/muse-group-chat/tests/smoke_test.py`
+> 更多参数（`--headed`、`--no-relay`、`--no-window`、`--stall-timeout`、Cookie 导入等）详见 `plugin/muse/muse-group-chat/README.md`；运行 20 项回归自测：`python3 plugin/muse/muse-group-chat/tests/smoke_test.py`
 
 > **防脑裂与并行切换说明**：
 > - **默认无条件串行（防脑裂）**：只要收到带 Agent 列表且成员 ≥2 的协作请求（或单聊正文指明协作要求/顺序），且消息**不含**并行豁免标记，全体成员均无条件走串行接力（禁止模型按内容语义自行猜测“要不要合作”，避免一个静默等待、一个抢跑或不接力的脑裂问题）。

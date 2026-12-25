@@ -14,9 +14,10 @@ Model:
   - Groupai form A (orchestrator relay): the mentioned Agents are shuffled
     into a random Agent list; [0] is the initiator (FIRST), last is LAST
     (image_owner), the rest MIDDLE. Tasks run sequentially in list order;
-    each prompt carries participants/queue/identity, earlier speeches and
-    the parsed [GROUPAI_HANDOFF] fields (task_plan, prev_turns, handoff,
-    prompt_parts, shared_snapshot). Handoff is stripped from the timeline.
+    each prompt carries participants/role/queue/user_msg and the parsed
+    [GROUPAI_HANDOFF] fields (task_plan, prev_turns, handoff, prompt_parts,
+    shared_snapshot) without duplicating verbatim previous speeches. Handoff
+    is stripped from the timeline.
   - Multiple user messages are processed strictly in FIFO turn order via a
     room-level serial queue so concurrent rounds never interleave.
   - Single target = single chat (no serial relay). A parallel marker
@@ -27,14 +28,15 @@ Model:
     fails after earlier members spoke, the last healthy speaker is notified to
     take over LAST / image_owner per SKILL.md §5.
   - Media: replies may carry media [{kind, mime, name, data_b64}] captured
-    by the extension from the reply DOM. The relay saves them under
-    media/ (25 MB cap each) and serves them at /media/<file>; timeline
+    by headless/runner.py from the reply network/DOM. The relay saves them
+    under media/ (25 MB cap each) and serves them at /media/<file>; timeline
     events carry the media URLs for panels to render.
   - Timeline events broadcast to panels via GET /events (SSE).
 """
 import argparse
 import base64
 import hashlib
+import ipaddress
 import json
 import mimetypes
 import os
@@ -43,10 +45,13 @@ import queue
 import random
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -60,14 +65,35 @@ MAX_TASK_TIMEOUT = 1800     # 30-minute hard safety ceiling even while actively 
 ONLINE_WINDOW = 25          # seconds since last poll to count as online (SSE streams stay online continuously)
 FORGET_AFTER = 120          # seconds offline before a role is forgotten entirely
 DISCONNECT_ABORT_GRACE = 8  # seconds after SSE drop before aborting in-flight task
-MENTION_RE = re.compile(r"@([A-Za-z0-9_\-\u4e00-\u9fff]+)")
+MENTION_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9_\-\u4e00-\u9fff]+)")
 PARALLEL_RE = re.compile(r"#并行|【并行】|#parallel", re.IGNORECASE)
 HANDOFF_FIELDS = ("participants", "queue", "user_msg", "task_plan",
                   "prev_turns", "handoff", "prompt_parts", "shared_snapshot")
 ALLOWED_ORIGIN_RE = re.compile(
-    r"^(https://(?:www\.)?muse\.ai|http://(?:127\.0\.0\.1|localhost)(?::\d+)?)$",
+    r"^http://(?:127\.0\.0\.1|localhost)(?::\d+)?$",
     re.IGNORECASE,
 )
+MAX_POST_BODY = 128 * 1024 * 1024
+SAFE_MEDIA_MIME_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/bmp": ".bmp",
+    "audio/mpeg": ".mp3",
+    "audio/ogg": ".ogg",
+    "audio/wav": ".wav",
+    "audio/mp4": ".m4a",
+    "audio/webm": ".webm",
+    "audio/flac": ".flac",
+    "audio/aac": ".aac",
+    "audio/opus": ".opus",
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+}
+SAFE_MEDIA_EXT_MIME = {ext: mime for mime, ext in SAFE_MEDIA_MIME_EXT.items()}
+SAFE_MEDIA_EXT_MIME[".jpeg"] = "image/jpeg"
 CONFIG = {
     "user": "用户",
     "stall_timeout": STALL_TIMEOUT,
@@ -85,7 +111,7 @@ class Room:
         self.task_liveness = {}                  # task_id -> active liveness & progress metadata
         self.in_flight = {}                      # role -> {task_id, client_id}
         self.online = {}                         # role -> last poll ts
-        self.versions = {}                       # role -> extension version string
+        self.versions = {}                       # role -> runner version string
         self.known = {}                          # lower name -> canonical role
         self.status = {}                         # role -> {detail, ts} (live busy status)
         self.last_media_debug = {}               # role -> last media capture debug info
@@ -93,6 +119,7 @@ class Room:
         self.ui_colors = {}                      # role -> hex color string (#rrggbb)
         self.task_streams = defaultdict(list)    # role -> [(queue.Queue, client_id)]
         self.turn_queue = queue.Queue()          # FIFO serial turn queue
+        self.cancel_gen = 0                      # incremented on every cancel_all()
         self._worker_started = False
         self.history_path = None                 # optional JSON file for persistent timeline
         self._save_lock = threading.Lock()       # dedicated lock for disk persistence outside ROOM.lock
@@ -245,9 +272,18 @@ class Room:
         for q in subs:
             q.put(("online", snapshot))
 
+    def current_cancel_gen(self):
+        with self.lock:
+            return self.cancel_gen
+
+    def is_cancelled(self, gen):
+        with self.lock:
+            return self.cancel_gen != gen
+
     def register(self, role, version=""):
         notify = False
         with self.lock:
+            role = self.known.get(role.lower(), role)
             now = time.time()
             prev_ts = self.online.get(role)
             was_online = prev_ts is not None and (
@@ -261,6 +297,7 @@ class Room:
                 notify = True
         if notify:
             self._broadcast_online()
+        return role
 
     def prune(self):
         now = time.time()
@@ -319,13 +356,15 @@ class Room:
             return True
 
     def _notify_cancel_task(self, role, task_id):
+        role = self.canonical(role)
         with self.lock:
             streams = [sq for sq, _ in self.task_streams.get(role, [])]
         for sq in streams:
             sq.put(("cancel", {"task_id": task_id}))
 
-    def ask(self, role, prompt, meta):
+    def ask(self, role, prompt, meta, expected_cancel_gen=None):
         """Queue a task for one Muse and wait using active-liveness monitoring instead of a blind wall-clock cap."""
+        role = self.canonical(role)
         task_id = uuid.uuid4().hex[:12]
         q = queue.Queue()
         task = {"task_id": task_id, "prompt": prompt, **meta}
@@ -342,6 +381,8 @@ class Room:
             "media_count": 0,
         }
         with self.lock:
+            if expected_cancel_gen is not None and self.cancel_gen != expected_cancel_gen:
+                return {"cancelled": True, "text": "", "media": []}
             self.replies[task_id] = q
             self.task_liveness[task_id] = lv
             self.pending[role].append(task)
@@ -357,6 +398,8 @@ class Room:
                     pass
                 now = time.time()
                 with self.lock:
+                    if expected_cancel_gen is not None and self.cancel_gen != expected_cancel_gen:
+                        return {"cancelled": True, "text": "", "media": []}
                     snap = dict(lv)
                 if now - snap["created_at"] >= MAX_TASK_TIMEOUT:
                     self._notify_cancel_task(role, task_id)
@@ -365,7 +408,7 @@ class Room:
                     if now - snap["created_at"] >= CONFIG["claim_timeout"]:
                         self._notify_cancel_task(role, task_id)
                         return {
-                            "error": f"超过 {CONFIG['claim_timeout']} 秒未接单（请检查旁路标签页是否冻结或已切走）",
+                            "error": f"超过 {CONFIG['claim_timeout']} 秒未接单（请检查无头托管进程或旁路会话状态）",
                             "text": "",
                             "media": [],
                         }
@@ -404,9 +447,10 @@ class Room:
                     self.in_flight.pop(role, None)
 
     def cancel_all(self):
-        """Immediately cancel all active/queued tasks and notify extensions to stop."""
+        """Immediately cancel all active/queued tasks and notify workers to stop."""
         cancelled_any = False
         with self.lock:
+            self.cancel_gen += 1
             # Drain queued future user turns
             while True:
                 try:
@@ -426,7 +470,7 @@ class Room:
                 cancelled_any = True
             self.replies.clear()
             self.task_liveness.clear()
-            # Notify all connected extension streams to abort runTask & click Stop
+            # Notify all connected worker streams to abort current task & click Stop
             all_streams = []
             for streams in self.task_streams.values():
                 for sq, _ in streams:
@@ -466,9 +510,9 @@ class Room:
         abort_reason = None
         abort_tid = None
         with self.lock:
-            self.register(role, version=version)
-            # If a NEW page instance (different client_id) connects while an older page held an in-flight task,
-            # the old page was refreshed/replaced and will never deliver its reply -> abort immediately.
+            role = self.register(role, version=version)
+            # If a NEW worker/page instance (different client_id) connects while an older one held an in-flight task,
+            # the old session was restarted/refreshed and will never deliver its reply -> abort immediately.
             cur = self.in_flight.get(role)
             if client_id and cur and cur.get("client_id") and cur["client_id"] != client_id:
                 abort_tid = cur["task_id"]
@@ -478,9 +522,10 @@ class Room:
                 q.put(("wakeup", {}))
         if abort_tid:
             self.abort_in_flight(role, abort_reason, expected_task_id=abort_tid)
-        return q
+        return q, role
 
     def unsubscribe_tasks(self, role, q, client_id=""):
+        role = self.canonical(role)
         watch_tid = None
         with self.lock:
             streams = self.task_streams.get(role)
@@ -488,7 +533,7 @@ class Room:
                 streams[:] = [(sq, cid) for sq, cid in streams if sq is not q]
             if streams is not None and not streams:
                 self.task_streams.pop(role, None)
-                # SSE 长连接断开后只留 4 秒重连宽限，避免关窗后假在线
+                # SSE 长连接断开后只留 4 秒重连宽限，避免进程退出后假在线
                 if role in self.online:
                     self.online[role] = min(
                         self.online[role], time.time() - ONLINE_WINDOW + 4
@@ -498,7 +543,7 @@ class Room:
                     self._broadcast_online()
                 threading.Thread(target=_notify_offline_later, daemon=True).start()
             # If the disconnected client owned an in-flight task and has no remaining active stream,
-            # schedule a short grace watchdog so browser crashes don't stall for 240s.
+            # schedule a short grace watchdog so crashes don't stall for minutes.
             cur = self.in_flight.get(role)
             still_has_client = any(
                 cid == client_id for _, cid in self.task_streams.get(role, [])
@@ -515,7 +560,7 @@ class Room:
                 if not reconnected:
                     self.abort_in_flight(
                         role,
-                        f"浏览器连接断开超过 {DISCONNECT_ABORT_GRACE} 秒，任务中断",
+                        f"托管连接断开超过 {DISCONNECT_ABORT_GRACE} 秒，任务中断",
                         expected_task_id=watch_tid,
                     )
             threading.Thread(target=_watchdog, daemon=True).start()
@@ -534,12 +579,12 @@ class Room:
         self._broadcast_online()
         self.abort_in_flight(
             role,
-            "浏览器页面已关闭/刷新或解绑，任务中断",
+            "托管会话已关闭或刷新，任务中断",
             expected_client_id=client_id if client_id else None,
         )
 
     def next_task(self, role, client_id="", version=""):
-        self.register(role, version=version)
+        role = self.register(role, version=version)
         abort_tid = None
         with self.lock:
             cur = self.in_flight.get(role)
@@ -564,13 +609,18 @@ class Room:
     def deliver_reply(self, task_id, text="", media=None, error=None):
         with self.lock:
             q = self.replies.get(task_id)
-        if q:
-            if error:
-                q.put({"error": str(error), "text": text or "", "media": []})
-            else:
-                q.put({"text": text or "", "media": save_media(media or [])})
+        if not q:
+            return False
+        if error:
+            q.put({"error": str(error), "text": text or "", "media": []})
             return True
-        return False
+        saved_media = save_media(media or [])
+        with self.lock:
+            q_now = self.replies.get(task_id)
+        if not q_now:
+            return False
+        q_now.put({"text": text or "", "media": saved_media})
+        return True
 
 
 MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
@@ -584,15 +634,60 @@ IGNORED_MEDIA_SHA256 = {
 }
 
 
-def _download_source_url(url):
-    """Fallback backend download for signed CDN/S3 media URLs blocked by browser CORS."""
-    if not isinstance(url, str) or not re.match(r"^https?://", url, re.IGNORECASE):
+def _is_public_url(url):
+    """Reject non-HTTP(S) schemes and loopback/private/link-local/reserved IP targets (SSRF guard)."""
+    if not isinstance(url, str):
+        return False
+    parsed = urlparse(url.strip())
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        return not (
+            ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local
+            or ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_unspecified
+        )
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme.lower() == "https" else 80),
+                                   type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for _, _, _, _, sockaddr in infos:
+        try:
+            ip_obj = ipaddress.ip_address(sockaddr[0])
+            if (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local
+                    or ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_unspecified):
+                return False
+        except ValueError:
+            return False
+    return True
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_public_url(newurl):
+            raise urllib.error.URLError("Blocked unsafe redirect target")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_SAFE_URL_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
+def _download_source_url(url, timeout=6):
+    """Fallback backend download for signed CDN/S3 media URLs with SSRF protection."""
+    if not _is_public_url(url):
         return b"", ""
     try:
-        import urllib.request
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            mime = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
+        with _SAFE_URL_OPENER.open(req, timeout=timeout) as resp:
+            mime = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             raw = resp.read(MEDIA_CAP + 1)
             if len(raw) > MEDIA_CAP:
                 return b"", ""
@@ -636,10 +731,13 @@ def save_media(items):
     """Save base64 or backend-fetched media from a reply; return [{kind, mime, name, url}]."""
     saved = []
     seen_sha256 = set()
+    dl_deadline = time.time() + 20.0
     for it in items[:10]:
+        if not isinstance(it, dict):
+            continue
         raw = b""
-        mime = str(it.get("mime") or "")
-        kind_hint = str(it.get("kind") or "")
+        mime = str(it.get("mime") or "").split(";")[0].strip().lower()
+        kind_hint = str(it.get("kind") or "").strip().lower()
         b64 = it.get("data_b64") or ""
         if b64:
             try:
@@ -647,9 +745,11 @@ def save_media(items):
             except Exception:
                 raw = b""
         elif it.get("source_url"):
-            raw, dl_mime = _download_source_url(it.get("source_url"))
-            if dl_mime and (not mime or mime == "application/octet-stream"):
-                mime = dl_mime
+            rem = dl_deadline - time.time()
+            if rem > 0.5:
+                raw, dl_mime = _download_source_url(it.get("source_url"), timeout=min(6.0, rem))
+                if dl_mime and (not mime or mime == "application/octet-stream"):
+                    mime = dl_mime
         if not raw or len(raw) > MEDIA_CAP:
             continue
         digest = hashlib.sha256(raw).hexdigest()
@@ -658,24 +758,25 @@ def save_media(items):
         seen_sha256.add(digest)
         sniffed = _sniff_media_mime(raw, kind_hint=kind_hint, orig_mime=mime)
         if sniffed and (not mime or mime == "application/octet-stream" or
+                        mime not in SAFE_MEDIA_MIME_EXT or
                         (sniffed.startswith("audio/") and not mime.startswith(("audio/", "video/")))):
             mime = sniffed
         if not mime:
-            mime = mimetypes.guess_type(str(it.get("name") or ""))[0] or "application/octet-stream"
-        ext_map = {
-            "audio/mpeg": ".mp3", "audio/ogg": ".ogg", "audio/wav": ".wav",
-            "audio/mp4": ".m4a", "audio/webm": ".webm", "audio/flac": ".flac",
-            "video/mp4": ".mp4", "video/webm": ".webm",
-            "image/webp": ".webp", "image/png": ".png", "image/jpeg": ".jpg",
-        }
-        ext = ext_map.get(mime) or mimetypes.guess_extension(mime) or \
-            pathlib.Path(str(it.get("name") or "")).suffix or ".bin"
+            mime = (mimetypes.guess_type(str(it.get("name") or ""))[0] or "").lower()
+        # Strict allowlist: neutralize dangerous active types (text/html, image/svg+xml, js, etc.)
+        if mime in SAFE_MEDIA_MIME_EXT:
+            ext = SAFE_MEDIA_MIME_EXT[mime]
+        else:
+            mime = "application/octet-stream"
+            ext = ".bin"
         name = uuid.uuid4().hex[:12] + ext
         os.makedirs(MEDIA_DIR, exist_ok=True)
         with open(os.path.join(MEDIA_DIR, name), "wb") as f:
             f.write(raw)
-        kind = str(it.get("kind") or "")
-        if not kind:
+        kind = kind_hint if kind_hint in ("image", "audio", "video", "file") else ""
+        if mime == "application/octet-stream":
+            kind = "file"
+        elif not kind:
             kind = "image" if mime.startswith("image/") else \
                 "audio" if mime.startswith("audio/") else \
                 "video" if mime.startswith("video/") else "file"
@@ -701,9 +802,9 @@ def parse_mentions(text):
     return mentioned, cleaned or text.strip()
 
 
-# 仅匹配独立成行（或紧跟协议字段名）的真实 [GROUPAI_HANDOFF] 协议区块，绝不截断正文中提及 "[GROUPAI_HANDOFF]" 的正常句子
+# 仅匹配独立成行（或紧跟协议字段名）的真实 [GROUPAI_HANDOFF] 协议区块（兼容加粗/标题包裹），绝不截断正文中提及 "[GROUPAI_HANDOFF]" 的正常句子
 HANDOFF_MARKER_RE = re.compile(
-    r"(?:^|\n)[ \t]*(?:```[a-zA-Z]*[ \t]*\n[ \t]*)?\[\s*GROUPAI_HANDOFF\s*\](?=[ \t]*(?:\n|$|\*{0,2}(?:"
+    r"(?:^|\n)[ \t]*(?:```[a-zA-Z]*[ \t]*\n[ \t]*)?(?:#{1,6}[ \t]+)?(?:\*{1,3}|_{1,2})?\[\s*GROUPAI_HANDOFF\s*\](?:\*{1,3}|_{1,2})?(?=[ \t]*(?:\n|$|\*{0,2}(?:"
     + "|".join(HANDOFF_FIELDS)
     + r")\*{0,2}\s*[:：]))",
     re.IGNORECASE,
@@ -714,9 +815,9 @@ def split_handoff(reply):
     """Split a reply into user-visible text and the internal handoff block.
 
     Only strips a standalone/protocol [GROUPAI_HANDOFF] block (tolerating
-    syntax-highlighted span splits like `[\\nGROUPAI_HANDOFF\\n]` and glued
-    keys like `[GROUPAI_HANDOFF]participants: ...`), never truncating normal
-    prose that merely mentions `[GROUPAI_HANDOFF]` mid-sentence.
+    syntax-highlighted span splits like `[\\nGROUPAI_HANDOFF\\n]`, bold/heading
+    wrappers, and glued keys like `[GROUPAI_HANDOFF]participants: ...`), never
+    truncating normal prose that merely mentions `[GROUPAI_HANDOFF]` mid-sentence.
     """
     matches = list(HANDOFF_MARKER_RE.finditer(reply))
     if not matches:
@@ -733,6 +834,10 @@ HANDOFF_INLINE_KEY_RE = re.compile(
     r"(?<!\n)(?:[ \t]*\*{0,2})(" + "|".join(HANDOFF_FIELDS) + r")\*{0,2}\s*[:：]",
     re.IGNORECASE,
 )
+HANDOFF_LINE_KEY_RE = re.compile(
+    r"^\s*(?:[-*•]\s*)?\*{0,2}(" + "|".join(HANDOFF_FIELDS) + r")\*{0,2}\s*[:：]",
+    re.IGNORECASE,
+)
 
 
 SINGLE_LINE_HANDOFF_FIELDS = frozenset({"participants", "queue", "shared_snapshot"})
@@ -742,9 +847,14 @@ def parse_handoff(block):
     """Parse single-line, multi-line, bolded, or inline-glued fields from [GROUPAI_HANDOFF]."""
     if not block:
         return {}
-    # Normalize cases where DOM text extraction glued multiple fields onto one line
-    normalized = re.sub(r"^\[\s*GROUPAI_HANDOFF\s*\]\s*", "", block.strip())
-    normalized = HANDOFF_INLINE_KEY_RE.sub(lambda m: f"\n{m.group(1).lower()}: ", normalized)
+    stripped_body = re.sub(r"^\[\s*GROUPAI_HANDOFF\s*\]\s*", "", block.strip(), flags=re.IGNORECASE)
+    # Only apply aggressive inline-key splitting when the DOM glued keys onto one line
+    # (avoids splitting normal prose like `handoff: 请检查 queue: 字段`).
+    line_start_keys = sum(1 for ln in stripped_body.splitlines() if HANDOFF_LINE_KEY_RE.match(ln))
+    if line_start_keys < 2:
+        normalized = HANDOFF_INLINE_KEY_RE.sub(lambda m: f"\n{m.group(1).lower()}: ", stripped_body)
+    else:
+        normalized = stripped_body
 
     buckets = {}
     current_key = None
@@ -781,21 +891,48 @@ def identity_of(role, bot_list):
     return "MIDDLE"
 
 
+LIST_HANDOFF_FIELDS = frozenset({"prev_turns", "prompt_parts"})
+
+
+def _format_list_field(val):
+    raw_lines = [ln.strip() for ln in str(val).splitlines() if ln.strip()]
+    if not raw_lines:
+        return []
+    if len(raw_lines) == 1 and raw_lines[0].upper() == "NONE":
+        return ["NONE"]
+    out = []
+    for ln in raw_lines:
+        if re.match(r"^[-*•]\s+", ln):
+            out.append("- " + re.sub(r"^[-*•]\s+", "", ln))
+        else:
+            out.append(f"- {ln}")
+    return out
+
+
 def _append_carried_lines(lines, carried):
     if not carried:
         return
-    present = [(k, carried[k]) for k in (
-        "task_plan", "prev_turns", "handoff", "prompt_parts", "shared_snapshot")
-        if carried.get(k)]
+    ordered_keys = (
+        "task_plan", "prev_turns", "handoff", "prompt_parts", "shared_snapshot"
+    )
+    present = [(k, carried[k]) for k in ordered_keys if carried.get(k)]
     if present:
-        lines.append("前序接力字段（内部协议，不给用户看）：")
+        present_keys = {k for k, _ in present}
+        if "shared_snapshot" not in present_keys:
+            present.append(("shared_snapshot", "NONE"))
         for k, val in present:
-            if "\n" in val:
+            if k in LIST_HANDOFF_FIELDS:
+                items = _format_list_field(val)
+                if len(items) == 1 and items[0] == "NONE":
+                    lines.append(f"{k}: NONE")
+                elif items:
+                    lines.append(f"{k}:")
+                    lines.extend(items)
+            elif "\n" in val:
                 lines.append(f"{k}:\n{val}")
             else:
                 lines.append(f"{k}: {val}")
     elif carried.get("_raw_handoff"):
-        lines.append("前序接力字段（内部协议，不给用户看）：")
         lines.append(carried["_raw_handoff"])
 
 
@@ -808,22 +945,20 @@ def prompt_for(role, user_text, bot_list, previous, carried, note=""):
     lines = [
         "[多人群聊] 形态A（支持媒体）",
         f"participants: [{', '.join(bot_list)}]",
-        f"你是: {role}（{ident_label}）",
+        f"role: {role} ({ident_label})",
         f"queue: {queue_str}",
+        f"user_msg: {user_text}",
     ]
+    _append_carried_lines(lines, carried)
     if note:
         lines.append(note)
-    for prev_role, prev_text, _ in previous:
-        lines.append(f"{prev_role} 刚说：{prev_text}")
-    _append_carried_lines(lines, carried)
-    lines.append(f"{CONFIG['user']} 说：{user_text}")
+    lines.append("")
+    lines.append("按 groupai skill 执行")
     if queue_after:
         next_queue = f"[{', '.join(queue_after[1:])}]" if len(queue_after) > 1 else "NONE"
         lines.append(
-            f"按 groupai skill 执行；回复末尾按 §3.2 附 [GROUPAI_HANDOFF]（queue 填 {next_queue}）。"
+            f"回复末尾按 §3.2 附 [GROUPAI_HANDOFF]（queue 填 {next_queue}）"
         )
-    else:
-        lines.append("按 groupai skill 执行。")
     return "\n".join(lines)
 
 
@@ -831,31 +966,32 @@ def takeover_last_prompt(role, user_text, bot_list, failed_role, previous, carri
     lines = [
         "[多人群聊] 形态A（末位接管）",
         f"participants: [{', '.join(bot_list)}]",
-        f"你是: {role}（临时接管 LAST/image_owner）",
+        f"role: {role} (临时接管 LAST/image_owner)",
         "queue: NONE",
-        f"故障通知：{failed_role} 未响应已跳过，由你按 groupai skill §4.3/§5 完成末位收口与生图"
-        "（缺失片段不编造，勿重复已发正文）。",
+        f"user_msg: {user_text}",
     ]
-    for prev_role, prev_text, _ in previous:
-        lines.append(f"{prev_role} 已说：{prev_text}")
     _append_carried_lines(lines, carried)
-    lines.append(f"{CONFIG['user']} 说：{user_text}")
+    lines.append("")
+    lines.append(
+        f"故障通知：{failed_role} 未响应已跳过，由你按 groupai skill §4.3/§5 完成末位收口与生图"
+        "（缺失片段不编造，勿重复已发正文）。"
+    )
     return "\n".join(lines)
 
 
 def single_prompt(role, user_text):
     return (
         "[多人群聊] 单聊\n"
-        f"你是: {role}（本轮仅你一人，按单聊规则直接回复）\n"
-        f"{CONFIG['user']} 说：{user_text}"
+        f"role: {role} (本轮仅你一人，按单聊规则直接回复)\n"
+        f"user_msg: {user_text}"
     )
 
 
 def parallel_prompt(role, user_text):
     return (
         "[多人群聊] 并行豁免\n"
-        f"你是: {role}（全员退出串行接力，各自独立执行，不共享 image_owner）\n"
-        f"{CONFIG['user']} 说：{user_text}"
+        f"role: {role} (全员退出串行接力，各自独立执行，不共享 image_owner)\n"
+        f"user_msg: {user_text}"
     )
 
 
@@ -871,6 +1007,7 @@ def orchestrate(user_text):
     text = user_text.strip()
     if not text:
         return
+    turn_cancel_gen = ROOM.current_cancel_gen()
     ROOM.emit(CONFIG["user"], text)
     mentioned, cleaned = parse_mentions(text)
     online_now = ROOM.online_roles()
@@ -880,14 +1017,14 @@ def orchestrate(user_text):
         offline = [r for r in mentioned if r not in online_set]
         targets = [r for r in mentioned if r in online_set]
         if offline:
-            ROOM.emit("系统", f"以下成员当前离线（未打开或未绑定旁路聊天），已跳过：{', '.join(offline)}")
+            ROOM.emit("系统", f"以下成员当前离线（无头托管未启动或已断开），已跳过：{', '.join(offline)}")
         if not targets:
-            ROOM.emit("系统", "没有在线的目标 Agent：请确认已绑定旁路聊天，或检查 @ 角色名拼写。")
+            ROOM.emit("系统", "没有在线的目标 Agent：请确认已通过 headless/runner.py 启动托管，或检查 @ 角色名拼写。")
             return
     else:
         targets = online_now
         if not targets:
-            ROOM.emit("系统", "没有 Agent 在线：先在各账号的旁路聊天里绑定旁路，或在消息里 @ 具体的 Agent。")
+            ROOM.emit("系统", "没有 Agent 在线：请先通过 headless/runner.py 启动托管，或在消息里 @ 具体的 Agent。")
             return
 
     if PARALLEL_RE.search(text):
@@ -895,10 +1032,14 @@ def orchestrate(user_text):
         cancelled_flag = [False]
 
         def run(role):
+            if ROOM.is_cancelled(turn_cancel_gen):
+                cancelled_flag[0] = True
+                return
             reply = ROOM.ask(role, parallel_prompt(role, cleaned),
                              {"role": role, "bot_list": targets,
-                              "initiator": targets[0], "parallel": True})
-            if reply and reply.get("cancelled"):
+                              "initiator": targets[0], "parallel": True},
+                             expected_cancel_gen=turn_cancel_gen)
+            if (reply and reply.get("cancelled")) or ROOM.is_cancelled(turn_cancel_gen):
                 cancelled_flag[0] = True
                 return
             err = _reply_failure_reason(reply)
@@ -919,17 +1060,21 @@ def orchestrate(user_text):
         return
 
     if len(targets) == 1:
+        if ROOM.is_cancelled(turn_cancel_gen):
+            ROOM.emit("系统", "已手动中断本轮任务。")
+            return
         role = targets[0]
         reply = ROOM.ask(role, single_prompt(role, cleaned),
                          {"role": role, "bot_list": targets,
                           "initiator": role, "is_initiator": True,
-                          "identity": "LAST", "queue": []})
-        if reply and reply.get("cancelled"):
+                          "identity": "LAST", "queue": []},
+                         expected_cancel_gen=turn_cancel_gen)
+        if (reply and reply.get("cancelled")) or ROOM.is_cancelled(turn_cancel_gen):
             ROOM.emit("系统", "已手动中断本轮任务。")
             return
         err = _reply_failure_reason(reply)
         if err:
-            ROOM.emit("系统", f"{role} {err}（请检查旁路聊天绑定或选择器设置）。")
+            ROOM.emit("系统", f"{role} {err}（请检查旁路会话登录状态或选择器设置）。")
         else:
             ROOM.emit(role, split_handoff(reply["text"])[0], reply["media"])
         return
@@ -944,6 +1089,9 @@ def orchestrate(user_text):
     fault_note = ""
 
     while remaining:
+        if ROOM.is_cancelled(turn_cancel_gen):
+            ROOM.emit("系统", "已手动中断本轮任务。")
+            return
         role = remaining[0]
         initiator = active_list[0]
         ident = identity_of(role, active_list)
@@ -957,8 +1105,9 @@ def orchestrate(user_text):
             role,
             prompt_for(role, cleaned, active_list, previous, carried, fault_note),
             meta,
+            expected_cancel_gen=turn_cancel_gen,
         )
-        if reply and reply.get("cancelled"):
+        if (reply and reply.get("cancelled")) or ROOM.is_cancelled(turn_cancel_gen):
             ROOM.emit("系统", "已手动中断本轮任务。")
             return
         fault_note = ""
@@ -979,8 +1128,14 @@ def orchestrate(user_text):
                     f"你现在的身份是 {next_ident}；缺失的 prompt_parts 不得编造。"
                 )
             elif was_last and previous:
-                fallback_role = previous[-1][0]
-                if fallback_role in set(ROOM.online_roles()):
+                online_now_set = set(ROOM.online_roles())
+                fallback_role = next(
+                    (r for r, _, _ in reversed(previous) if r in online_now_set), ""
+                )
+                if fallback_role:
+                    if ROOM.is_cancelled(turn_cancel_gen):
+                        ROOM.emit("系统", "已手动中断本轮任务。")
+                        return
                     ROOM.emit("系统", f"末位成员 {role} 未响应，通知 {fallback_role} 接管 LAST / image_owner 收口…")
                     tk_meta = {
                         "role": fallback_role,
@@ -997,8 +1152,9 @@ def orchestrate(user_text):
                             fallback_role, cleaned, active_list, role, previous, carried
                         ),
                         tk_meta,
+                        expected_cancel_gen=turn_cancel_gen,
                     )
-                    if tk_reply and tk_reply.get("cancelled"):
+                    if (tk_reply and tk_reply.get("cancelled")) or ROOM.is_cancelled(turn_cancel_gen):
                         ROOM.emit("系统", "已手动中断本轮任务。")
                         return
                     tk_err = _reply_failure_reason(tk_reply)
@@ -1120,9 +1276,11 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path.startswith("/media/"):
             name = os.path.basename(u.path)
             fpath = os.path.join(MEDIA_DIR, name)
-            if not os.path.isfile(fpath):
+            if not name or not os.path.isfile(fpath):
                 return self._json({"error": "not found"}, 404)
-            mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            ext = pathlib.Path(name).suffix.lower()
+            is_safe_inline = ext in SAFE_MEDIA_EXT_MIME
+            mime = SAFE_MEDIA_EXT_MIME[ext] if is_safe_inline else "application/octet-stream"
             total = os.path.getsize(fpath)
             range_hdr = (self.headers.get("Range") or "").strip()
             start, end, status = 0, total - 1, 200
@@ -1160,6 +1318,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(status)
                 self._cors()
                 self.send_header("Content-Type", mime)
+                self.send_header("X-Content-Type-Options", "nosniff")
+                if not is_safe_inline:
+                    safe_dl_name = re.sub(r'[^A-Za-z0-9._-]', "_", name)
+                    self.send_header("Content-Disposition", f'attachment; filename="{safe_dl_name}"')
                 self.send_header("Accept-Ranges", "bytes")
                 if status == 206:
                     self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
@@ -1175,26 +1337,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "role required"}, 400)
             ROOM.register(role, version=ver)
             self._json({"ok": True})
-        elif u.path == "/offline":
-            role = (qs.get("role") or [""])[0].strip()
-            client_id = (qs.get("client_id") or [""])[0].strip()
-            if role:
-                ROOM.mark_offline(role, client_id=client_id)
-            self._json({"ok": True})
-        elif u.path == "/next-task":
-            role = (qs.get("role") or [""])[0].strip()
-            client_id = (qs.get("client_id") or [""])[0].strip()
-            ver = (qs.get("ver") or [""])[0].strip()
-            if not role:
-                return self._json({"error": "role required"}, 400)
-            self._json({"task": ROOM.next_task(role, client_id=client_id, version=ver)})
+        elif u.path in ("/offline", "/next-task"):
+            return self._json({"error": "method not allowed; use POST"}, 405)
         elif u.path == "/task-stream":
             role = (qs.get("role") or [""])[0].strip()
             client_id = (qs.get("client_id") or [""])[0].strip()
             ver = (qs.get("ver") or [""])[0].strip()
             if not role:
                 return self._json({"error": "role required"}, 400)
-            q = ROOM.subscribe_tasks(role, client_id=client_id, version=ver)
+            q, role = ROOM.subscribe_tasks(role, client_id=client_id, version=ver)
             self.send_response(200)
             self._cors()
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1263,14 +1414,32 @@ class Handler(BaseHTTPRequestHandler):
         if not self._check_origin():
             return
         u = urlparse(self.path)
-        length = int(self.headers.get("Content-Length") or 0)
+        raw_len = (self.headers.get("Content-Length") or "0").strip()
+        try:
+            length = int(raw_len)
+        except ValueError:
+            return self._json({"error": "invalid content-length"}, 400)
+        if length < 0:
+            return self._json({"error": "invalid content-length"}, 400)
+        if length > MAX_POST_BODY:
+            return self._json({"error": "payload too large"}, 413)
         try:
             data = json.loads(self.rfile.read(length) or b"{}")
         except json.JSONDecodeError:
             return self._json({"error": "bad json"}, 400)
+        if not isinstance(data, dict):
+            return self._json({"error": "json object required"}, 400)
         if u.path == "/message":
             ROOM.submit(str(data.get("text", "")))
             self._json({"ok": True})
+        elif u.path == "/next-task":
+            qs = parse_qs(u.query)
+            role = str(data.get("role", "") or (qs.get("role") or [""])[0]).strip()
+            client_id = str(data.get("client_id", "") or (qs.get("client_id") or [""])[0]).strip()
+            ver = str(data.get("ver", "") or (qs.get("ver") or [""])[0]).strip()
+            if not role:
+                return self._json({"error": "role required"}, 400)
+            self._json({"task": ROOM.next_task(role, client_id=client_id, version=ver)})
         elif u.path == "/reply":
             ok = ROOM.deliver_reply(str(data.get("task_id", "")),
                                     str(data.get("text", "")),
@@ -1499,6 +1668,8 @@ def main():
                     help="独立窗口模式：app（Edge/Chrome 无地址栏独立应用窗口，默认）或 tk（Tkinter 兜底）")
     ap.add_argument("--history", default=DEFAULT_HISTORY_PATH,
                     help="历史记录持久化文件路径（默认 ../history.json）")
+    ap.add_argument("--media-dir", default="",
+                    help="媒体缓存目录路径（默认 ../media）")
     ap.add_argument("--no-history", action="store_true",
                     help="不读写历史记录文件（测试用）")
     ap.add_argument("--stall-timeout", type=int, default=STALL_TIMEOUT,
@@ -1506,6 +1677,9 @@ def main():
     ap.add_argument("--claim-timeout", type=int, default=CLAIM_TIMEOUT,
                     help=f"等待客户端接单超时秒数（默认 {CLAIM_TIMEOUT}）")
     args = ap.parse_args()
+    global MEDIA_DIR
+    if args.media_dir:
+        MEDIA_DIR = args.media_dir
     CONFIG["user"] = args.user
     CONFIG["stall_timeout"] = max(2, args.stall_timeout)
     CONFIG["claim_timeout"] = max(2, args.claim_timeout)

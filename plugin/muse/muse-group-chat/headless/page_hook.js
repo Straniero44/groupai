@@ -150,6 +150,23 @@
     });
   }
 
+  let extractQueue = Promise.resolve();
+
+  function isFullResponse(resp) {
+    if (!resp) return false;
+    if (resp.status === 200) return true;
+    if (resp.status === 206) {
+      const cr = (resp.headers.get("content-range") || "").trim();
+      const m = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(cr);
+      if (!m) return false;
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      const total = Number(m[3]);
+      return start === 0 && total > 0 && end === total - 1;
+    }
+    return false;
+  }
+
   // Hook fetch: passively cache audio/* & .mp3/.wav/... responses at all times + intercept during silent capture
   const origFetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
@@ -160,9 +177,11 @@
     if (reqSeq || urlLooksAudio || /audio|voice|tts/i.test(url)) {
       p.then((resp) => {
         try {
-          if (!resp.ok) return;
+          if (!isFullResponse(resp)) return;
+          const cl = Number(resp.headers.get("content-length") || 0);
+          if (cl > 25 * 1024 * 1024) return;
           const ct = (resp.headers.get("content-type") || "").toLowerCase();
-          const isStrictAudio = ct.startsWith("audio/") || urlLooksAudio;
+          const isStrictAudio = ct.startsWith("audio/") || (urlLooksAudio && !ct.includes("json") && !ct.includes("text/") && !ct.includes("html"));
           const isCaptureBinary =
             Boolean(reqSeq) && (
               ct.includes("octet-stream") ||
@@ -352,33 +371,36 @@
     return { urls: mergedUrls, blobs: [...capturedBlobs] };
   }
 
-  window.addEventListener("muse-group-chat-extract-audio", async (ev) => {
-    const reqId = ev.detail && ev.detail.reqId;
-    const forceBytes = Boolean(ev.detail && ev.detail.forceBytes);
-    const tagged = reqId
-      ? [...document.querySelectorAll(`[data-muse-audio-req="${reqId}"]`)]
-      : [];
-    let targets = tagged;
-    if (!targets.length) {
-      const indices = (ev.detail && ev.detail.indices) || [];
-      const widgets = [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')];
-      targets = indices.map((i) => widgets[i]).filter(Boolean);
-    }
-    const results = [];
-    const blobs = [];
-    for (const w of targets) {
-      try {
-        const res = await extractForWidget(w, forceBytes);
-        for (const u of res.urls) {
-          if (!results.includes(u)) results.push(u);
-        }
-        for (const b of res.blobs) {
-          blobs.push(b);
-        }
-      } catch {}
-    }
-    window.dispatchEvent(new CustomEvent("muse-group-chat-extract-audio-result", {
-      detail: { reqId, urls: results, blobs, cacheSize: fetchedAudioCache.size + blobUrlToData.size },
-    }));
+  window.addEventListener("muse-group-chat-extract-audio", (ev) => {
+    const detail = ev.detail || {};
+    const reqId = detail.reqId;
+    const forceBytes = Boolean(detail.forceBytes);
+    const indices = Array.isArray(detail.indices) ? detail.indices : [];
+    extractQueue = extractQueue.then(async () => {
+      const tagged = reqId
+        ? [...document.querySelectorAll(`[data-muse-audio-req="${reqId}"]`)]
+        : [];
+      let targets = tagged;
+      if (!targets.length) {
+        const widgets = [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-audio"]')];
+        targets = indices.map((i) => widgets[i]).filter(Boolean);
+      }
+      const results = [];
+      const blobs = [];
+      for (const w of targets) {
+        try {
+          const res = await extractForWidget(w, forceBytes);
+          for (const u of res.urls) {
+            if (!results.includes(u)) results.push(u);
+          }
+          for (const b of res.blobs) {
+            blobs.push(b);
+          }
+        } catch {}
+      }
+      window.dispatchEvent(new CustomEvent("muse-group-chat-extract-audio-result", {
+        detail: { reqId, urls: results, blobs, cacheSize: fetchedAudioCache.size + blobUrlToData.size },
+      }));
+    }).catch(() => {});
   });
 })();

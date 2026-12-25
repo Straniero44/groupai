@@ -50,7 +50,7 @@ muse-group-chat/
 │   ├── relay.py               # 本地中继（Python 标准库，仅监听 127.0.0.1 + CORS Origin 白名单）
 │   └── chat.html              # 独立聊天窗口前端（SSE 实时推流、自定义配色、灯箱、Range 音视频播放）
 └── tests/
-    └── smoke_test.py          # 17 项回归自测（无需浏览器）
+    └── smoke_test.py          # 20 项回归自测（无需浏览器）
 ```
 
 ## 快速开始
@@ -110,4 +110,4 @@ python3 headless/runner.py --user <你的称呼>
 python3 tests/smoke_test.py
 ```
 
-使用模拟客户端运行 **17 项回归测试**，覆盖：单 `@` 路由、多行/粘连/加粗/原始 `[GROUPAI_HANDOFF]` 解析与剥离、正文提及 `[GROUPAI_HANDOFF]` 不截断、4 人串行接力（`FIRST`/`MIDDLE`/`LAST`）、`#并行` 豁免、媒体保存与 `video/mp4` MIME 识别、`/media/` HTTP `Range`（`206`/`416`）分片播放、离线 `@` 快失败、错误上报触发故障跳过与末位接管、多轮 FIFO 串行排队、CORS Origin 白名单、断连/刷新即时中止、历史持久化与 `/reset` 清空、手动 `/cancel` 与清理 `liveness`、`/state?lite=1` 轻量查询、主动探活心跳续期与失联快失败及定向 `cancel` 事件。
+使用模拟客户端运行 **20 项回归测试**，覆盖：单 `@` 路由、多行/粘连/加粗/原始 `[GROUPAI_HANDOFF]` 解析与剥离、正文提及 `[GROUPAI_HANDOFF]` 不截断、4 人串行接力（`FIRST`/`MIDDLE`/`LAST`）、`#并行` 豁免、媒体保存与 `video/mp4` MIME 识别、`/media/` HTTP `Range`（`206`/`416`）分片播放、离线 `@` 快失败、错误上报触发故障跳过与末位接管、多轮 FIFO 串行排队、CORS Origin 白名单、断连/刷新即时中止、历史持久化与 `/reset` 清空、手动 `/cancel` 与清理 `liveness`、`/state?lite=1` 轻量查询、主动探活心跳续期与失联快失败及定向 `cancel` 事件、安全加固（405 拦截 `GET` 变更 / HTML+SVG 媒体中和 / SSRF 防护 / 非对象 JSON 400）、邮箱 `@` 与正文关键词解析边界及角色名大小写规范化。

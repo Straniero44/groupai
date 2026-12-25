@@ -619,7 +619,9 @@ function defaultAvatarColor(name) {
 
 function avatarColor(name) {
   const key = String(name || "");
-  if (customColors[key]) return customColors[key];
+  if (Object.prototype.hasOwnProperty.call(customColors, key) && customColors[key]) {
+    return customColors[key];
+  }
   return defaultAvatarColor(key);
 }
 
@@ -798,6 +800,7 @@ function addMsg(ev) {
       const mList = document.createElement("div");
       mList.className = "media-list";
       for (const m of ev.media) {
+        if (!m || typeof m.url !== "string" || !m.url.startsWith("/media/")) continue;
         if (m.kind === "image") {
           const img = document.createElement("img");
           img.className = "media-img";
@@ -847,7 +850,11 @@ es.onerror = () => {
   connDot.className = "conn-dot err";
   connText.textContent = "中继断开，正在重连…";
 };
-es.onmessage = (e) => addMsg(JSON.parse(e.data));
+es.onmessage = (e) => {
+  try {
+    addMsg(JSON.parse(e.data));
+  } catch {}
+};
 es.addEventListener("reset", () => {
   seen.clear();
   clearWaitingPulse();
@@ -887,6 +894,7 @@ function renderLiveStatus() {
   liveBar.classList.add("active");
 }
 
+let lastBotsRenderSig = "";
 function renderBots() {
   const entries = Object.entries(lastOnlineMap || {}).sort(
     (a, b) => Number(b[1]) - Number(a[1]) || a[0].localeCompare(b[0])
@@ -897,6 +905,16 @@ function renderBots() {
     ? `${onlineCount}/${entries.length} 在线 · ${busyCount} 回复中`
     : (onlineCount > 0 ? `${onlineCount}/${entries.length} 在线` : "0 在线");
   summary.className = "summary" + (onlineCount > 0 ? " has-online" : "");
+
+  const sig = JSON.stringify(entries.map(([name, on]) => [
+    name,
+    Boolean(on),
+    Boolean(lastStatusMap && lastStatusMap[name]),
+    (lastStatusMap && lastStatusMap[name] && lastStatusMap[name].detail) || "",
+    avatarColor(name),
+  ]));
+  if (sig === lastBotsRenderSig) return;
+  lastBotsRenderSig = sig;
 
   bots.innerHTML = "";
   if (!entries.length) {
@@ -977,11 +995,18 @@ async function send() {
   if (!t) return;
   text.value = "";
   text.style.height = "auto";
-  await fetch("/message", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text: t }),
-  }).catch(() => {});
+  try {
+    const resp = await fetch("/message", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: t }),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  } catch {
+    if (!text.value) text.value = t;
+    connDot.className = "conn-dot err";
+    connText.textContent = "发送失败，请确认中继在线后重试";
+  }
 }
 
 document.getElementById("send").onclick = send;

@@ -19,6 +19,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -53,7 +54,7 @@ class FakeBot(threading.Thread):
     def run(self):
         while not self.stop_flag:
             try:
-                task = req("GET", f"/next-task?role={self.role}")["task"]
+                task = req("POST", "/next-task", {"role": self.role})["task"]
             except Exception:
                 task = None
             if task:
@@ -117,9 +118,11 @@ def bot_list_of(prompt):
 
 
 def main():
+    test_media_td = tempfile.TemporaryDirectory()
     proc = subprocess.Popen(
         [sys.executable, str(ROOT / "relay" / "relay.py"),
-         "--port", "18765", "--no-window", "--no-history"]
+         "--port", "18765", "--no-window", "--no-history",
+         "--media-dir", test_media_td.name]
     )
     bots = {r: FakeBot(r) for r in BOTS}
     try:
@@ -159,13 +162,18 @@ def main():
         assert "task_plan: <" not in first_t["prompt"], "Must not repeat verbose handoff template"
         assert f"\nparticipants: [{', '.join(first_t['bot_list'])}]\n" in first_t["prompt"], first_t["prompt"]
         assert bot_list_of(first_t["prompt"]) == first_t["bot_list"]
-        assert f"你是: {initiator}（FIRST）" in first_t["prompt"]
+        assert f"role: {initiator} (FIRST)" in first_t["prompt"], first_t["prompt"]
+        assert "user_msg: 你们一起想想" in first_t["prompt"], first_t["prompt"]
         reply_who = [e["who"] for e in tl if e["who"] in first_t["bot_list"]][-2:]
         assert reply_who == first_t["bot_list"], (reply_who, first_t["bot_list"])
-        assert f"{initiator} 刚说：{initiator}的回复" in second_t["prompt"]
-        # Multi-line prev_turns and prompt_parts MUST survive parse_handoff!
-        assert f"- {initiator}: 完成了{initiator}的部分" in second_t["prompt"], second_t["prompt"]
-        assert f"- {initiator}: 1girl, {initiator}_style" in second_t["prompt"], second_t["prompt"]
+        assert f"{initiator} 刚说：" not in second_t["prompt"], second_t["prompt"]
+        assert "前序接力字段" not in second_t["prompt"], second_t["prompt"]
+        assert f"role: {second_role} (LAST/image_owner)" in second_t["prompt"], second_t["prompt"]
+        assert "user_msg: 你们一起想想" in second_t["prompt"], second_t["prompt"]
+        assert "\nshared_snapshot: NONE\n" in second_t["prompt"], second_t["prompt"]
+        # Multi-line prev_turns and prompt_parts MUST survive parse_handoff with `- ` bullet formatting!
+        assert f"\nprev_turns:\n- {initiator}: 完成了{initiator}的部分\n" in second_t["prompt"], second_t["prompt"]
+        assert f"\nprompt_parts:\n- {initiator}: 1girl, {initiator}_style\n" in second_t["prompt"], second_t["prompt"]
         assert f"handoff: {initiator}的接力" in second_t["prompt"]
         assert all("GROUPAI_HANDOFF" not in e["text"] for e in tl), tl
 
@@ -180,7 +188,7 @@ def main():
         assert bots[first].tasks[-1]["identity"] == "FIRST"
         assert bots[last].tasks[-1]["identity"] == "LAST"
         assert bots[first].tasks[-1]["queue"] == lists[0][1:]
-        assert "（LAST/image_owner）" in bots[last].tasks[-1]["prompt"]
+        assert f"role: {last} (LAST/image_owner)" in bots[last].tasks[-1]["prompt"]
 
         # 4) single @ + parallel marker bypasses serial
         req("POST", "/message", {"text": "@agent_a 在吗"})
@@ -249,18 +257,19 @@ def main():
         bots["agent_a"].delay_sec = 0.0
         bots["agent_b"].delay_sec = 0.0
 
-        # 9) CORS origin protection
-        allowed_req = urllib.request.Request(BASE + "/state", headers={"Origin": "https://muse.ai"})
+        # 9) CORS origin protection (localhost/127.0.0.1 allowed; evil & external muse.ai blocked with 403)
+        allowed_req = urllib.request.Request(BASE + "/state", headers={"Origin": BASE})
         with urllib.request.urlopen(allowed_req, timeout=5) as resp:
             assert resp.status == 200
-            assert resp.headers.get("Access-Control-Allow-Origin") == "https://muse.ai"
+            assert resp.headers.get("Access-Control-Allow-Origin") == BASE
 
-        evil_req = urllib.request.Request(BASE + "/state", headers={"Origin": "https://evil.example.com"})
-        try:
-            urllib.request.urlopen(evil_req, timeout=5)
-            raise AssertionError("Disallowed Origin must be rejected with 403!")
-        except urllib.error.HTTPError as e:
-            assert e.code == 403, e.code
+        for blocked_origin in ("https://evil.example.com", "https://muse.ai"):
+            evil_req = urllib.request.Request(BASE + "/state", headers={"Origin": blocked_origin})
+            try:
+                urllib.request.urlopen(evil_req, timeout=5)
+                raise AssertionError(f"Disallowed Origin {blocked_origin} must be rejected with 403!")
+            except urllib.error.HTTPError as e:
+                assert e.code == 403, (blocked_origin, e.code)
 
         # 10) page refresh / disconnect immediately aborts in-flight task (no 240s freeze!)
         # 10a: explicit /offline while task is in-flight
@@ -268,45 +277,45 @@ def main():
         time.sleep(0.2)
         base_len = len(req("GET", "/state")["timeline"])
         # Register agent_d with client_id=page1 and claim the task without replying
-        req("GET", "/next-task?role=agent_d&client_id=page1")
+        req("POST", "/next-task", {"role": "agent_d", "client_id": "page1"})
         req("POST", "/message", {"text": "@agent_d 测断连立即中止"})
         claimed = None
         for _ in range(30):
-            claimed = req("GET", "/next-task?role=agent_d&client_id=page1")["task"]
+            claimed = req("POST", "/next-task", {"role": "agent_d", "client_id": "page1"})["task"]
             if claimed:
                 break
             time.sleep(0.1)
         assert claimed, "agent_d must claim the task"
         t_abort = time.time()
-        req("POST", "/offline?role=agent_d&client_id=page1", {})
+        req("POST", "/offline", {"role": "agent_d", "client_id": "page1"})
         tl = wait_timeline(base_len + 2, timeout=5)  # 用户 + 系统(执行出错/中断)
         assert time.time() - t_abort < 5, "In-flight task must abort immediately on /offline"
         assert any("中断" in e["text"] for e in tl[base_len:] if e["kind"] == "system"), tl[base_len:]
 
         # 10b: silent page refresh (new client_id=page2 calls /next-task while page1 task in-flight)
         base_len = len(req("GET", "/state")["timeline"])
-        req("GET", "/next-task?role=agent_d&client_id=page1")
+        req("POST", "/next-task", {"role": "agent_d", "client_id": "page1"})
         req("POST", "/message", {"text": "@agent_d 测静默刷新中断"})
         claimed2 = None
         for _ in range(30):
-            claimed2 = req("GET", "/next-task?role=agent_d&client_id=page1")["task"]
+            claimed2 = req("POST", "/next-task", {"role": "agent_d", "client_id": "page1"})["task"]
             if claimed2:
                 break
             time.sleep(0.1)
         assert claimed2, "agent_d must claim task 2"
         t_ref = time.time()
-        req("GET", "/next-task?role=agent_d&client_id=page2")
+        req("POST", "/next-task", {"role": "agent_d", "client_id": "page2"})
         tl = wait_timeline(base_len + 2, timeout=5)
         assert time.time() - t_ref < 5, "In-flight task must abort immediately on page refresh (new client_id)"
         assert any("刷新" in e["text"] for e in tl[base_len:] if e["kind"] == "system"), tl[base_len:]
 
         # 11) history persistence across restart + explicit /reset clears it
-        import tempfile
         with tempfile.TemporaryDirectory() as td:
             hist_file = str(Path(td) / "history.json")
             p1 = subprocess.Popen(
                 [sys.executable, str(ROOT / "relay" / "relay.py"),
-                 "--port", "18766", "--no-window", "--history", hist_file]
+                 "--port", "18766", "--no-window", "--history", hist_file,
+                 "--media-dir", str(Path(td) / "media")]
             )
             try:
                 for _ in range(40):
@@ -329,7 +338,8 @@ def main():
 
             p2 = subprocess.Popen(
                 [sys.executable, str(ROOT / "relay" / "relay.py"),
-                 "--port", "18766", "--no-window", "--history", hist_file]
+                 "--port", "18766", "--no-window", "--history", hist_file,
+                 "--media-dir", str(Path(td) / "media")]
             )
             try:
                 for _ in range(40):
@@ -396,9 +406,9 @@ def main():
         order13 = bots["agent_a"].tasks[-1]["bot_list"]
         second13 = bots[order13[1]].tasks[-1]
         assert "\ntask_plan: 并排分工\n" in second13["prompt"], second13["prompt"]
-        assert "\nprev_turns: 第一位已完成\n" in second13["prompt"], second13["prompt"]
+        assert "\nprev_turns:\n- 第一位已完成\n" in second13["prompt"], second13["prompt"]
         assert "\nhandoff: 请接力收口\n" in second13["prompt"], second13["prompt"]
-        assert "\nprompt_parts: first: side_by_side, photorealistic\n" in second13["prompt"], second13["prompt"]
+        assert "\nprompt_parts:\n- first: side_by_side, photorealistic\n" in second13["prompt"], second13["prompt"]
         assert "\nshared_snapshot: NONE\n" in second13["prompt"], second13["prompt"]
         hd = req("GET", "/state").get("handoff_debug", {})
         assert order13[0] in hd and set(hd[order13[0]].get("parsed_keys", [])) >= {
@@ -428,11 +438,11 @@ def main():
         bots["agent_c"].reply_fn = None
         # Directly test via agent_c single-chat reply with video/mp4 payload
         orig_c_run = bots["agent_c"].reply_fn
-        req("GET", "/next-task?role=agent_video_test")
+        req("POST", "/next-task", {"role": "agent_video_test"})
         req("POST", "/message", {"text": "@agent_video_test 发个视频"})
         vt = None
         for _ in range(30):
-            vt = req("GET", "/next-task?role=agent_video_test")["task"]
+            vt = req("POST", "/next-task", {"role": "agent_video_test"})["task"]
             if vt:
                 break
             time.sleep(0.1)
@@ -458,6 +468,7 @@ def main():
         p15 = subprocess.Popen(
             [sys.executable, str(ROOT / "relay" / "relay.py"),
              "--port", "18767", "--no-window", "--no-history",
+             "--media-dir", test_media_td.name,
              "--stall-timeout", "2", "--claim-timeout", "2"]
         )
         try:
@@ -479,11 +490,11 @@ def main():
                     time.sleep(0.1)
 
             # 15a: long healthy Muse task (> stall_timeout=2s) kept alive by active heartbeats
-            req15("GET", "/next-task?role=slow_muse")
+            req15("POST", "/next-task", {"role": "slow_muse"})
             req15("POST", "/message", {"text": "@slow_muse 测长耗时保活"})
             t15 = None
             for _ in range(30):
-                t15 = req15("GET", "/next-task?role=slow_muse")["task"]
+                t15 = req15("POST", "/next-task", {"role": "slow_muse"})["task"]
                 if t15:
                     break
                 time.sleep(0.08)
@@ -536,7 +547,7 @@ def main():
             req15("POST", "/message", {"text": "@slow_muse 测无心跳快失败"})
             t15b = None
             for _ in range(30):
-                t15b = req15("GET", "/next-task?role=slow_muse")["task"]
+                t15b = req15("POST", "/next-task", {"role": "slow_muse"})["task"]
                 if t15b:
                     break
                 time.sleep(0.08)
@@ -588,7 +599,7 @@ def main():
         first_ev16 = [e for e in tl16b[base16b:] if e["who"] == order16[0]][-1]
         second16 = bots[order16[1]].tasks[-1]
         assert first_ev16["text"] == prose_sample, first_ev16["text"]
-        handoff_sec16 = second16["prompt"].split("前序接力字段", 1)[1]
+        handoff_sec16 = second16["prompt"].split("user_msg:", 1)[1]
         assert "task_plan: 测试正文提及加真实接力" in handoff_sec16, handoff_sec16
         assert "handoff: 请继续" in handoff_sec16, handoff_sec16
         assert "[/GROUPAI_HANDOFF]" not in handoff_sec16, handoff_sec16
@@ -614,11 +625,113 @@ def main():
         assert req("POST", "/cancel", {}).get("ok") is True
         assert req("GET", "/state?lite=1").get("liveness") == {}
 
-        print("ALL 17 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+        # 18) Security hardening: GET /offline & GET /next-task -> 405; HTML/SVG media neutralized;
+        #     SSRF loopback source_url blocked; non-dict JSON POST -> 400
+        for forbidden_get in ("/offline?role=agent_a", "/next-task?role=agent_a"):
+            try:
+                urllib.request.urlopen(BASE + forbidden_get, timeout=5)
+                raise AssertionError(f"GET {forbidden_get} must be rejected with 405")
+            except urllib.error.HTTPError as e:
+                assert e.code == 405, (forbidden_get, e.code)
+
+        bad_json_req = urllib.request.Request(
+            BASE + "/message", data=b"[1, 2, 3]", method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            urllib.request.urlopen(bad_json_req, timeout=5)
+            raise AssertionError("Non-object JSON POST must return 400")
+        except urllib.error.HTTPError as e:
+            assert e.code == 400, e.code
+
+        base18 = len(req("GET", "/state")["timeline"])
+        req("POST", "/next-task", {"role": "sec_bot"})
+        req("POST", "/message", {"text": "@sec_bot 安全媒体测试"})
+        st18 = None
+        for _ in range(30):
+            st18 = req("POST", "/next-task", {"role": "sec_bot"})["task"]
+            if st18:
+                break
+            time.sleep(0.1)
+        assert st18
+        req("POST", "/reply", {
+            "task_id": st18["task_id"],
+            "role": "sec_bot",
+            "text": "附件测试",
+            "media": [
+                {
+                    "kind": "file",
+                    "mime": "text/html",
+                    "name": "evil.html",
+                    "data_b64": base64.b64encode(b"<script>alert(1)</script>").decode(),
+                },
+                {
+                    "kind": "image",
+                    "mime": "image/svg+xml",
+                    "name": "xss.svg",
+                    "data_b64": base64.b64encode(b"<svg onload=alert(1)></svg>").decode(),
+                },
+                {
+                    "kind": "image",
+                    "mime": "image/png",
+                    "name": "ssrf.png",
+                    "source_url": f"{BASE}/state",
+                },
+            ],
+        })
+        tl18 = wait_timeline(base18 + 2, timeout=5)
+        sec_ev = [e for e in tl18[base18:] if e["who"] == "sec_bot"][-1]
+        assert len(sec_ev["media"]) == 2, f"SSRF item must be blocked, got: {sec_ev['media']}"
+        for m in sec_ev["media"]:
+            assert m["url"].endswith(".bin"), m
+            assert m["mime"] == "application/octet-stream", m
+            with urllib.request.urlopen(BASE + m["url"], timeout=5) as resp:
+                assert resp.headers.get("Content-Type") == "application/octet-stream"
+                assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+                assert "attachment" in (resp.headers.get("Content-Disposition") or "")
+
+        # 19) Parsing hardening: email in message NOT parsed as @mention; bold **[GROUPAI_HANDOFF]**
+        #     parsed cleanly; inline `queue:` inside multi-line handoff prose NOT split/overwritten
+        base19 = len(req("GET", "/state")["timeline"])
+        bold_handoff_reply = (
+            "收到邮箱啦\n"
+            "**[GROUPAI_HANDOFF]**\n"
+            "participants: [agent_a, agent_b]\n"
+            "queue: NONE\n"
+            "task_plan: 测试粗体与正文内字段名\n"
+            "prev_turns:\n"
+            "- agent_a: 核对了邮箱字段\n"
+            "handoff: 请确认 queue: 是否正常且 participants: 无误\n"
+            "prompt_parts:\n"
+            "- agent_a: clean studio portrait\n"
+            "shared_snapshot: NONE"
+        )
+        bots["agent_a"].reply_fn = lambda t: bold_handoff_reply if "2668807876@qq.com" in t["prompt"] else None
+        bots["agent_b"].reply_fn = lambda t: bold_handoff_reply if "2668807876@qq.com" in t["prompt"] else None
+        req("POST", "/message", {"text": "@agent_a @agent_b 联系 2668807876@qq.com 查一下"})
+        tl19 = wait_timeline(base19 + 6, timeout=10)
+        seg19 = tl19[base19:]
+        assert not any("qq" in e["text"] and "离线" in e["text"] for e in seg19 if e["kind"] == "system"), seg19
+        order19 = bots["agent_a"].tasks[-1]["bot_list"]
+        first19 = bots[order19[0]].tasks[-1]
+        second19 = bots[order19[1]].tasks[-1]
+        assert "user_msg: 联系 2668807876@qq.com 查一下" in first19["prompt"], first19["prompt"]
+        assert "handoff: 请确认 queue: 是否正常且 participants: 无误" in second19["prompt"], second19["prompt"]
+        assert all("GROUPAI_HANDOFF" not in e["text"] for e in seg19), seg19
+        bots["agent_a"].reply_fn = None
+        bots["agent_b"].reply_fn = None
+
+        # 20) Role name case-insensitivity deduplicates online entries cleanly
+        req("POST", "/next-task", {"role": "AGENT_A"})
+        online20 = req("GET", "/state?lite=1")["online"]
+        assert sum(1 for k in online20 if k.lower() == "agent_a") == 1, online20
+
+        print("ALL 20 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
               "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, "
               "refresh/disconnect abort, persistent history+reset, manual /cancel, glued/raw handoff, "
               "lite state + video/mp4 mime, active-liveness watchdog + targeted cancel, "
-              "inline prose [GROUPAI_HANDOFF] safe, media Range 206/416")
+              "inline prose [GROUPAI_HANDOFF] safe, media Range 206/416, security (405/XSS/SSRF/400), "
+              "email/bold/prose-key parsing, role case canonicalization")
     finally:
         for b in bots.values():
             b.stop_flag = True
@@ -627,6 +740,7 @@ def main():
             proc.wait(timeout=3)
         except Exception:
             proc.kill()
+        test_media_td.cleanup()
 
 
 if __name__ == "__main__":
