@@ -635,6 +635,7 @@ def _sniff_media_mime(raw, kind_hint="", orig_mime=""):
 def save_media(items):
     """Save base64 or backend-fetched media from a reply; return [{kind, mime, name, url}]."""
     saved = []
+    seen_sha256 = set()
     for it in items[:10]:
         raw = b""
         mime = str(it.get("mime") or "")
@@ -651,8 +652,10 @@ def save_media(items):
                 mime = dl_mime
         if not raw or len(raw) > MEDIA_CAP:
             continue
-        if hashlib.sha256(raw).hexdigest() in IGNORED_MEDIA_SHA256:
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest in IGNORED_MEDIA_SHA256 or digest in seen_sha256:
             continue
+        seen_sha256.add(digest)
         sniffed = _sniff_media_mime(raw, kind_hint=kind_hint, orig_mime=mime)
         if sniffed and (not mime or mime == "application/octet-stream" or
                         (sniffed.startswith("audio/") and not mime.startswith(("audio/", "video/")))):

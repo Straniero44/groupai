@@ -37,7 +37,7 @@ MUSE_DOM_JS = HERE / "muse_dom.js"
 RELAY_PY = ROOT / "relay" / "relay.py"
 DEFAULT_CONFIG = HERE / "agents.json"
 EXAMPLE_CONFIG = HERE / "agents.example.json"
-RUNNER_VERSION = "headless-0.2.0"
+RUNNER_VERSION = "headless-0.2.1"
 MEDIA_CAP = 25 * 1024 * 1024
 IGNORED_MEDIA_SHA256 = {
     "ff3273268c9a8f48ddedbba7f0a915086445fcf195049d41654e92d6568216f2",
@@ -295,6 +295,17 @@ class HeadlessAgentWorker(threading.Thread):
         self.capturing = False
         self.captured_media = []
         self.seen_media_urls = set()
+        self.delivered_media_hashes = []
+        self.delivered_media_set = set()
+
+    def _remember_hash(self, digest):
+        if not digest or digest in self.delivered_media_set:
+            return
+        self.delivered_media_hashes.append(digest)
+        self.delivered_media_set.add(digest)
+        if len(self.delivered_media_hashes) > 200:
+            oldest = self.delivered_media_hashes.pop(0)
+            self.delivered_media_set.discard(oldest)
 
     def _log(self, msg):
         print(f"[{self.role}] {msg}", flush=True)
@@ -396,7 +407,8 @@ class HeadlessAgentWorker(threading.Thread):
                 return
             if is_image and len(body) < 4096:
                 return
-            if hashlib.sha256(body).hexdigest() in IGNORED_MEDIA_SHA256:
+            digest = hashlib.sha256(body).hexdigest()
+            if digest in IGNORED_MEDIA_SHA256:
                 return
             kind = "audio" if is_audio else "image"
             mime = ct or ("audio/mpeg" if is_audio else "image/png")
@@ -404,12 +416,15 @@ class HeadlessAgentWorker(threading.Thread):
             with self.capture_lock:
                 if not self.capturing or url in self.seen_media_urls:
                     return
+                if digest in self.delivered_media_set:
+                    return
                 self.seen_media_urls.add(url)
                 self.captured_media.append({
                     "kind": kind,
                     "mime": mime,
                     "name": name,
                     "url": url,
+                    "sha256": digest,
                     "data_b64": base64.b64encode(body).decode("ascii"),
                 })
         except Exception:
@@ -616,23 +631,72 @@ class HeadlessAgentWorker(threading.Thread):
 
             dom_urls_list = dom_media.get("domUrls") or []
             dom_img_urls = {d["src"] for d in dom_urls_list if d.get("src")}
+            new_audio_widgets = int(dom_media.get("newAudioWidgets") or 0)
+            items = []
+            captured_urls = set()
+            turn_hashes = set()
+            added_audio = 0
+            hook_blobs = 0
+
+            # 1. 优先采信 page_hook.js 从本次新增语音组件精准提取的音频字节（过滤历史已发重复字节）
+            for b in dom_media.get("audioBlobs") or []:
+                if not b or not b.get("data_b64"):
+                    continue
+                try:
+                    raw_b = base64.b64decode(b["data_b64"])
+                    digest = hashlib.sha256(raw_b).hexdigest()
+                except Exception:
+                    continue
+                if digest in IGNORED_MEDIA_SHA256 or digest in turn_hashes or digest in self.delivered_media_set:
+                    continue
+                burl = b.get("url") or ""
+                if burl:
+                    captured_urls.add(burl)
+                turn_hashes.add(digest)
+                hook_blobs += 1
+                added_audio += 1
+                name = (burl.rsplit("/", 1)[-1].split("?")[0]) if burl else "voice.mp3"
+                items.append({
+                    "kind": "audio",
+                    "mime": b.get("mime") or "audio/mpeg",
+                    "name": name,
+                    "data_b64": b["data_b64"],
+                })
+
+            # 2. 合并网络层捕获：图片仅保留真正挂载在聊天列 DOM 的新图；音频仅在新增组件未收齐（或无组件直连音频）时补充
             with self.capture_lock:
-                # 音频直接采信网络层捕获（语音组件无 <audio> 标签）；图片仅采信真正在聊天列新挂载的 DOM <img>，过滤右侧头像与背景图
-                items = []
-                captured_urls = set()
                 for m in self.captured_media:
                     u = m.get("url") or ""
-                    if m.get("kind") == "image" and u not in dom_img_urls:
+                    digest = m.get("sha256") or ""
+                    if digest and (digest in turn_hashes or digest in self.delivered_media_set):
                         continue
-                    captured_urls.add(u)
-                    items.append({k: v for k, v in m.items() if k != "url"})
+                    if m.get("kind") == "image":
+                        if u not in dom_img_urls:
+                            continue
+                    elif m.get("kind") == "audio":
+                        if new_audio_widgets > 0 and added_audio >= new_audio_widgets:
+                            continue
+                        added_audio += 1
+                    if u:
+                        captured_urls.add(u)
+                    if digest:
+                        turn_hashes.add(digest)
+                    items.append({k: v for k, v in m.items() if k not in ("url", "sha256")})
 
-            # 补充 DOM 聊天列中新出现但未走 _on_response 的图片（如缓存图片或 blob: 图片）
+            # 3. 补充 DOM 聊天列中新出现但未走 _on_response 的图片（如缓存图片或 blob: 图片）
             for d in dom_urls_list:
                 src = d.get("src") or ""
                 if not src or src in captured_urls or len(items) >= 10:
                     continue
                 if d.get("data_b64"):
+                    try:
+                        digest = hashlib.sha256(base64.b64decode(d["data_b64"])).hexdigest()
+                    except Exception:
+                        digest = ""
+                    if digest and (digest in IGNORED_MEDIA_SHA256 or digest in turn_hashes or digest in self.delivered_media_set):
+                        continue
+                    if digest:
+                        turn_hashes.add(digest)
                     captured_urls.add(src)
                     items.append({
                         "kind": d.get("kind") or "image",
@@ -649,27 +713,8 @@ class HeadlessAgentWorker(threading.Thread):
                         "source_url": src,
                     })
 
-            # Merge any audio bytes returned directly by page_hook.js if network hook missed them
-            hook_blobs = 0
-            for b in dom_media.get("audioBlobs") or []:
-                if not b or not b.get("data_b64"):
-                    continue
-                burl = b.get("url") or ""
-                if burl and burl in captured_urls:
-                    continue
-                if burl:
-                    captured_urls.add(burl)
-                hook_blobs += 1
-                name = (burl.rsplit("/", 1)[-1].split("?")[0]) if burl else "voice.mp3"
-                items.append({
-                    "kind": "audio",
-                    "mime": b.get("mime") or "audio/mpeg",
-                    "name": name,
-                    "data_b64": b["data_b64"],
-                })
-
-            # Fallback source_url only if neither network hook nor page_hook captured bytes
-            if not any(m["kind"] == "audio" for m in items):
+            # 4. 仅在音频完全未拿到字节时回退 source_url
+            if added_audio == 0:
                 for raw_u in dom_media.get("audioUrls") or []:
                     if raw_u and raw_u not in captured_urls and len(items) < 10:
                         captured_urls.add(raw_u)
@@ -680,9 +725,13 @@ class HeadlessAgentWorker(threading.Thread):
                             "source_url": raw_u,
                         })
 
+            with self.capture_lock:
+                for h in turn_hashes:
+                    self._remember_hash(h)
+
             debug = {
                 "ver": RUNNER_VERSION,
-                "newAudioWidgets": dom_media.get("newAudioWidgets", 0),
+                "newAudioWidgets": new_audio_widgets,
                 "widgetUrls": (dom_media.get("audioUrls") or [])[:5],
                 "cacheSize": dom_media.get("cacheSize", 0),
                 "captured": len(items),
