@@ -1,0 +1,1220 @@
+// MAIN-world Muse internal RPC bridge injected via Chrome/Edge CDP.
+// Reuses Muse's own Noise_XX_25519_AESGCM_SHA256 decrypted React Context client
+// ({ isReady, sendRequest, onEvent, ensureLiveConnection, gatewayUrl }) —
+// zero DOM scraping, zero selectors, zero Noise re-implementation.
+(() => {
+  if (window.__museRpcBridge) return;
+
+  const MEDIA_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|mp3|wav|ogg|m4a|opus|aac|flac|mp4|webm|mov)(\?|$)/i;
+  const NON_MEDIA_EXT_RE = /\.(md|txt|json|jsonl|yaml|yml|toml|ini|cfg|csv|tsv|py|js|ts|jsx|tsx|html|htm|css|xml|svg|sh|bat|log|pdf|docx?|xlsx?|pptx?|zip|tar|gz)(\?|$)/i;
+  const MEDIA_CAP = 25 * 1024 * 1024;
+  const HANDOFF_BLOCK_RE =
+    /(?:^|\n)[ \t]*(?:```[a-zA-Z]*[ \t]*\n[ \t]*)?(?:#{1,6}[ \t]+)?(?:\*{1,3}|_{1,2})?\[\s*GROUPAI_HANDOFF\s*\](?:\*{1,3}|_{1,2})?(?=[ \t]*(?:\n|$|\*{0,2}(?:participants|queue|user_msg|task_plan|prev_turns|handoff|prompt_parts|shared_snapshot)\*{0,2}\s*[:：]))/i;
+
+  let cachedGw = null;
+  let activeTurn = null;
+  const idleSubAbortMap = new Map();
+  const ACTIVE_AGENT_CODES = new Set([
+    "responding",
+    "composing",
+    "making_something",
+    "working",
+    "waiting_for_subagents",
+    "compacting",
+  ]);
+  const TERMINAL_TASK_STATUSES = new Set([
+    "completed",
+    "interrupted",
+    "errored",
+    "shutdown",
+  ]);
+
+  function emitHost(payload) {
+    try {
+      if (typeof window.__museRpcEmit === "function") {
+        window.__museRpcEmit(JSON.stringify(payload));
+      }
+    } catch {}
+  }
+
+  function isGatewayObject(v) {
+    return Boolean(
+      v &&
+      typeof v === "object" &&
+      typeof v.sendRequest === "function" &&
+      typeof v.onEvent === "function" &&
+      "gatewayUrl" in v &&
+      "isReady" in v
+    );
+  }
+
+  function scanFiberForGateway(startFiber, maxSteps = 5000) {
+    if (!startFiber) return null;
+    // 1. Walk upward first (fast path from any mounted chat/main element)
+    let cur = startFiber;
+    let upSteps = 0;
+    while (cur && upSteps < 200) {
+      const val = cur.memoizedProps && cur.memoizedProps.value;
+      if (isGatewayObject(val)) return val;
+      cur = cur.return;
+      upSteps++;
+    }
+    // 2. Walk down from root fiber via BFS/DFS
+    let root = startFiber;
+    while (root.return) root = root.return;
+    const stack = [root];
+    let steps = 0;
+    while (stack.length && steps < maxSteps) {
+      steps++;
+      const node = stack.pop();
+      if (!node) continue;
+      const val = node.memoizedProps && node.memoizedProps.value;
+      if (isGatewayObject(val)) return val;
+      if (node.sibling) stack.push(node.sibling);
+      if (node.child) stack.push(node.child);
+    }
+    return null;
+  }
+
+  function findGateway() {
+    const seeds = [
+      document.querySelector('[role="log"]'),
+      document.querySelector("main"),
+      document.querySelector("textarea"),
+      document.getElementById("__next"),
+      document.body && document.body.firstElementChild,
+      document.body,
+    ].filter(Boolean);
+    const seenFibers = new Set();
+    for (const el of seeds) {
+      for (const k of Object.keys(el)) {
+        if (k.startsWith("__reactFiber$") || k.startsWith("__reactContainer$")) {
+          const f = el[k];
+          if (!f || seenFibers.has(f)) continue;
+          seenFibers.add(f);
+          const gw = scanFiberForGateway(f);
+          if (gw) {
+            cachedGw = gw;
+            return gw;
+          }
+        }
+      }
+    }
+    return cachedGw;
+  }
+
+  async function requireReadyGateway(bridge, timeoutMs = 20000) {
+    let gw = findGateway();
+    if (gw && gw.isReady) return gw;
+    try { await bridge.wakeVm(); } catch {}
+    await bridge.ensureReady(timeoutMs);
+    gw = findGateway();
+    if (!gw || !gw.isReady) throw new Error("Muse gateway is not ready");
+    return gw;
+  }
+
+  function getDeviceId() {
+    try {
+      for (const k of ["hatch_device_id", "hatch_node_id", "muse_device_id", "device_id"]) {
+        const v = localStorage.getItem(k);
+        if (v && v.length >= 6) return v;
+      }
+    } catch {}
+    if (!window.__museRpcDeviceId) {
+      window.__museRpcDeviceId =
+        (typeof crypto !== "undefined" && crypto.randomUUID)
+          ? crypto.randomUUID()
+          : ("web-" + Math.random().toString(36).slice(2, 12));
+    }
+    return window.__museRpcDeviceId;
+  }
+
+  function normalizeWorkspacePath(rawUri) {
+    let u = String(rawUri || "").trim();
+    if (!u) return "";
+    if (/^sandbox:\/\//i.test(u)) {
+      u = u.replace(/^sandbox:\/\//i, "");
+    }
+    if (/fileserver-read/i.test(u)) {
+      try {
+        const parsed = new URL(u, location.origin);
+        const p = parsed.searchParams.get("path");
+        if (p) u = p;
+      } catch {}
+    }
+    const vmPathMatch = /\/(?:fs|media)\/raw\/(.+?)(?:\?|$)/i.exec(u);
+    if (vmPathMatch) {
+      try { u = decodeURIComponent(vmPathMatch[1]); } catch { u = vmPathMatch[1]; }
+    }
+    u = u.replace(/^\/+/, "");
+    return u;
+  }
+
+  function inferKind(mime, nameOrPath) {
+    const m = String(mime || "").toLowerCase();
+    if (m.startsWith("image/")) return "image";
+    if (m.startsWith("audio/")) return "audio";
+    if (m.startsWith("video/")) return "video";
+    const s = String(nameOrPath || "").toLowerCase();
+    if (/\.(png|jpe?g|webp|gif|bmp)(\?|$)/i.test(s)) return "image";
+    if (/\.(mp3|wav|ogg|m4a|opus|aac|flac)(\?|$)/i.test(s)) return "audio";
+    if (/\.(mp4|webm|mov)(\?|$)/i.test(s)) return "video";
+    return "file";
+  }
+
+  function isLikelyMediaResource(res) {
+    if (!res || typeof res !== "object") return false;
+    const rk = String(res.kind || res.type || "").toLowerCase();
+    if (rk === "citation") return false;
+    const meta = (res.metadata && typeof res.metadata === "object") ? res.metadata : {};
+    const uri = String(res.path || res.uri || meta.path || res.url || (res.variants && res.variants.original) || "").trim();
+    const label = String(res.label || res.name || meta.filename || "").trim();
+    const mime = String(res.mime || res.mime_type || meta.mime_type || res.content_type || "").toLowerCase();
+    if (!uri) return false;
+    if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/")) {
+      return !mime.includes("svg");
+    }
+    if (MEDIA_EXT_RE.test(uri) || MEDIA_EXT_RE.test(label)) return true;
+    if (NON_MEDIA_EXT_RE.test(uri) || NON_MEDIA_EXT_RE.test(label)) return false;
+    if (rk.includes("audio") || rk.includes("image") || rk.includes("video")) return true;
+    return false;
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => {
+        const s = String(fr.result || "");
+        const idx = s.indexOf(",");
+        resolve(idx >= 0 ? s.slice(idx + 1) : s);
+      };
+      fr.onerror = () => reject(fr.error || new Error("FileReader failed"));
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  function extractTextFromMessage(msg) {
+    if (!msg || typeof msg !== "object") return "";
+    if (typeof msg.display_text === "string" && msg.display_text.trim()) return msg.display_text;
+    const p = msg.payload;
+    if (typeof p === "string" && p.trim()) return p;
+    if (p && typeof p === "object") {
+      if (typeof p.content === "string" && p.content.trim()) return p.content;
+      if (typeof p.text === "string" && p.text.trim()) return p.text;
+      if (Array.isArray(p.items)) {
+        const joined = p.items
+          .map((it) => (it && typeof it.text === "string" ? it.text : ""))
+          .filter(Boolean)
+          .join("\n");
+        if (joined.trim()) return joined;
+      }
+    }
+    if (typeof msg.text === "string" && msg.text.trim()) return msg.text;
+    if (typeof msg.content === "string" && msg.content.trim()) return msg.content;
+    return "";
+  }
+
+  function extractResources(obj) {
+    if (!obj || typeof obj !== "object") return [];
+    const list = [];
+    const pushNormalized = (item, forcedKind = "") => {
+      if (!item || typeof item !== "object" || item.missing) return;
+      const meta = (item.metadata && typeof item.metadata === "object") ? item.metadata : {};
+      const variants = (item.variants && typeof item.variants === "object")
+        ? item.variants
+        : (meta.variants && typeof meta.variants === "object" ? meta.variants : null);
+      const pathVal = String(item.path || item.uri || meta.path || "").trim();
+      const urlVal = String(item.url || (variants && variants.original) || "").trim();
+      if (!pathVal && !urlVal) return;
+      list.push({
+        kind: forcedKind || String(item.kind || item.type || ""),
+        path: pathVal,
+        uri: pathVal || urlVal,
+        url: urlVal,
+        label: String(item.label || item.name || meta.filename || "").trim(),
+        mime: String(item.mime || item.mime_type || meta.mime_type || item.content_type || "").trim(),
+        variants,
+      });
+    };
+
+    // 1. Standard message.assistant resource arrays
+    for (const key of ["resources", "attachments", "files", "media", "images"]) {
+      if (Array.isArray(obj[key])) {
+        const fk = key === "images" ? "image" : "";
+        for (const it of obj[key]) pushNormalized(it, fk);
+      }
+      if (obj.payload && Array.isArray(obj.payload[key])) {
+        const fk = key === "images" ? "image" : "";
+        for (const it of obj.payload[key]) pushNormalized(it, fk);
+      }
+    }
+
+    // 2. delta.presentation payloads (primary path for hatch-chat-attachment-presentation-audio & -image!)
+    const pData = (obj.data && typeof obj.data === "object")
+      ? obj.data
+      : (obj.payload && obj.payload.data && typeof obj.payload.data === "object" ? obj.payload.data : null);
+    if (pData) {
+      const pKind = String(obj.kind || (obj.payload && obj.payload.kind) || "").toLowerCase();
+      if (pData.audio && typeof pData.audio === "object") {
+        pushNormalized(pData.audio, "audio");
+      }
+      if (Array.isArray(pData.audios)) {
+        for (const it of pData.audios) pushNormalized(it, "audio");
+      }
+      if (Array.isArray(pData.images)) {
+        for (const it of pData.images) pushNormalized(it, "image");
+      }
+      if (pData.image && typeof pData.image === "object") {
+        pushNormalized(pData.image, "image");
+      }
+      if (pData.video && typeof pData.video === "object") {
+        pushNormalized(pData.video, "video");
+      }
+      if (Array.isArray(pData.videos)) {
+        for (const it of pData.videos) pushNormalized(it, "video");
+      }
+      if (pData.file && typeof pData.file === "object") {
+        pushNormalized(pData.file, pKind);
+      }
+      if (Array.isArray(pData.files)) {
+        for (const it of pData.files) pushNormalized(it, pKind);
+      }
+    }
+    return list;
+  }
+
+  function extractHistoryEvents(hist) {
+    if (!hist) return [];
+    if (Array.isArray(hist)) return hist;
+    for (const k of ["chat_events", "messages", "events", "items"]) {
+      if (Array.isArray(hist[k])) return hist[k];
+    }
+    return [];
+  }
+
+  async function fetchResourceItem(gw, res) {
+    const rawPath = String(res.path || "").trim();
+    const rawUrl = String(res.url || (res.variants && res.variants.original) || "").trim();
+    const rawUri = rawPath || String(res.uri || "").trim() || rawUrl;
+    if (!rawUri) return null;
+    const label = String(res.label || res.name || rawUri.split("/").pop() || "media").split("?")[0];
+    const hintedMime = String(res.mime || res.mime_type || res.content_type || "").split(";")[0].trim().toLowerCase();
+    const hintedKind = String(res.kind || "").toLowerCase();
+
+    const looksVmUrl = (u) => /\/(?:fs|media)\/raw\//i.test(u) || /^sandbox:\/\//i.test(u);
+    const directUrl = rawUrl && /^https?:\/\//i.test(rawUrl) && !looksVmUrl(rawUrl) ? rawUrl : "";
+    const wsCandidate = rawPath && !/^https?:\/\//i.test(rawPath)
+      ? rawPath
+      : (looksVmUrl(rawUri) ? rawUri : (!/^https?:\/\//i.test(rawUri) ? rawUri : ""));
+
+    // 1. Prefer direct workspace Noise fetch via fs.raw (handles sandbox://workspace/... for audio & images)
+    if (wsCandidate) {
+      const wsPath = normalizeWorkspacePath(wsCandidate);
+      if (wsPath) {
+        try {
+          const blob = await gw.sendRequest("fs.raw", { path: wsPath });
+          if (blob instanceof Blob && blob.size > 0 && blob.size <= MEDIA_CAP) {
+            const mime = (blob.type || hintedMime || "").split(";")[0].trim().toLowerCase();
+            if (mime.includes("svg") || mime.startsWith("text/html")) return null;
+            const data_b64 = await blobToBase64(blob);
+            const k = (hintedKind === "audio" || hintedKind === "image" || hintedKind === "video")
+              ? hintedKind : inferKind(mime, label || wsPath);
+            return {
+              kind: k,
+              mime: mime || (k === "audio" ? "audio/mpeg" : "application/octet-stream"),
+              name: label,
+              data_b64,
+            };
+          }
+        } catch {}
+        // Chunked base64 fallback via fs.read
+        try {
+          const chunks = [];
+          let offset = 0;
+          let total = 0;
+          for (let step = 0; step < 26; step++) {
+            const part = await gw.sendRequest("fs.read", { path: wsPath, offset, len: 1048576 });
+            if (!part || !part.data_base64) break;
+            const bin = atob(part.data_base64);
+            const arr = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+            chunks.push(arr);
+            total += arr.length;
+            offset += Number(part.len || arr.length);
+            if (part.eof || total > MEDIA_CAP) break;
+          }
+          if (total > 0 && total <= MEDIA_CAP) {
+            const blob = new Blob(chunks, { type: hintedMime || "application/octet-stream" });
+            const data_b64 = await blobToBase64(blob);
+            const k = (hintedKind === "audio" || hintedKind === "image" || hintedKind === "video")
+              ? hintedKind : inferKind(hintedMime, label || wsPath);
+            return {
+              kind: k,
+              mime: hintedMime || (k === "audio" ? "audio/mpeg" : "application/octet-stream"),
+              name: label,
+              data_b64,
+            };
+          }
+        } catch {}
+      }
+    }
+
+    // 2. HTTPS URL: try browser-context fetch (with cookies) first, then fall back to source_url
+    const fetchUrl = directUrl || (/^https?:\/\//i.test(rawUri) ? rawUri : "");
+    if (!fetchUrl) return null;
+    try {
+      const resp = await fetch(fetchUrl, { credentials: fetchUrl.startsWith(location.origin) ? "include" : "omit" });
+      if (resp.ok) {
+        const blob = await resp.blob();
+        if (blob && blob.size > 0 && blob.size <= MEDIA_CAP) {
+          const mime = (blob.type || hintedMime || "").split(";")[0].trim().toLowerCase();
+          if (!mime.includes("svg") && !mime.startsWith("text/html")) {
+            const data_b64 = await blobToBase64(blob);
+            const k = (hintedKind === "audio" || hintedKind === "image" || hintedKind === "video")
+              ? hintedKind : inferKind(mime, label || fetchUrl);
+            return {
+              kind: k,
+              mime: mime || (k === "audio" ? "audio/mpeg" : "application/octet-stream"),
+              name: label,
+              data_b64,
+            };
+          }
+        }
+      }
+    } catch {}
+    const k = (hintedKind === "audio" || hintedKind === "image" || hintedKind === "video")
+      ? hintedKind : inferKind(hintedMime, label || fetchUrl);
+    return {
+      kind: k,
+      mime: hintedMime,
+      name: label,
+      source_url: fetchUrl,
+    };
+  }
+
+  window.__museRpcBridge = {
+    async checkAuth() {
+      try {
+        const resp = await fetch("/api/auth/check", { method: "POST", credentials: "include" });
+        if (!resp.ok) return { ok: false, status: resp.status };
+        const j = await resp.json();
+        return {
+          ok: Boolean(j && j.ok),
+          outcome: (j && j.outcome) || "",
+          hasToken: Boolean(j && j.access_token),
+        };
+      } catch (e) {
+        return { ok: false, error: String(e) };
+      }
+    },
+
+    async wakeVm() {
+      try {
+        const resp = await fetch("/api/hatch/vm/wake", { method: "POST", credentials: "include" });
+        return { ok: resp.ok, status: resp.status };
+      } catch (e) {
+        return { ok: false, error: String(e) };
+      }
+    },
+
+    status() {
+      const gw = findGateway();
+      return {
+        url: location.href,
+        hasGateway: Boolean(gw),
+        isReady: Boolean(gw && gw.isReady),
+        connectionState: gw ? String(gw.connectionState || "") : "missing",
+        vmName: gw ? String(gw.vmName || "") : "",
+      };
+    },
+
+    async ensureReady(timeoutMs = 25000) {
+      const deadline = Date.now() + Number(timeoutMs || 25000);
+      let woke = false;
+      while (Date.now() < deadline) {
+        const gw = findGateway();
+        if (gw) {
+          if (gw.isReady) {
+            return { ok: true, connectionState: gw.connectionState || "connected", vmName: gw.vmName || "" };
+          }
+          if (!woke && typeof gw.ensureLiveConnection === "function") {
+            woke = true;
+            try { gw.ensureLiveConnection(); } catch {}
+          }
+        }
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      const gw = findGateway();
+      return {
+        ok: Boolean(gw && gw.isReady),
+        hasGateway: Boolean(gw),
+        connectionState: gw ? String(gw.connectionState || "") : "missing",
+      };
+    },
+
+    async getIdentity() {
+      const gw = await requireReadyGateway(this, 15000);
+      const res = await gw.sendRequest("identity", {});
+      return {
+        name: String((res && (res.name || res.display_name || res.muse_name)) || "").trim(),
+        vmName: String(gw.vmName || "").trim(),
+      };
+    },
+
+    async listSessions() {
+      const gw = await requireReadyGateway(this, 20000);
+      const res = await gw.sendRequest("sessions.list", { include_peer_sidechats: true });
+      const raw = Array.isArray(res) ? res : (Array.isArray(res && res.sessions) ? res.sessions : []);
+      const sessions = raw
+        .filter((s) => s && s.session_id && !s.archived)
+        .map((s) => {
+          const ts = Number(s.updated_at_ms || s.created_at_ms || 0) ||
+            (s.updated_at ? Date.parse(s.updated_at) || 0 : 0) ||
+            (s.created_at ? Date.parse(s.created_at) || 0 : 0);
+          return {
+            session_id: String(s.session_id),
+            title: String(s.title || (s.is_primary ? "主聊天" : "") || "").trim(),
+            snippet: String(s.snippet || "").trim().slice(0, 80),
+            is_primary: Boolean(s.is_primary),
+            is_thread: Boolean(s.is_thread),
+            pinned: Boolean(s.pinned),
+            channel: String(s.channel || ""),
+            can_send_messages: s.can_send_messages !== false,
+            updated_at_ms: ts,
+          };
+        })
+        .sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.updated_at_ms - a.updated_at_ms));
+      return { sessions };
+    },
+
+    async ensureSubscribed(sessionId) {
+      const gw = await requireReadyGateway(this, 15000);
+      if (!sessionId) return { ok: true };
+      const prevAc = idleSubAbortMap.get(sessionId);
+      if (prevAc) {
+        try { prevAc.abort(); } catch {}
+        idleSubAbortMap.delete(sessionId);
+      }
+      const subAc = new AbortController();
+      idleSubAbortMap.set(sessionId, subAc);
+      try {
+        await Promise.race([
+          gw.sendRequest(
+            "chat.subscribe",
+            {
+              after_stream_seq: 0,
+              after_chat_event_seq: 0,
+              capabilities: [],
+              session_id: sessionId,
+            },
+            { signal: subAc.signal, subscriptionTag: "groupai-idle-" + sessionId }
+          ),
+          new Promise((r) => setTimeout(r, 3000)),
+        ]);
+      } catch {}
+      return { ok: true };
+    },
+
+    async createSession(title = "") {
+      const gw = await requireReadyGateway(this, 15000);
+      const sessionId =
+        (typeof crypto !== "undefined" && crypto.randomUUID)
+          ? crypto.randomUUID()
+          : ("thread-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10));
+      const cleanTitle = String(title || "").trim();
+      try {
+        await gw.sendRequest("session.start", {
+          session_id: sessionId,
+          ...(cleanTitle ? { title: cleanTitle } : {}),
+        });
+      } catch {
+        // Muse frontend also creates threads lazily on first chat.stream with client-generated UUID
+      }
+      return {
+        session_id: sessionId,
+        title: cleanTitle || "新建群聊会话",
+        is_primary: false,
+        is_thread: true,
+        updated_at_ms: Date.now(),
+      };
+    },
+
+    async cancelTurn(sessionId) {
+      const targetSid = sessionId || (activeTurn && activeTurn.sessionId) || "";
+      if (activeTurn && (!targetSid || activeTurn.sessionId === targetSid)) {
+        activeTurn.cancel();
+      }
+      const gw = findGateway();
+      if (gw && gw.isReady) {
+        try {
+          await gw.sendRequest("chat.cancel", targetSid ? { session_id: targetSid } : {});
+          return { ok: true };
+        } catch (e) {
+          return { ok: false, error: String(e) };
+        }
+      }
+      return { ok: true };
+    },
+
+    async runTurn(opts) {
+      let gw = await requireReadyGateway(this, 25000);
+      const sessionId = String((opts && opts.sessionId) || "").trim();
+      const promptText = String((opts && opts.prompt) || "");
+      const taskId = String((opts && opts.taskId) || "");
+      const needsHandoff = Boolean(opts && opts.needsHandoff);
+      const pendingTitle = String((opts && opts.renameTitle) || "").trim();
+      if (!sessionId) throw new Error("未选择该账号的会话（session_id 为空）");
+
+      // Snapshot latest seq & existing event IDs before sending so chat.history never returns older turns
+      let beforeMaxSeq = 0;
+      const beforeEventIds = new Set();
+      try {
+        const h0 = await gw.sendRequest("chat.history", { limit: 10, session_id: sessionId });
+        for (const m of extractHistoryEvents(h0)) {
+          if (!m || typeof m !== "object") continue;
+          const sq = Number(m.seq || m.chat_event_seq || m.stream_seq || 0);
+          if (sq > beforeMaxSeq) beforeMaxSeq = sq;
+          const mid = String(m.message_id || m.messageId || m.event_id || m.id || "").trim();
+          if (mid) beforeEventIds.add(mid);
+        }
+      } catch {}
+
+      const turnNonce = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const turnSubTag = `groupai-sub-${turnNonce}`;
+      const turnStreamTag = `groupai-stream-${turnNonce}`;
+
+      // Multi-message accumulation: Muse agents frequently emit an interim message ("好的，我这就去拍"),
+      // run image/audio tools, and then emit follow-up messages + delta.presentation within ONE turn.
+      const msgOrder = [];
+      const streamedByMsg = new Map();
+      const committedByMsg = new Map();
+      let syntheticMsgSeq = 0;
+      let currentStreamMsgKey = "";
+      let assistantMsgId = "";
+      let sentMsgId = "";
+      let rootAgentId = "";
+      let rootTaskId = "";
+      let lastMsgDoneStatus = "";
+      let taskTerminalStatus = "";
+      let sawActivity = false;
+      let sawAssistantMsg = false;
+      let sawPresentation = false;
+      let sawAgentStatus = false;
+      let sawBusyAgentStatus = false;
+      let sawIdleAfterBusy = false;
+      let agentActive = false;
+      let msgStreaming = false;
+      let activeTools = 0;
+      let cancelled = false;
+      let turnResolved = false;
+      let lastEmitAt = 0;
+      let lastLiveEventAt = 0;
+      let reconciledByHistory = false;
+      const resourceMap = new Map();
+
+      const ensureMsgKey = (mid) => {
+        const key = String(mid || "").trim() || currentStreamMsgKey || `anon_${++syntheticMsgSeq}`;
+        if (!msgOrder.includes(key)) msgOrder.push(key);
+        return key;
+      };
+
+      const appendStreamed = (mid, delta) => {
+        if (!delta) return;
+        const key = ensureMsgKey(mid);
+        currentStreamMsgKey = key;
+        streamedByMsg.set(key, (streamedByMsg.get(key) || "") + delta);
+      };
+
+      const setCommitted = (mid, text) => {
+        const clean = String(text || "").trim();
+        if (!clean) return;
+        // If we streamed into an anonymous key right before message.assistant arrived with a real mid, migrate it
+        if (mid && currentStreamMsgKey && currentStreamMsgKey.startsWith("anon_") && !committedByMsg.has(mid)) {
+          const anonIdx = msgOrder.indexOf(currentStreamMsgKey);
+          if (anonIdx >= 0 && !msgOrder.includes(mid)) {
+            msgOrder[anonIdx] = mid;
+          }
+          streamedByMsg.delete(currentStreamMsgKey);
+          currentStreamMsgKey = mid;
+        }
+        const key = ensureMsgKey(mid);
+        committedByMsg.set(key, clean);
+      };
+
+      const getCombinedText = () => {
+        const parts = [];
+        for (const k of msgOrder) {
+          const t = (committedByMsg.get(k) || streamedByMsg.get(k) || "").trim();
+          if (t) parts.push(t);
+        }
+        return parts.join("\n\n");
+      };
+
+      const hasTurnOutput = () => Boolean(getCombinedText() || sawPresentation || resourceMap.size > 0);
+      const isTurnBusy = () => Boolean(agentActive || activeTools > 0 || msgStreaming);
+
+      const addResources = (list) => {
+        for (const r of list || []) {
+          const u = String(r.path || r.uri || r.url || "").trim();
+          if (u && !resourceMap.has(u)) resourceMap.set(u, r);
+        }
+      };
+
+      const extractTag = (meta) => {
+        if (!meta) return "";
+        if (typeof meta === "string") return meta;
+        if (typeof meta === "object") {
+          return String(meta.subscriptionTag || meta.subscription_tag || meta.tag || "").trim();
+        }
+        return "";
+      };
+
+      // Matches Muse's own 1dg-n67teq-si.js fM()/fL(): checks subscriptionTag, top-level & nested
+      // session_id / thread_id, message correlation IDs, and thread-omitted session IDs.
+      const matchesSession = (payload, meta, allowTagless = false) => {
+        if (!payload || typeof payload !== "object") return false;
+        const tag = extractTag(meta);
+        if (tag) {
+          if (tag === turnSubTag || tag === turnStreamTag) return true;
+          if (tag.startsWith("groupai-")) return false;
+        }
+        const inner = (payload.payload && typeof payload.payload === "object") ? payload.payload : null;
+        const tid = String(
+          payload.thread_id || payload.threadId ||
+          (inner && (inner.thread_id || inner.threadId)) ||
+          ""
+        ).trim();
+        const sid = String(
+          payload.session_id || payload.sessionId ||
+          (inner && (inner.session_id || inner.sessionId)) ||
+          ""
+        ).trim();
+        if (tid) return tid === sessionId;
+        if (sid) return sid === sessionId;
+
+        const hmid = String(payload.host_message_id || (inner && inner.host_message_id) || "").trim();
+        if (assistantMsgId && hmid && hmid === assistantMsgId) return true;
+        const mid = String(
+          payload.message_id || payload.messageId ||
+          (inner && (inner.message_id || inner.messageId)) ||
+          ""
+        ).trim();
+        if (assistantMsgId && mid && mid === assistantMsgId) return true;
+        const rto = String(payload.reply_to_message_id || (inner && inner.reply_to_message_id) || "").trim();
+        if (sentMsgId && rto && rto === sentMsgId) return true;
+
+        if (allowTagless) {
+          const isThread = payload.is_thread ?? (inner && inner.is_thread);
+          if (isThread === true) return true;
+        }
+        return false;
+      };
+
+      // Per Muse 1dg-n67teq-si.js: agent.status has NO session_id/thread_id; it is scoped by
+      // agent_id (from chat.subscribe ack) or null/missing agent_id.
+      const matchesAgentStatus = (payload, meta) => {
+        if (!payload || typeof payload !== "object") return false;
+        const tag = extractTag(meta);
+        if (tag) {
+          if (tag === turnSubTag || tag === turnStreamTag) return true;
+          if (tag.startsWith("groupai-")) return false;
+        }
+        const inner = (payload.payload && typeof payload.payload === "object") ? payload.payload : null;
+        const aid = payload.agent_id ?? (inner && inner.agent_id) ?? null;
+        if (aid == null || aid === "") return true;
+        if (!rootAgentId) return true;
+        return String(aid) === rootAgentId;
+      };
+
+      let resolveTurn = null;
+      let finishTimer = null;
+      const donePromise = new Promise((resolve) => {
+        resolveTurn = () => {
+          if (turnResolved) return;
+          turnResolved = true;
+          resolve();
+        };
+      });
+
+      const cancelFinishTimer = () => {
+        if (finishTimer) {
+          clearTimeout(finishTimer);
+          finishTimer = null;
+        }
+      };
+
+      const scheduleFinish = (delayMs) => {
+        if (turnResolved) return;
+        cancelFinishTimer();
+        finishTimer = setTimeout(() => {
+          if (resolveTurn) resolveTurn();
+        }, delayMs);
+      };
+
+      const emitProgress = (state, generating, force = false) => {
+        const now = Date.now();
+        if (!force && now - lastEmitAt < 800) return;
+        lastEmitAt = now;
+        const txt = getCombinedText();
+        emitHost({
+          type: "progress",
+          task_id: taskId,
+          state,
+          generating: Boolean(generating),
+          chars: txt.length,
+          media_count: [...resourceMap.values()].filter(isLikelyMediaResource).length,
+          has_handoff: HANDOFF_BLOCK_RE.test(txt),
+        });
+      };
+
+      // Only schedule a fallback completion after per-message events when agent is NOT known to be busy
+      // AND we actually have output (never cut off 0-char tool-call bubbles or mid-turn interim messages!).
+      const maybeScheduleMessageFallback = () => {
+        if (isTurnBusy() || !hasTurnOutput()) return;
+        const curText = getCombinedText();
+        if (needsHandoff && !HANDOFF_BLOCK_RE.test(curText)) {
+          emitProgress("waiting_handoff", false, true);
+          scheduleFinish(sawBusyAgentStatus ? 8000 : 6000);
+        } else if (sawIdleAfterBusy || taskTerminalStatus) {
+          scheduleFinish(sawPresentation ? 600 : 1200);
+        } else {
+          // Generous window so any follow-up tool call / Message #2 / delta.presentation cancels finishTimer
+          scheduleFinish(sawBusyAgentStatus ? 4500 : 3500);
+        }
+      };
+
+      let unsubs = [];
+      const attachListeners = (targetGw) => {
+        for (const u of unsubs) {
+          try { u(); } catch {}
+        }
+        unsubs = [];
+        const sub = (evName, fn) => {
+          try {
+            const u = targetGw.onEvent(evName, fn);
+            if (typeof u === "function") unsubs.push(u);
+          } catch {}
+        };
+
+        sub("delta.message_start", (p, meta) => {
+          if (!matchesSession(p, meta, true)) return;
+          sawActivity = true;
+          msgStreaming = true;
+          lastLiveEventAt = Date.now();
+          const mid = String((p && (p.message_id || p.messageId)) || "").trim();
+          if (mid) {
+            assistantMsgId = mid;
+            currentStreamMsgKey = mid;
+            ensureMsgKey(mid);
+          } else {
+            currentStreamMsgKey = `anon_${++syntheticMsgSeq}`;
+            msgOrder.push(currentStreamMsgKey);
+          }
+          cancelFinishTimer();
+          lastMsgDoneStatus = "";
+          emitProgress("generating", true, true);
+        });
+
+        sub("delta.text_append", (p, meta) => {
+          if (!matchesSession(p, meta, true)) return;
+          sawActivity = true;
+          msgStreaming = true;
+          lastLiveEventAt = Date.now();
+          const mid = String((p && (p.message_id || p.messageId)) || "").trim();
+          if (mid) assistantMsgId = mid;
+          const delta = (p && (p.delta ?? p.text ?? p.content)) || "";
+          if (typeof delta === "string" && delta) {
+            cancelFinishTimer();
+            appendStreamed(mid, delta);
+            emitProgress("streaming", true, false);
+          }
+        });
+
+        sub("delta.tool_start", (p, meta) => {
+          if (!matchesSession(p, meta, true)) return;
+          sawActivity = true;
+          agentActive = true;
+          activeTools++;
+          lastLiveEventAt = Date.now();
+          cancelFinishTimer();
+          emitProgress("generating", true, true);
+        });
+
+        sub("delta.tool_done", (p, meta) => {
+          if (!matchesSession(p, meta, true)) return;
+          sawActivity = true;
+          activeTools = Math.max(0, activeTools - 1);
+          lastLiveEventAt = Date.now();
+          // Do NOT schedule finish here: follow-up messages / delta.presentation typically follow tool_done!
+          emitProgress("generating", true, false);
+        });
+
+        // Audio & image attachments arrive here (hatch-chat-attachment-presentation-audio / -image)!
+        sub("delta.presentation", (p, meta) => {
+          if (!matchesSession(p, meta, true)) return;
+          const sq = Number((p && (p.seq || p.chat_event_seq)) || 0);
+          if (beforeMaxSeq > 0 && sq > 0 && sq <= beforeMaxSeq) return;
+          sawActivity = true;
+          sawPresentation = true;
+          lastLiveEventAt = Date.now();
+          addResources(extractResources(p));
+          emitProgress(isTurnBusy() ? "generating" : "streaming", isTurnBusy(), true);
+          if (!isTurnBusy() && (sawIdleAfterBusy || taskTerminalStatus)) {
+            scheduleFinish(700);
+          }
+        });
+
+        // CRITICAL: delta.message_done is PER-MESSAGE BUBBLE, NOT per-turn!
+        // Never flip agentActive=false or cut off while agent.status is still busy or output is empty.
+        sub("delta.message_done", (p, meta) => {
+          if (!matchesSession(p, meta, true)) return;
+          sawActivity = true;
+          msgStreaming = false;
+          currentStreamMsgKey = "";
+          lastLiveEventAt = Date.now();
+          const mid = String((p && (p.message_id || p.messageId)) || "").trim();
+          if (mid) assistantMsgId = mid;
+          addResources(extractResources(p));
+          lastMsgDoneStatus = String((p && p.status) || "completed").toLowerCase();
+          if (lastMsgDoneStatus === "interrupted" || lastMsgDoneStatus === "failed") {
+            agentActive = false;
+            scheduleFinish(300);
+            return;
+          }
+          emitProgress(isTurnBusy() ? "generating" : "streaming", isTurnBusy(), true);
+          maybeScheduleMessageFallback();
+        });
+
+        sub("message.assistant", (p, meta) => {
+          if (!matchesSession(p, meta, true)) return;
+          const st = String((p && p.state) || "ACTIVE").toUpperCase();
+          if (st === "DELETED") return;
+          const sq = Number((p && (p.seq || p.chat_event_seq)) || 0);
+          if (beforeMaxSeq > 0 && sq > 0 && sq <= beforeMaxSeq) return;
+          const mid = String((p && (p.message_id || p.messageId || p.id)) || "").trim();
+          if (mid && beforeEventIds.has(mid)) return;
+          sawActivity = true;
+          msgStreaming = false;
+          lastLiveEventAt = Date.now();
+          if (mid) assistantMsgId = mid;
+          const txt = extractTextFromMessage(p);
+          if (txt) setCommitted(mid, txt);
+          addResources(extractResources(p));
+          sawAssistantMsg = true;
+          emitProgress(isTurnBusy() ? "generating" : "streaming", isTurnBusy(), true);
+          maybeScheduleMessageFallback();
+        });
+
+        // Primary whole-turn busy/idle signal (exact same signal that drives Muse's Stop button!).
+        // Idle activity_code can be null, "", "online", "idle", "waiting_for_user", "needs_approval", "out_of_credits".
+        sub("agent.status", (p, meta) => {
+          if (!matchesAgentStatus(p, meta)) return;
+          sawAgentStatus = true;
+          const inner = (p.payload && typeof p.payload === "object") ? p.payload : null;
+          const rawCode = ("activity_code" in p)
+            ? p.activity_code
+            : (inner && "activity_code" in inner ? inner.activity_code : undefined);
+          if (rawCode === undefined) return;
+          const code = rawCode == null ? "" : String(rawCode).trim().toLowerCase();
+          lastLiveEventAt = Date.now();
+          if (ACTIVE_AGENT_CODES.has(code)) {
+            sawActivity = true;
+            sawBusyAgentStatus = true;
+            agentActive = true;
+            cancelFinishTimer();
+            emitProgress("generating", true, false);
+          } else {
+            agentActive = false;
+            if (sawBusyAgentStatus || sawActivity) {
+              sawIdleAfterBusy = true;
+            }
+            if (hasTurnOutput() && (sawBusyAgentStatus || sawActivity)) {
+              const curText = getCombinedText();
+              if (needsHandoff && !HANDOFF_BLOCK_RE.test(curText)) {
+                emitProgress("waiting_handoff", false, true);
+                scheduleFinish(5000);
+              } else {
+                scheduleFinish(sawPresentation ? 600 : 1500);
+              }
+            }
+          }
+        });
+
+        sub("task.status", (p, meta) => {
+          const inner = (p && p.payload && typeof p.payload === "object") ? p.payload : null;
+          const tid = String((p && p.task_id) || (inner && inner.task_id) || "").trim();
+          const matched = matchesSession(p, meta, false) || Boolean(rootTaskId && tid && tid === rootTaskId);
+          if (!matched) return;
+          const st = String((p && p.status) || (inner && inner.status) || "").toLowerCase();
+          if (!st || !TERMINAL_TASK_STATUSES.has(st)) return;
+          // Ignore subagent task completion if a different rootTaskId is known and agent is still active
+          if (rootTaskId && tid && tid !== rootTaskId && agentActive) return;
+          taskTerminalStatus = st;
+          agentActive = false;
+          sawIdleAfterBusy = true;
+          lastLiveEventAt = Date.now();
+          const curText = getCombinedText();
+          if (st === "interrupted" || st === "errored") {
+            scheduleFinish(400);
+          } else if (hasTurnOutput()) {
+            if (!needsHandoff || HANDOFF_BLOCK_RE.test(curText)) {
+              scheduleFinish(sawPresentation ? 600 : 1200);
+            } else {
+              emitProgress("waiting_handoff", false, true);
+              scheduleFinish(5000);
+            }
+          }
+        });
+      };
+
+      const scanHistorySnapshot = (hist) => {
+        const evs = extractHistoryEvents(hist)
+          .filter((ev) => ev && typeof ev === "object")
+          .slice()
+          .sort((a, b) => Number(a.seq || a.chat_event_seq || a.stream_seq || 0) - Number(b.seq || b.chat_event_seq || b.stream_seq || 0));
+        let foundNewAssistant = false;
+        let foundNewPresentation = false;
+        let pendingToolCalls = 0;
+        let lastHistoryAgentActive = null;
+        for (const ev of evs) {
+          const st = String(ev.state || "ACTIVE").toUpperCase();
+          if (st === "DELETED") continue;
+          const sq = Number(ev.seq || ev.chat_event_seq || ev.stream_seq || 0);
+          if (beforeMaxSeq > 0 && sq > 0 && sq <= beforeMaxSeq) continue;
+          const mid = String(ev.message_id || ev.messageId || ev.event_id || ev.id || "").trim();
+          if (mid && beforeEventIds.has(mid)) continue;
+          const evName = String(ev.event_name || ev.event || ev.role || "").toLowerCase();
+          if (evName === "delta.tool_start") {
+            pendingToolCalls++;
+          } else if (evName === "delta.tool_done") {
+            pendingToolCalls = Math.max(0, pendingToolCalls - 1);
+          } else if (evName === "agent.status") {
+            const rawCode = ("activity_code" in ev)
+              ? ev.activity_code
+              : (ev.payload && "activity_code" in ev.payload ? ev.payload.activity_code : undefined);
+            if (rawCode !== undefined) {
+              const code = rawCode == null ? "" : String(rawCode).trim().toLowerCase();
+              lastHistoryAgentActive = ACTIVE_AGENT_CODES.has(code);
+            }
+          } else if (
+            evName === "delta.presentation" ||
+            (ev.data && (ev.data.audio || ev.data.images || ev.data.image || ev.data.video)) ||
+            (ev.payload && ev.payload.data && (ev.payload.data.audio || ev.payload.data.images || ev.payload.data.image || ev.payload.data.video))
+          ) {
+            addResources(extractResources(ev));
+            sawPresentation = true;
+            foundNewPresentation = true;
+          } else if (evName.includes("assistant") || (ev.author && ev.author.kind === "own_agent")) {
+            const ht = extractTextFromMessage(ev).trim();
+            if (ht) {
+              const key = mid || `hist_seq_${sq || msgOrder.length}`;
+              setCommitted(key, ht);
+            }
+            if (mid) assistantMsgId = mid;
+            addResources(extractResources(ev));
+            sawAssistantMsg = true;
+            foundNewAssistant = true;
+          }
+        }
+        return { foundNewAssistant, foundNewPresentation, pendingToolCalls, lastHistoryAgentActive };
+      };
+
+      const ac = new AbortController();
+      let subAc = new AbortController();
+      const startTurnSubscribe = async (targetGw) => {
+        try { subAc.abort(); } catch {}
+        subAc = new AbortController();
+        try {
+          const subAck = await Promise.race([
+            targetGw.sendRequest(
+              "chat.subscribe",
+              {
+                after_stream_seq: 0,
+                after_chat_event_seq: beforeMaxSeq,
+                capabilities: [],
+                session_id: sessionId,
+              },
+              { signal: subAc.signal, subscriptionTag: turnSubTag }
+            ),
+            new Promise((r) => setTimeout(r, 3500)),
+          ]);
+          if (subAck && typeof subAck === "object" && subAck.agent_id) {
+            rootAgentId = String(subAck.agent_id);
+          }
+        } catch {}
+      };
+
+      attachListeners(gw);
+      await startTurnSubscribe(gw);
+
+      activeTurn = {
+        sessionId,
+        taskId,
+        cancel() {
+          cancelled = true;
+          try { ac.abort(); } catch {}
+          try { subAc.abort(); } catch {}
+          cancelFinishTimer();
+          if (resolveTurn) resolveTurn();
+        },
+      };
+
+      // Self-healing heartbeat + chat.history reconciliation (recovers seamlessly from mid-turn WS drops
+      // while NEVER cutting off an agent that is still working on tools / follow-up messages).
+      let pollBusy = false;
+      let lastHistSig = "";
+      let histStablePolls = 0;
+
+      const reconcileFromHistory = async () => {
+        if (cancelled || turnResolved || pollBusy) return;
+        if (isTurnBusy()) return;
+        if (lastLiveEventAt > 0 && Date.now() - lastLiveEventAt < 4500) return;
+        pollBusy = true;
+        try {
+          let curGw = findGateway();
+          if (!curGw || !curGw.isReady) {
+            try {
+              curGw = await requireReadyGateway(this, 10000);
+              if (curGw && curGw !== gw) {
+                gw = curGw;
+                attachListeners(gw);
+              }
+              if (curGw && curGw.isReady) {
+                await startTurnSubscribe(curGw);
+              }
+            } catch {
+              return;
+            }
+          }
+          if (!curGw || !curGw.isReady || cancelled || turnResolved || isTurnBusy()) return;
+          const hist = await curGw.sendRequest("chat.history", { limit: 25, session_id: sessionId });
+          if (cancelled || turnResolved || isTurnBusy()) return;
+          const scan = scanHistorySnapshot(hist);
+          const curText = getCombinedText();
+          if (hasTurnOutput()) {
+            sawActivity = true;
+            const sig = `${curText.length}:${resourceMap.size}`;
+            const stillBusy = isTurnBusy() || scan.pendingToolCalls > 0 || scan.lastHistoryAgentActive === true;
+            if (sig !== lastHistSig) {
+              lastHistSig = sig;
+              histStablePolls = 0;
+              emitProgress("streaming", true, true);
+            } else if (!stillBusy) {
+              histStablePolls++;
+              const hasHandoff = HANDOFF_BLOCK_RE.test(curText);
+              const explicitlyIdle = sawIdleAfterBusy || Boolean(taskTerminalStatus) || scan.lastHistoryAgentActive === false;
+              const needPolls = explicitlyIdle
+                ? 1
+                : (needsHandoff && !hasHandoff ? 4 : 3);
+              if (needsHandoff && !hasHandoff && histStablePolls < needPolls) {
+                emitProgress("waiting_handoff", false, true);
+              } else if (histStablePolls >= needPolls) {
+                reconciledByHistory = true;
+                if (resolveTurn) resolveTurn();
+              }
+            }
+          }
+        } catch {
+        } finally {
+          pollBusy = false;
+        }
+      };
+
+      const hbTimer = setInterval(() => {
+        if (cancelled || turnResolved) return;
+        const curText = getCombinedText();
+        if (!sawActivity) {
+          // Keep generating=false until real Muse activity starts so relay's NO_START_TIMEOUT (120s) works!
+          emitProgress("waiting_start", false, true);
+        } else {
+          const busy = isTurnBusy();
+          const st = busy
+            ? (curText ? "streaming" : "generating")
+            : (needsHandoff && !HANDOFF_BLOCK_RE.test(curText) ? "waiting_handoff" : "streaming");
+          emitProgress(st, busy, true);
+        }
+        reconcileFromHistory();
+      }, 4500);
+
+      try {
+        emitProgress("sending", true, true);
+        const sendAck = await gw.sendRequest(
+          "chat.stream",
+          {
+            message: promptText,
+            session_id: sessionId,
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai",
+            node_id: getDeviceId(),
+            capabilities: [],
+          },
+          { signal: ac.signal, subscriptionTag: turnStreamTag }
+        );
+        if (sendAck && typeof sendAck === "object") {
+          if (sendAck.message_id) sentMsgId = String(sendAck.message_id);
+          if (sendAck.agent_id && !rootAgentId) rootAgentId = String(sendAck.agent_id);
+          if (sendAck.task_id) rootTaskId = String(sendAck.task_id);
+        }
+        emitProgress("waiting_start", false, true);
+
+        await donePromise;
+        if (cancelled) {
+          return { cancelled: true, text: "", media: [] };
+        }
+
+        // Always confirm committed chat_events (all assistant messages + delta.presentation audio/image!)
+        try {
+          const hist = await gw.sendRequest("chat.history", { limit: 25, session_id: sessionId });
+          scanHistorySnapshot(hist);
+        } catch {}
+
+        if (pendingTitle) {
+          try {
+            await gw.sendRequest("session.rename", { session_id: sessionId, title: pendingTitle });
+          } catch {}
+        }
+
+        const finalText = getCombinedText().trim();
+        const mediaResources = [...resourceMap.values()].filter(isLikelyMediaResource);
+        const mediaItems = [];
+        if (mediaResources.length > 0) {
+          emitProgress("capturing_media", true, true);
+          for (const res of mediaResources.slice(0, 10)) {
+            if (cancelled) return { cancelled: true, text: "", media: [] };
+            const item = await fetchResourceItem(gw, res);
+            if (item) mediaItems.push(item);
+          }
+        }
+
+        return {
+          cancelled: false,
+          status: taskTerminalStatus || lastMsgDoneStatus || (reconciledByHistory ? "reconciled" : "completed"),
+          text: finalText,
+          media: mediaItems,
+          debug: {
+            ver: "rpc-1.3.0",
+            sessionId,
+            rootAgentId,
+            assistantMsgId,
+            messageCount: msgOrder.length,
+            sawAssistantMsg,
+            sawPresentation,
+            sawAgentStatus,
+            reconciledByHistory,
+            resourceCount: resourceMap.size,
+            captured: mediaItems.length,
+          },
+        };
+      } finally {
+        clearInterval(hbTimer);
+        cancelFinishTimer();
+        try { subAc.abort(); } catch {}
+        for (const u of unsubs) {
+          try { u(); } catch {}
+        }
+        if (activeTurn && activeTurn.taskId === taskId) {
+          activeTurn = null;
+        }
+      }
+    },
+  };
+})();

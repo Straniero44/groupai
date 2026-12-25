@@ -83,10 +83,11 @@ class FakeBot(threading.Thread):
                             "[\nGROUPAI_HANDOFF\n]\n"
                             f"task_plan: 合作完成任务\n"
                             "prev_turns:\n"
-                            f"- {self.role}: 完成了{self.role}的部分\n"
-                            f"handoff: {self.role}的接力\n"
+                            f"- {self.role}: 完成了{self.role}的部分\n\n"
+                            f"handoff: {self.role}的接力\n\n"
                             "prompt_parts:\n"
-                            f"- {self.role}: 1girl, {self.role}_style"
+                            f"- {self.role}: 1girl, {self.role}_style\n\n"
+                            "shared_snapshot: NONE"
                         ),
                     }
                 if self.role == "agent_b" and not task.get("takeover_last"):
@@ -121,7 +122,7 @@ def main():
     test_media_td = tempfile.TemporaryDirectory()
     proc = subprocess.Popen(
         [sys.executable, str(ROOT / "relay" / "relay.py"),
-         "--port", "18765", "--no-window", "--no-history",
+         "--port", "18765", "--no-window", "--no-history", "--no-accounts",
          "--media-dir", test_media_td.name]
     )
     bots = {r: FakeBot(r) for r in BOTS}
@@ -171,10 +172,8 @@ def main():
         assert f"role: {second_role} (LAST/image_owner)" in second_t["prompt"], second_t["prompt"]
         assert "user_msg: 你们一起想想" in second_t["prompt"], second_t["prompt"]
         assert "\nshared_snapshot: NONE\n" in second_t["prompt"], second_t["prompt"]
-        # Multi-line prev_turns and prompt_parts MUST survive parse_handoff with `- ` bullet formatting!
-        assert f"\nprev_turns:\n- {initiator}: 完成了{initiator}的部分\n" in second_t["prompt"], second_t["prompt"]
-        assert f"\nprompt_parts:\n- {initiator}: 1girl, {initiator}_style\n" in second_t["prompt"], second_t["prompt"]
-        assert f"handoff: {initiator}的接力" in second_t["prompt"]
+        # Multi-line prev_turns and prompt_parts MUST survive parse_handoff with `- ` bullet + trailing blank line!
+        assert f"\nprev_turns:\n- {initiator}: 完成了{initiator}的部分\n\nhandoff: {initiator}的接力\n\nprompt_parts:\n- {initiator}: 1girl, {initiator}_style\n\nshared_snapshot: NONE\n" in second_t["prompt"], second_t["prompt"]
         assert all("GROUPAI_HANDOFF" not in e["text"] for e in tl), tl
 
         # 3) four bots together
@@ -314,7 +313,7 @@ def main():
             hist_file = str(Path(td) / "history.json")
             p1 = subprocess.Popen(
                 [sys.executable, str(ROOT / "relay" / "relay.py"),
-                 "--port", "18766", "--no-window", "--history", hist_file,
+                 "--port", "18766", "--no-window", "--no-accounts", "--history", hist_file,
                  "--media-dir", str(Path(td) / "media")]
             )
             try:
@@ -338,7 +337,7 @@ def main():
 
             p2 = subprocess.Popen(
                 [sys.executable, str(ROOT / "relay" / "relay.py"),
-                 "--port", "18766", "--no-window", "--history", hist_file,
+                 "--port", "18766", "--no-window", "--no-accounts", "--history", hist_file,
                  "--media-dir", str(Path(td) / "media")]
             )
             try:
@@ -406,10 +405,7 @@ def main():
         order13 = bots["agent_a"].tasks[-1]["bot_list"]
         second13 = bots[order13[1]].tasks[-1]
         assert "\ntask_plan: 并排分工\n" in second13["prompt"], second13["prompt"]
-        assert "\nprev_turns:\n- 第一位已完成\n" in second13["prompt"], second13["prompt"]
-        assert "\nhandoff: 请接力收口\n" in second13["prompt"], second13["prompt"]
-        assert "\nprompt_parts:\n- first: side_by_side, photorealistic\n" in second13["prompt"], second13["prompt"]
-        assert "\nshared_snapshot: NONE\n" in second13["prompt"], second13["prompt"]
+        assert "\nprev_turns:\n- 第一位已完成\n\nhandoff: 请接力收口\n\nprompt_parts:\n- first: side_by_side, photorealistic\n\nshared_snapshot: NONE\n" in second13["prompt"], second13["prompt"]
         hd = req("GET", "/state").get("handoff_debug", {})
         assert order13[0] in hd and set(hd[order13[0]].get("parsed_keys", [])) >= {
             "participants", "queue", "user_msg", "task_plan", "prev_turns",
@@ -467,7 +463,7 @@ def main():
         #     silent frozen extension fails fast at stall_timeout
         p15 = subprocess.Popen(
             [sys.executable, str(ROOT / "relay" / "relay.py"),
-             "--port", "18767", "--no-window", "--no-history",
+             "--port", "18767", "--no-window", "--no-history", "--no-accounts",
              "--media-dir", test_media_td.name,
              "--stall-timeout", "2", "--claim-timeout", "2"]
         )
@@ -726,12 +722,99 @@ def main():
         online20 = req("GET", "/state?lite=1")["online"]
         assert sum(1 for k in online20 if k.lower() == "agent_a") == 1, online20
 
-        print("ALL 20 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+        # 21) Stdlib RFC 6455 WebSocket frame encode/decode round-trip (small, 16-bit, 64-bit, masked/unmasked)
+        sys.path.insert(0, str(ROOT / "headless"))
+        from cdp import decode_ws_frame, encode_ws_frame
+        for sample in (b"hello", b"x" * 300, b"y" * 70000):
+            for mask_flag in (True, False):
+                wire = encode_ws_frame(sample, opcode=0x1, mask=mask_flag)
+                pos = [0]
+                def _reader(n):
+                    chunk = wire[pos[0]:pos[0] + n]
+                    pos[0] += n
+                    return chunk
+                fin, op, decoded = decode_ws_frame(_reader)
+                assert fin is True and op == 0x1 and decoded == sample
+
+        # 22) AccountManager + /accounts/* REST APIs + legacy agents.json auto-migration
+        with tempfile.TemporaryDirectory() as td22:
+            td22_path = Path(td22)
+            # Seed a legacy agents.json to verify seamless auto-migration into accounts.json
+            (td22_path / "agents.json").write_text(json.dumps({
+                "agents": [{
+                    "role": "April",
+                    "side_chat_url": "https://muse.ai/thread/11111111-2222-3333-4444-555555555555",
+                    "profile_dir": "profiles/april",
+                }]
+            }), encoding="utf-8")
+            acct_file = td22_path / "accounts.json"
+            p22 = subprocess.Popen(
+                [sys.executable, str(ROOT / "relay" / "relay.py"),
+                 "--port", "18768", "--no-window", "--no-history",
+                 "--accounts", str(acct_file), "--no-autostart",
+                 "--media-dir", str(td22_path / "media")]
+            )
+            try:
+                b22 = "http://127.0.0.1:18768"
+                def req22(method, path, body=None):
+                    data = json.dumps(body).encode() if body is not None else None
+                    r = urllib.request.Request(
+                        b22 + path, data=data, method=method,
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with urllib.request.urlopen(r, timeout=5) as resp:
+                        return json.loads(resp.read())
+
+                for _ in range(40):
+                    try:
+                        snap22 = req22("GET", "/accounts")
+                        break
+                    except Exception:
+                        time.sleep(0.1)
+                assert len(snap22["accounts"]) == 1, snap22
+                acc0 = snap22["accounts"][0]
+                aid = acc0["id"]
+                assert acc0["role"] == "April"
+                assert acc0["session_id"] == "11111111-2222-3333-4444-555555555555"
+
+                # Create a new session directly via API
+                c22 = req22("POST", "/accounts/create-session", {"account_id": aid, "title": "新群聊房间"})
+                assert c22["ok"] is True and c22["session"]["title"] == "新群聊房间", c22
+                new_sid = c22["session"]["session_id"]
+                assert c22["account"]["session_id"] == new_sid
+
+                # Switch back to original session
+                s22 = req22("POST", "/accounts/session", {
+                    "account_id": aid,
+                    "session_id": "11111111-2222-3333-4444-555555555555",
+                    "title": "原旁路",
+                })
+                assert s22["ok"] is True and s22["account"]["session_id"] == "11111111-2222-3333-4444-555555555555"
+
+                # Toggle group participation & rename role
+                t22 = req22("POST", "/accounts/toggle", {"account_id": aid, "active": False})
+                assert t22["ok"] is True and t22["account"]["active"] is False
+                rn22 = req22("POST", "/accounts/rename", {"account_id": aid, "role": "April_New"})
+                assert rn22["ok"] is True and rn22["account"]["role"] == "April_New"
+
+                # Remove account
+                rm22 = req22("POST", "/accounts/remove", {"account_id": aid})
+                assert rm22["ok"] is True
+                assert req22("GET", "/accounts")["accounts"] == []
+            finally:
+                p22.terminate()
+                try:
+                    p22.wait(timeout=3)
+                except Exception:
+                    p22.kill()
+
+        print("ALL 22 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
               "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, "
               "refresh/disconnect abort, persistent history+reset, manual /cancel, glued/raw handoff, "
               "lite state + video/mp4 mime, active-liveness watchdog + targeted cancel, "
               "inline prose [GROUPAI_HANDOFF] safe, media Range 206/416, security (405/XSS/SSRF/400), "
-              "email/bold/prose-key parsing, role case canonicalization")
+              "email/bold/prose-key parsing, role case canonicalization, RFC6455 WS framing, "
+              "AccountManager & /accounts/* session APIs")
     finally:
         for b in bots.values():
             b.stop_flag = True

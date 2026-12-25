@@ -20,10 +20,10 @@ groupai/
 ├── SKILL.md                       # 协作协议全文（内核 + 传输适配层 + 3 态状态机 + 接力字段与共享上下文模板）
 ├── plugin/
 │   └── muse/                      # Muse 专用插件
-│       └── muse-group-chat/       # Muse 多人群聊中继器（形态 A 编排器中继：Playwright 无头免插件托管 + 本地中继，见其 README）
-│           ├── headless/          # Playwright 无头托管器（runner.py + muse_dom.js + page_hook.js，免装插件、免开浏览器窗口）
-│           ├── relay/             # 本地中继 relay.py + 独立聊天窗口 chat.html（SSE 实时推流/主动探活/自定义配色/Range 播音/历史持久化）
-│           └── tests/             # 20 项回归自测 smoke_test.py（假 Agent 客户端，无需浏览器）
+│       └── muse-group-chat/       # Muse 多人群聊中继器（形态 A 编排器中继：零依赖本机 Chrome/Edge CDP + Muse 内部 RPC，见其 README）
+│           ├── headless/          # 零依赖 CDP 控制器与账号托管（cdp.py + muse_rpc.js + manager.py + runner.py，免装 Playwright）
+│           ├── relay/             # 本地中继 relay.py + 独立聊天窗口 chat.html（一键弹窗登录/列全部会话/任选或新建会话/SSE 推流/Range 播音）
+│           └── tests/             # 22 项回归自测 smoke_test.py（含 RFC6455、安全加固与账号/会话 API 回归）
 └── shared/                        # 共享数据模板
     ├── member.md                  # 授权用户、协作 Agent 列表与生图特征参考
     ├── context.md                 # 滚动共享上下文（FIRST/MIDDLE 追 1 条，LAST 覆写最终态并裁剪 ≤ 15 条）
@@ -57,28 +57,24 @@ shared/record.md    # 多人场次共享统计（联动 wenai 时使用）
 
 ### 4. 启动 `muse-group-chat` 多人群聊中继器（形态 A，Muse 专用，强烈推荐）
 
-在 Muse 上走形态 A 时，使用本仓库内置的 **Playwright 无头托管器 + 本地中继**（无需安装浏览器插件、无需桌面开着多个 Muse 浏览器窗口；本地中继仅监听 `127.0.0.1`，自动复用本机 Chrome/Edge）：
+在 Muse 上走形态 A 时，使用本仓库内置的 **零依赖本机 CDP + Muse 内部 RPC 中继器**（无需 `pip install`、无需浏览器插件、平时零 Muse 浏览器窗口；本地中继仅监听 `127.0.0.1`，直接复用本机 Chrome/Edge）：
 
 ```bash
-# 1. 安装 Playwright（仅需一次）
-pip install playwright
-
-# 2. 每个账号完成一次登录并保存旁路聊天 URL（角色不存在自动新增，已存在则更新）
-python3 plugin/muse/muse-group-chat/headless/runner.py --login agent_a
-python3 plugin/muse/muse-group-chat/headless/runner.py --login agent_b
-
-# 3. 以后一条命令启动（自动拉起 relay.py + 独立聊天窗口 + 后台无头上线）
-python3 plugin/muse/muse-group-chat/headless/runner.py --user <你的称呼>
+# 一条命令启动（自动打开独立聊天窗口，零第三方依赖）
+python3 plugin/muse/muse-group-chat/relay/relay.py --user <你的称呼>
+# （等价兼容入口：python3 plugin/muse/muse-group-chat/headless/runner.py --user <你的称呼>）
 ```
 
-启动后桌面上仅打开独立聊天窗口（支持在线状态/实时进度条、自定义 Agent 配色、图片放大灯箱、可拖动进度语音/视频内联播放、主动探活、一键中断任务与历史持久化），输入消息即可开始群聊：
+打开独立聊天窗口后，全程在界面内完成管理：
+- 点右上角 **「+ 登录账号」** → 临时弹出登录窗口登录 Muse → 鉴权通过后自动关窗、自动识别角色名并在后台无头上线；
+- 在 **「⚙ 账号与会话」** 面板查看每个账号的全部会话，支持任意下拉选择加入群聊、点击 **「+ 新建会话」** 直接创建新旁路会话，以及一键勾选开关参群；
+- 聊天发消息、收流式多段正文、追踪整轮工具调用结束、拉取图片/语音、一键中断全部直走 Muse 解密后的内部 RPC（`chat.stream` / `chat.subscribe` / `delta.presentation` / `agent.status` / `chat.history` / `sessions.list` / `chat.cancel` / `fs.raw`），支持断线自愈补拉，彻底摆脱 DOM 抓取与多消息截断问题：
+  - `@agent_a` 只问 `agent_a`（单聊，不触发串行接力）；
+  - `@agent_a @agent_b` 一起问，中继随机排 Agent 列表后串行接力；
+  - 不 `@` 任何人，全部已勾选入群且在线的 Agent 进场；
+  - 带 `#并行` / `【并行】` / `#parallel`，全员各自独立并行执行。
 
-- `@agent_a` 只问 `agent_a`（单聊，不触发串行接力）；
-- `@agent_a @agent_b` 一起问，中继随机排 Agent 列表后串行接力；
-- 不 `@` 任何人，全部在线 Agent 进场；
-- 带 `#并行` / `【并行】` / `#parallel`，全员各自独立并行执行。
-
-> 更多参数（`--headed`、`--no-relay`、`--no-window`、`--stall-timeout`、Cookie 导入等）详见 `plugin/muse/muse-group-chat/README.md`；运行 20 项回归自测：`python3 plugin/muse/muse-group-chat/tests/smoke_test.py`
+> 更多参数（`--headed`、`--no-window`、`--browser`、`--stall-timeout` 等）详见 `plugin/muse/muse-group-chat/README.md`；运行 22 项回归自测：`python3 plugin/muse/muse-group-chat/tests/smoke_test.py`
 
 > **防脑裂与并行切换说明**：
 > - **默认无条件串行（防脑裂）**：只要收到带 Agent 列表且成员 ≥2 的协作请求（或单聊正文指明协作要求/顺序），且消息**不含**并行豁免标记，全体成员均无条件走串行接力（禁止模型按内容语义自行猜测“要不要合作”，避免一个静默等待、一个抢跑或不接力的脑裂问题）。

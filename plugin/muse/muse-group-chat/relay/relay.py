@@ -265,6 +265,12 @@ class Room:
         return {r: bool(self.task_streams.get(r)) or (now - ts < ONLINE_WINDOW)
                 for r, ts in self.online.items()}
 
+    def broadcast_accounts(self, snapshot):
+        with self.lock:
+            subs = list(self.subscribers)
+        for q in subs:
+            q.put(("accounts", snapshot))
+
     def _broadcast_online(self):
         with self.lock:
             snapshot = self._online_snapshot_locked()
@@ -787,6 +793,7 @@ def save_media(items):
 
 
 ROOM = Room()
+ACCOUNTS = None
 
 
 def parse_mentions(text):
@@ -920,7 +927,7 @@ def _append_carried_lines(lines, carried):
         present_keys = {k for k, _ in present}
         if "shared_snapshot" not in present_keys:
             present.append(("shared_snapshot", "NONE"))
-        for k, val in present:
+        for idx, (k, val) in enumerate(present):
             if k in LIST_HANDOFF_FIELDS:
                 items = _format_list_field(val)
                 if len(items) == 1 and items[0] == "NONE":
@@ -928,10 +935,16 @@ def _append_carried_lines(lines, carried):
                 elif items:
                     lines.append(f"{k}:")
                     lines.extend(items)
+                    if idx + 1 < len(present):
+                        lines.append("")
             elif "\n" in val:
                 lines.append(f"{k}:\n{val}")
+                if k == "handoff" and idx + 1 < len(present) and present[idx + 1][0] == "prompt_parts":
+                    lines.append("")
             else:
                 lines.append(f"{k}: {val}")
+                if k == "handoff" and idx + 1 < len(present) and present[idx + 1][0] == "prompt_parts":
+                    lines.append("")
     elif carried.get("_raw_handoff"):
         lines.append(carried["_raw_handoff"])
 
@@ -1269,10 +1282,14 @@ class Handler(BaseHTTPRequestHandler):
                 timeline = None if lite else list(ROOM.timeline)
             payload = {"online": online, "status": status, "versions": versions,
                        "media_debug": media_debug, "handoff_debug": handoff_debug,
-                       "colors": colors, "liveness": liveness, "bots": sorted(online)}
+                       "colors": colors, "liveness": liveness, "bots": sorted(online),
+                       "accounts": ACCOUNTS.snapshot() if ACCOUNTS is not None else {"accounts": [], "login": {"active": False}}}
             if timeline is not None:
                 payload["timeline"] = timeline
             self._json(payload)
+        elif u.path == "/accounts":
+            snap = ACCOUNTS.snapshot() if ACCOUNTS is not None else {"accounts": [], "login": {"active": False}}
+            self._json(snap)
         elif u.path.startswith("/media/"):
             name = os.path.basename(u.path)
             fpath = os.path.join(MEDIA_DIR, name)
@@ -1386,6 +1403,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode())
                 self.wfile.write(f"event: status\ndata: {json.dumps(cur_status, ensure_ascii=False)}\n\n".encode())
                 self.wfile.write(f"event: online\ndata: {json.dumps(cur_online, ensure_ascii=False)}\n\n".encode())
+                if ACCOUNTS is not None:
+                    self.wfile.write(
+                        f"event: accounts\ndata: {json.dumps(ACCOUNTS.snapshot(), ensure_ascii=False)}\n\n".encode()
+                    )
                 self.wfile.flush()
                 while True:
                     try:
@@ -1394,6 +1415,8 @@ class Handler(BaseHTTPRequestHandler):
                             self.wfile.write(f"event: status\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
                         elif kind == "online":
                             self.wfile.write(f"event: online\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
+                        elif kind == "accounts":
+                            self.wfile.write(f"event: accounts\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
                         elif kind == "reset":
                             self.wfile.write(b"event: reset\ndata: {}\n\n")
                         else:
@@ -1491,6 +1514,69 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/colors":
             ROOM.set_colors(data.get("colors"))
             self._json({"ok": True, "colors": dict(ROOM.ui_colors)})
+        elif u.path == "/accounts/login":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.start_login(role_hint=str(data.get("role_hint", "")))
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/accounts/login/cancel":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            self._json({"ok": True, "cancelled": ACCOUNTS.cancel_login()})
+        elif u.path == "/accounts/relogin":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            aid = str(data.get("account_id", "")).strip()
+            if not aid:
+                return self._json({"ok": False, "error": "account_id required"}, 400)
+            res = ACCOUNTS.start_login(account_id=aid)
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/accounts/session":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.select_session(
+                str(data.get("account_id", "")).strip(),
+                str(data.get("session_id", "")).strip(),
+                title=str(data.get("title", "")),
+            )
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/accounts/create-session":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.create_session(
+                str(data.get("account_id", "")).strip(),
+                title=str(data.get("title", "")),
+            )
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/accounts/toggle":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.set_active(
+                str(data.get("account_id", "")).strip(),
+                bool(data.get("active", True)),
+            )
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/accounts/rename":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.rename_role(
+                str(data.get("account_id", "")).strip(),
+                str(data.get("role", "")).strip(),
+            )
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/accounts/refresh":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.refresh_sessions(str(data.get("account_id", "")).strip())
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/accounts/remove":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.remove_account(
+                str(data.get("account_id", "")).strip(),
+                delete_profile=bool(data.get("delete_profile", False)),
+            )
+            self._json(res, 200 if res.get("ok") else 400)
         else:
             self._json({"error": "not found"}, 404)
 
@@ -1670,6 +1756,16 @@ def main():
                     help="历史记录持久化文件路径（默认 ../history.json）")
     ap.add_argument("--media-dir", default="",
                     help="媒体缓存目录路径（默认 ../media）")
+    ap.add_argument("--accounts", default="",
+                    help="Muse 账号配置文件路径（默认 ../headless/accounts.json）")
+    ap.add_argument("--browser", default="auto",
+                    help="本机 Chrome/Edge 浏览器偏好（auto / chrome / edge / 可执行路径）")
+    ap.add_argument("--headed", action="store_true",
+                    help="调试模式：托管浏览器窗口可见（默认 --headless=new 后台无头）")
+    ap.add_argument("--no-accounts", action="store_true",
+                    help="禁用内置 Muse 账号与无头托管（仅运行纯中继）")
+    ap.add_argument("--no-autostart", action="store_true",
+                    help="加载账号配置但不自动拉起后台无头浏览器（测试用）")
     ap.add_argument("--no-history", action="store_true",
                     help="不读写历史记录文件（测试用）")
     ap.add_argument("--stall-timeout", type=int, default=STALL_TIMEOUT,
@@ -1677,7 +1773,7 @@ def main():
     ap.add_argument("--claim-timeout", type=int, default=CLAIM_TIMEOUT,
                     help=f"等待客户端接单超时秒数（默认 {CLAIM_TIMEOUT}）")
     args = ap.parse_args()
-    global MEDIA_DIR
+    global MEDIA_DIR, ACCOUNTS
     if args.media_dir:
         MEDIA_DIR = args.media_dir
     CONFIG["user"] = args.user
@@ -1685,28 +1781,49 @@ def main():
     CONFIG["claim_timeout"] = max(2, args.claim_timeout)
     if not args.no_history:
         ROOM.configure_history(args.history)
+    if not args.no_accounts:
+        headless_dir = str(pathlib.Path(__file__).resolve().parent.parent / "headless")
+        import sys
+        if headless_dir not in sys.path:
+            sys.path.insert(0, headless_dir)
+        from manager import AccountManager
+        ACCOUNTS = AccountManager(
+            ROOM,
+            config_path=args.accounts or None,
+            headless=(not args.headed),
+            browser_pref=args.browser,
+        )
+        if not args.no_autostart:
+            ACCOUNTS.start_all()
     ROOM.start_worker()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"多人群聊中继已启动: http://127.0.0.1:{args.port}")
-    print("推荐使用 headless/runner.py 无头托管各 Muse 账号的旁路聊天会话。")
-    if args.no_window:
-        server.serve_forever()
-        return
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    if args.window == "app":
-        try:
-            proc = launch_app_window(args.port)
-            if proc is not None:
-                proc.wait()
-                return
-        except Exception as exc:
-            print(f"App 独立窗口启动失败（{exc}），尝试回退 Tkinter 窗口…")
+    if ACCOUNTS is not None:
+        print("内置 Muse 无头 RPC 托管已启用（可在聊天窗口点击「+ 登录账号」添加或管理会话）。")
     try:
-        run_chat_window(args.port)
-    except Exception as exc:  # 无图形环境时退回纯服务
-        print(f"聊天窗口打开失败（{exc}），中继继续运行，"
-              f"聊天页面 http://127.0.0.1:{args.port}/")
-        server.serve_forever()
+        if args.no_window:
+            server.serve_forever()
+            return
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        if args.window == "app":
+            try:
+                proc = launch_app_window(args.port)
+                if proc is not None:
+                    proc.wait()
+                    return
+            except Exception as exc:
+                print(f"App 独立窗口启动失败（{exc}），尝试回退 Tkinter 窗口…")
+        try:
+            run_chat_window(args.port)
+        except Exception as exc:  # 无图形环境时退回纯服务
+            print(f"聊天窗口打开失败（{exc}），中继继续运行，"
+                  f"聊天页面 http://127.0.0.1:{args.port}/")
+            server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if ACCOUNTS is not None:
+            ACCOUNTS.stop_all()
 
 
 if __name__ == "__main__":

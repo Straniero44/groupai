@@ -240,6 +240,150 @@
     border-color: rgba(239, 68, 68, 0.5);
     background: rgba(239, 68, 68, 0.14);
   }
+  .hdr-btn {
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 12px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all .15s ease;
+  }
+  .hdr-btn:hover { background: rgba(255, 255, 255, 0.12); }
+  .hdr-btn.primary {
+    background: rgba(59, 130, 246, 0.22);
+    border-color: rgba(96, 165, 250, 0.55);
+    color: #dbeafe;
+    font-weight: 600;
+  }
+  .hdr-btn.primary:hover { background: rgba(59, 130, 246, 0.36); color: #fff; }
+  .hdr-btn.active {
+    background: rgba(59, 130, 246, 0.18);
+    border-color: rgba(96, 165, 250, 0.5);
+    color: #bfdbfe;
+  }
+
+  /* Account & Session Drawer */
+  #acctPanel {
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 18px;
+    background: #111622;
+    border-bottom: 1px solid var(--border);
+    max-height: 44vh;
+    overflow-y: auto;
+  }
+  #acctPanel.open { display: flex; }
+  .acct-banner {
+    display: none;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: rgba(59, 130, 246, 0.14);
+    border: 1px solid rgba(96, 165, 250, 0.35);
+    color: #dbeafe;
+    font-size: 12.5px;
+  }
+  .acct-banner.show { display: flex; }
+  .acct-banner.err {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #fecaca;
+  }
+  .acct-banner .ab-msg { flex: 1; }
+  .acct-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .acct-empty {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px dashed rgba(255, 255, 255, 0.14);
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .acct-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+  .acct-join {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+  }
+  .acct-join input { accent-color: var(--accent); cursor: pointer; }
+  .acct-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .acct-badge {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.04);
+  }
+  .acct-badge.online { color: #86efac; border-color: rgba(34, 197, 94, 0.4); background: var(--green-soft); }
+  .acct-badge.connecting { color: #93c5fd; border-color: rgba(59, 130, 246, 0.45); background: rgba(59, 130, 246, 0.14); }
+  .acct-badge.expired, .acct-badge.error { color: #fecaca; border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.14); }
+  .acct-session-select {
+    flex: 1;
+    min-width: 190px;
+    max-width: 360px;
+    background: #101521;
+    color: var(--text);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-size: 12.5px;
+    font-family: inherit;
+    outline: none;
+  }
+  .acct-session-select:focus { border-color: var(--accent); }
+  .acct-ops {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .mini-btn {
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--muted);
+    border-radius: 7px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .mini-btn:hover { background: rgba(255, 255, 255, 0.11); color: var(--text); }
+  .mini-btn.warn { color: #fde68a; border-color: rgba(245, 158, 11, 0.4); }
+  .mini-btn.danger:hover { color: #fecaca; border-color: rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.15); }
 
   /* Live agent activity bar */
   #liveBar {
@@ -527,8 +671,18 @@
   </div>
   <span id="summary" class="summary">连接中…</span>
   <div id="bots"></div>
+  <button id="acctToggleBtn" class="hdr-btn" title="管理已登录的 Muse 账号与群聊会话">⚙ 账号与会话</button>
+  <button id="loginBtn" class="hdr-btn primary" title="弹出窗口登录新的 Muse 账号">+ 登录账号</button>
   <button id="resetBtn" class="reset-btn" title="手动清空全部历史对话与缓存媒体">清空历史</button>
 </header>
+
+<section id="acctPanel">
+  <div id="loginBanner" class="acct-banner">
+    <span id="loginBannerMsg" class="ab-msg"></span>
+    <button id="loginCancelBtn" class="mini-btn danger" type="button">取消登录</button>
+  </div>
+  <div id="acctList" class="acct-list"></div>
+</section>
 
 <div id="msgs">
   <div id="emptyHint" class="empty-hint">
@@ -585,10 +739,20 @@ const lightboxImg = document.getElementById("lightboxImg");
 const liveBar = document.getElementById("liveBar");
 const liveText = document.getElementById("liveText");
 const liveElapsed = document.getElementById("liveElapsed");
+const acctPanel = document.getElementById("acctPanel");
+const acctToggleBtn = document.getElementById("acctToggleBtn");
+const loginBtn = document.getElementById("loginBtn");
+const loginBanner = document.getElementById("loginBanner");
+const loginBannerMsg = document.getElementById("loginBannerMsg");
+const loginCancelBtn = document.getElementById("loginCancelBtn");
+const acctList = document.getElementById("acctList");
 const seen = new Set();
 let activeWaitPill = null;
 let lastOnlineMap = {};
 let lastStatusMap = {};
+let lastAccountsSnap = { accounts: [], login: { active: false } };
+let acctAutoOpened = false;
+let lastAccountsRenderSig = "";
 
 const COLOR_STORAGE_KEY = "muse_group_chat_agent_colors";
 const PRESET_COLORS = [
@@ -668,6 +832,7 @@ function setAgentColor(name, color) {
   saveCustomColors(true);
   applyAgentColorsToTimeline();
   renderBots();
+  renderAccountsPanel();
 }
 
 function openColorPicker(name, anchorEl) {
@@ -878,6 +1043,257 @@ es.addEventListener("online", (e) => {
     renderBots();
   } catch {}
 });
+es.addEventListener("accounts", (e) => {
+  try {
+    lastAccountsSnap = JSON.parse(e.data) || { accounts: [], login: { active: false } };
+    renderAccountsPanel();
+  } catch {}
+});
+
+async function postJson(url, body) {
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  let data = {};
+  try { data = await resp.json(); } catch {}
+  if (!resp.ok || data.ok === false) {
+    throw new Error(data.error || `HTTP ${resp.status}`);
+  }
+  return data;
+}
+
+function toggleAccountsPanel(forceOpen) {
+  const open = typeof forceOpen === "boolean" ? forceOpen : !acctPanel.classList.contains("open");
+  acctPanel.classList.toggle("open", open);
+  acctToggleBtn.classList.toggle("active", open);
+}
+
+acctToggleBtn.onclick = () => toggleAccountsPanel();
+loginBtn.onclick = async () => {
+  toggleAccountsPanel(true);
+  try {
+    await postJson("/accounts/login", {});
+  } catch (err) {
+    loginBanner.className = "acct-banner show err";
+    loginBannerMsg.textContent = err.message || "无法打开登录窗口";
+    loginCancelBtn.style.display = "none";
+  }
+};
+loginCancelBtn.onclick = () => {
+  postJson("/accounts/login/cancel", {}).catch(() => {});
+};
+
+function renderAccountsPanel() {
+  const snap = lastAccountsSnap || { accounts: [], login: { active: false } };
+  const accounts = Array.isArray(snap.accounts) ? snap.accounts : [];
+  const login = snap.login || { active: false };
+
+  if (!acctAutoOpened && accounts.length === 0 && !Object.keys(lastOnlineMap || {}).length) {
+    acctAutoOpened = true;
+    toggleAccountsPanel(true);
+  }
+
+  const activeCount = accounts.filter((a) => a.active && a.status === "online").length;
+  acctToggleBtn.textContent = accounts.length
+    ? `⚙ 账号与会话 (${activeCount}/${accounts.length})`
+    : "⚙ 账号与会话";
+
+  if (login.active) {
+    loginBanner.className = "acct-banner show";
+    loginBannerMsg.textContent = login.status || "正在等待 Muse 登录窗口完成鉴权…";
+    loginCancelBtn.style.display = "";
+  } else if (login.error) {
+    loginBanner.className = "acct-banner show err";
+    loginBannerMsg.textContent = login.error;
+    loginCancelBtn.style.display = "none";
+  } else {
+    loginBanner.className = "acct-banner";
+  }
+
+  // Avoid rebuilding dropdowns while user is actively interacting with a <select>
+  const focused = document.activeElement;
+  if (focused && acctList.contains(focused) && focused.tagName === "SELECT") {
+    return;
+  }
+  const sig = JSON.stringify(accounts.map((a) => [
+    a.id, a.role, a.active, a.status, a.status_detail, a.session_id,
+    (a.sessions || []).map((s) => [s.session_id, s.title, s.is_primary]),
+    avatarColor(a.role || ""),
+  ]));
+  if (sig === lastAccountsRenderSig) return;
+  lastAccountsRenderSig = sig;
+
+  acctList.innerHTML = "";
+  if (!accounts.length) {
+    const empty = document.createElement("div");
+    empty.className = "acct-empty";
+    const tip = document.createElement("span");
+    tip.textContent = "尚未登录任何 Muse 账号。点击右侧按钮弹出登录窗口，鉴权完成后将自动拉取全部会话并在后台无头上线。";
+    const btn = document.createElement("button");
+    btn.className = "hdr-btn primary";
+    btn.type = "button";
+    btn.textContent = "+ 登录第一个 Muse 账号";
+    btn.onclick = () => loginBtn.click();
+    empty.appendChild(tip);
+    empty.appendChild(btn);
+    acctList.appendChild(empty);
+    return;
+  }
+
+  const statusTextMap = {
+    online: "在线",
+    connecting: "连接中…",
+    expired: "登录过期",
+    error: "连接异常",
+    offline: "离线",
+  };
+
+  for (const acc of accounts) {
+    const card = document.createElement("div");
+    card.className = "acct-card";
+
+    const joinLabel = document.createElement("label");
+    joinLabel.className = "acct-join";
+    joinLabel.title = "勾选后该账号选中的会话将加入当前群聊";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = Boolean(acc.active);
+    cb.onchange = () => {
+      postJson("/accounts/toggle", { account_id: acc.id, active: cb.checked }).catch((err) => {
+        alert(err.message);
+        cb.checked = !cb.checked;
+      });
+    };
+    const joinTxt = document.createElement("span");
+    joinTxt.textContent = "进群";
+    joinLabel.appendChild(cb);
+    joinLabel.appendChild(joinTxt);
+    card.appendChild(joinLabel);
+
+    const nameBox = document.createElement("span");
+    nameBox.className = "acct-name";
+    const cdot = document.createElement("span");
+    cdot.className = "color-dot";
+    cdot.style.cssText = `width:10px;height:10px;border-radius:50%;display:inline-block;cursor:pointer;background:${avatarColor(acc.role || "")};border:1.5px solid rgba(255,255,255,0.45);`;
+    cdot.title = `点击设置 ${acc.role} 的颜色`;
+    cdot.onclick = (e) => {
+      e.stopPropagation();
+      openColorPicker(acc.role || acc.id, cdot);
+    };
+    const nSpan = document.createElement("span");
+    nSpan.textContent = "@" + (acc.role || acc.id);
+    nSpan.title = "双击修改群聊称呼";
+    nSpan.style.cursor = "pointer";
+    nSpan.ondblclick = async () => {
+      const next = prompt("修改该账号在群聊中的 @ 称呼：", acc.role || "");
+      if (next && next.trim() && next.trim() !== acc.role) {
+        try {
+          await postJson("/accounts/rename", { account_id: acc.id, role: next.trim() });
+        } catch (err) {
+          alert(err.message);
+        }
+      }
+    };
+    const badge = document.createElement("span");
+    const st = acc.status || "offline";
+    const needsSession = st === "online" && !acc.session_id;
+    badge.className = "acct-badge " + (needsSession ? "connecting" : st);
+    badge.textContent = !acc.active ? "未入群" : (needsSession ? "待选会话" : (statusTextMap[st] || st));
+    if (acc.status_detail) badge.title = acc.status_detail;
+    nameBox.appendChild(cdot);
+    nameBox.appendChild(nSpan);
+    nameBox.appendChild(badge);
+    card.appendChild(nameBox);
+
+    const sel = document.createElement("select");
+    sel.className = "acct-session-select";
+    sel.title = "选择该账号要加入群聊的 Muse 会话";
+    const sessions = Array.isArray(acc.sessions) ? acc.sessions : [];
+    if (!sessions.length) {
+      const opt = document.createElement("option");
+      opt.value = acc.session_id || "";
+      opt.textContent = acc.session_id ? `会话 ${acc.session_id.slice(0, 8)}…` : "（暂无会话，可点击新建）";
+      sel.appendChild(opt);
+    } else {
+      for (const s of sessions) {
+        const opt = document.createElement("option");
+        opt.value = s.session_id;
+        const prefix = s.is_primary ? "★ " : "";
+        const label = s.title || s.snippet || s.session_id.slice(0, 8);
+        opt.textContent = `${prefix}${label} (${s.session_id.slice(0, 6)})`;
+        if (s.session_id === acc.session_id) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    }
+    sel.onchange = () => {
+      if (!sel.value) return;
+      postJson("/accounts/session", { account_id: acc.id, session_id: sel.value }).catch((err) => alert(err.message));
+    };
+    card.appendChild(sel);
+
+    const ops = document.createElement("div");
+    ops.className = "acct-ops";
+
+    const newBtn = document.createElement("button");
+    newBtn.className = "mini-btn";
+    newBtn.type = "button";
+    newBtn.textContent = "+ 新建会话";
+    newBtn.title = "为该账号直接新建一个 Muse 旁路会话并加入群聊";
+    newBtn.onclick = async () => {
+      const title = prompt(`为 @${acc.role} 新建会话（可留空使用默认名称）：`, "");
+      if (title === null) return;
+      try {
+        await postJson("/accounts/create-session", { account_id: acc.id, title });
+      } catch (err) {
+        alert(err.message);
+      }
+    };
+    ops.appendChild(newBtn);
+
+    const refBtn = document.createElement("button");
+    refBtn.className = "mini-btn";
+    refBtn.type = "button";
+    refBtn.textContent = "↻";
+    refBtn.title = "刷新会话列表 / 重连无头会话";
+    refBtn.onclick = async () => {
+      refBtn.disabled = true;
+      try {
+        await postJson("/accounts/refresh", { account_id: acc.id });
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        refBtn.disabled = false;
+      }
+    };
+    ops.appendChild(refBtn);
+
+    const reloginBtn = document.createElement("button");
+    reloginBtn.className = "mini-btn" + (st === "expired" ? " warn" : "");
+    reloginBtn.type = "button";
+    reloginBtn.textContent = "重登";
+    reloginBtn.title = "重新弹出登录窗口更新该账号的 Muse 登录态";
+    reloginBtn.onclick = () => {
+      postJson("/accounts/relogin", { account_id: acc.id }).catch((err) => alert(err.message));
+    };
+    ops.appendChild(reloginBtn);
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "mini-btn danger";
+    delBtn.type = "button";
+    delBtn.textContent = "移除";
+    delBtn.title = "从群聊中移除该账号";
+    delBtn.onclick = () => {
+      if (!confirm(`确定移除账号 @${acc.role} 吗？`)) return;
+      postJson("/accounts/remove", { account_id: acc.id, delete_profile: false }).catch((err) => alert(err.message));
+    };
+    ops.appendChild(delBtn);
+
+    card.appendChild(ops);
+    acctList.appendChild(card);
+  }
+}
 
 function renderLiveStatus() {
   const entries = Object.entries(lastStatusMap || {});
@@ -920,7 +1336,7 @@ function renderBots() {
   if (!entries.length) {
     const empty = document.createElement("span");
     empty.className = "empty-bots";
-    empty.textContent = "暂无 Agent 在线（请通过 headless/runner.py 启动托管）";
+    empty.textContent = "暂无 Agent 在线（点击右上角「+ 登录账号」添加）";
     bots.appendChild(empty);
     return;
   }
@@ -968,6 +1384,10 @@ async function refreshBots() {
     connDot.className = "conn-dot ok";
     lastOnlineMap = data.online || {};
     if (data.status) lastStatusMap = data.status;
+    if (data.accounts) {
+      lastAccountsSnap = data.accounts;
+      renderAccountsPanel();
+    }
     if (!colorsSyncedFromServer && data.colors && typeof data.colors === "object") {
       colorsSyncedFromServer = true;
       // 仅当本地从未保存过配色时才用服务端初始化，避免覆盖用户主动重置为“默认”的空配置
