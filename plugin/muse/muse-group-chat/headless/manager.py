@@ -114,14 +114,12 @@ class MuseRpcWorker(threading.Thread):
             self.room.set_status(role, detail)
 
     def sync_room_registration(self):
-        """Register or unregister this account with ROOM based on active + session_id + ready state."""
+        """Register or unregister this pool account with ROOM based on worker readiness & online state."""
         acc = self.manager.get_account_copy(self.account_id)
         want_online = bool(
             acc
             and not self.stop_event.is_set()
             and self._ready_event.is_set()
-            and acc.get("active")
-            and acc.get("session_id")
             and acc.get("role")
             and acc.get("status") == "online"
         )
@@ -220,8 +218,8 @@ class MuseRpcWorker(threading.Thread):
         prompt = task["prompt"]
         needs_handoff = bool(task.get("queue"))
         acc = self.manager.get_account_copy(self.account_id) or {}
-        session_id = str(acc.get("session_id") or "").strip()
-        pending_title = str(acc.get("pending_rename_title") or "").strip()
+        session_id = str(task.get("session_id") or acc.get("session_id") or "").strip()
+        pending_title = self.manager._get_pending_rename(self.account_id, session_id)
 
         with self._task_lock:
             self._active_task_id = task_id
@@ -242,7 +240,7 @@ class MuseRpcWorker(threading.Thread):
                 self._log(f"任务 {task_id} 已中断")
                 return
             if pending_title:
-                self.manager._clear_pending_rename(self.account_id)
+                self.manager._clear_pending_rename(self.account_id, session_id)
             text = str(res.get("text") or "")
             media = res.get("media") or []
             ok = self.room.deliver_reply(task_id, text=text, media=media)
@@ -438,6 +436,8 @@ class AccountManager:
         self._lock = threading.RLock()
         self._accounts = {}         # account_id -> dict
         self._order = []            # [account_id]
+        self._groups = {}           # group_id -> {id, name, members: [{account_id, session_id, session_title}]}
+        self._group_order = []      # [group_id]
         self._workers = {}          # account_id -> MuseRpcWorker
         self._login_lock = threading.Lock()
         self._login_state = {
@@ -450,6 +450,30 @@ class AccountManager:
         self._login_cancel = threading.Event()
         self._load_config()
 
+    def _ensure_default_group_locked(self, migrate_accounts=False):
+        if self._group_order:
+            return
+        members = []
+        if migrate_accounts:
+            for aid in self._order:
+                acc = self._accounts.get(aid)
+                if not acc or not acc.get("active", True):
+                    continue
+                sid = str(acc.get("session_id") or "").strip()
+                if not sid:
+                    continue
+                members.append({
+                    "account_id": aid,
+                    "session_id": sid,
+                    "session_title": str(acc.get("session_title") or sid[:8]),
+                })
+        self._groups["default"] = {
+            "id": "default",
+            "name": "默认群聊",
+            "members": members,
+        }
+        self._group_order.append("default")
+
     def _load_config(self):
         if self.config_path.is_file():
             try:
@@ -459,13 +483,20 @@ class AccountManager:
                     if not isinstance(raw, dict) or not raw.get("id"):
                         continue
                     aid = str(raw["id"])
+                    raw_pr = raw.get("pending_renames")
+                    pending_renames = dict(raw_pr) if isinstance(raw_pr, dict) else {}
+                    legacy_pr = str(raw.get("pending_rename_title") or "").strip()
+                    sid0 = str(raw.get("session_id") or "").strip()
+                    if legacy_pr and sid0 and sid0 not in pending_renames:
+                        pending_renames[sid0] = legacy_pr
                     acc = {
                         "id": aid,
                         "role": str(raw.get("role") or aid).strip(),
                         "profile_dir": str(raw.get("profile_dir") or f"profiles/{_safe_slug(aid)}"),
-                        "session_id": str(raw.get("session_id") or "").strip(),
+                        "session_id": sid0,
                         "session_title": str(raw.get("session_title") or "").strip(),
-                        "pending_rename_title": str(raw.get("pending_rename_title") or "").strip(),
+                        "pending_rename_title": legacy_pr,
+                        "pending_renames": pending_renames,
                         "active": bool(raw.get("active", True)),
                         "status": "offline",
                         "status_detail": "",
@@ -473,6 +504,40 @@ class AccountManager:
                     }
                     self._accounts[aid] = acc
                     self._order.append(aid)
+
+                if "groups" in data and isinstance(data.get("groups"), list):
+                    for raw_g in data["groups"]:
+                        if not isinstance(raw_g, dict) or not raw_g.get("id"):
+                            continue
+                        gid = str(raw_g["id"]).strip()
+                        if not gid or gid in self._groups:
+                            continue
+                        seen_aids = set()
+                        members = []
+                        for m in raw_g.get("members") or []:
+                            if not isinstance(m, dict):
+                                continue
+                            maid = str(m.get("account_id") or "").strip()
+                            msid = str(m.get("session_id") or "").strip()
+                            if not maid or not msid or maid not in self._accounts or maid in seen_aids:
+                                continue
+                            seen_aids.add(maid)
+                            members.append({
+                                "account_id": maid,
+                                "session_id": msid,
+                                "session_title": str(m.get("session_title") or msid[:8]).strip(),
+                            })
+                        self._groups[gid] = {
+                            "id": gid,
+                            "name": str(raw_g.get("name") or "未命名群聊").strip() or "未命名群聊",
+                            "members": members,
+                        }
+                        self._group_order.append(gid)
+                else:
+                    # First upgrade from pre-groups accounts.json -> auto-migrate active accounts into default group
+                    self._ensure_default_group_locked(migrate_accounts=True)
+                    if self._accounts:
+                        self._save_config()
                 return
             except Exception:
                 pass
@@ -497,6 +562,7 @@ class AccountManager:
                         "session_id": sid,
                         "session_title": "已迁移旁路会话" if sid else "",
                         "pending_rename_title": "",
+                        "pending_renames": {},
                         "active": True,
                         "status": "offline",
                         "status_detail": "",
@@ -505,9 +571,13 @@ class AccountManager:
                     self._accounts[aid] = acc
                     self._order.append(aid)
                 if self._accounts:
+                    self._ensure_default_group_locked(migrate_accounts=True)
                     self._save_config()
+                    return
             except Exception:
                 pass
+
+        self._ensure_default_group_locked(migrate_accounts=False)
 
     def _save_config(self):
         with self._lock:
@@ -521,11 +591,21 @@ class AccountManager:
                         "session_id": self._accounts[aid]["session_id"],
                         "session_title": self._accounts[aid]["session_title"],
                         "pending_rename_title": self._accounts[aid].get("pending_rename_title", ""),
+                        "pending_renames": dict(self._accounts[aid].get("pending_renames") or {}),
                         "active": self._accounts[aid]["active"],
                         "sessions": self._accounts[aid].get("sessions", [])[:50],
                     }
                     for aid in self._order
                     if aid in self._accounts
+                ],
+                "groups": [
+                    {
+                        "id": self._groups[gid]["id"],
+                        "name": self._groups[gid]["name"],
+                        "members": [dict(m) for m in self._groups[gid].get("members", [])],
+                    }
+                    for gid in self._group_order
+                    if gid in self._groups
                 ],
             }
         try:
@@ -538,11 +618,74 @@ class AccountManager:
         except Exception:
             pass
 
+    def _enrich_group_locked(self, grp):
+        enriched_members = []
+        for m in grp.get("members") or []:
+            aid = m.get("account_id", "")
+            sid = m.get("session_id", "")
+            acc = self._accounts.get(aid)
+            if not acc:
+                continue
+            stitle = m.get("session_title") or ""
+            for s in acc.get("sessions") or []:
+                if s.get("session_id") == sid and (s.get("title") or s.get("snippet")):
+                    stitle = s.get("title") or s.get("snippet")
+                    break
+            enriched_members.append({
+                "account_id": aid,
+                "role": acc.get("role") or aid,
+                "status": acc.get("status") or "offline",
+                "session_id": sid,
+                "session_title": stitle or sid[:8],
+            })
+        return {
+            "id": grp["id"],
+            "name": grp["name"],
+            "members": enriched_members,
+        }
+
     def snapshot(self):
         with self._lock:
             items = [dict(self._accounts[aid]) for aid in self._order if aid in self._accounts]
+            groups = [self._enrich_group_locked(self._groups[gid]) for gid in self._group_order if gid in self._groups]
             login = dict(self._login_state)
-        return {"accounts": items, "login": login}
+        return {"accounts": items, "groups": groups, "login": login}
+
+    def list_groups(self):
+        with self._lock:
+            return [self._enrich_group_locked(self._groups[gid]) for gid in self._group_order if gid in self._groups]
+
+    def get_group_copy(self, group_id):
+        with self._lock:
+            grp = self._groups.get(group_id)
+            return self._enrich_group_locked(grp) if grp else None
+
+    def get_group_members_runtime(self, group_id):
+        """Return runtime routing list for orchestrate(): [{account_id, role, session_id, session_title, online}]."""
+        with self._lock:
+            grp = self._groups.get(group_id)
+            if not grp:
+                return None
+            online_map = {}
+            if hasattr(self.room, "online_roles"):
+                online_map = {r.lower(): r for r in self.room.online_roles()}
+            out = []
+            for m in grp.get("members") or []:
+                aid = m["account_id"]
+                acc = self._accounts.get(aid)
+                if not acc:
+                    continue
+                role = (acc.get("role") or aid).strip()
+                canon = online_map.get(role.lower(), role)
+                is_on = (role.lower() in online_map) and (acc.get("status") == "online")
+                out.append({
+                    "account_id": aid,
+                    "role": canon,
+                    "session_id": m["session_id"],
+                    "session_title": m.get("session_title") or m["session_id"][:8],
+                    "online": is_on,
+                })
+            return out
 
     def _broadcast(self):
         if hasattr(self.room, "broadcast_accounts"):
@@ -562,10 +705,27 @@ class AccountManager:
             acc["status_detail"] = detail
         self._broadcast()
 
-    def _clear_pending_rename(self, account_id):
+    def _get_pending_rename(self, account_id, session_id):
         with self._lock:
             acc = self._accounts.get(account_id)
-            if acc:
+            if not acc:
+                return ""
+            pr = acc.get("pending_renames") or {}
+            if session_id and session_id in pr:
+                return str(pr[session_id] or "").strip()
+            if session_id and session_id == acc.get("session_id"):
+                return str(acc.get("pending_rename_title") or "").strip()
+            return ""
+
+    def _clear_pending_rename(self, account_id, session_id=""):
+        with self._lock:
+            acc = self._accounts.get(account_id)
+            if not acc:
+                return
+            pr = acc.get("pending_renames")
+            if isinstance(pr, dict) and session_id:
+                pr.pop(session_id, None)
+            if not session_id or session_id == acc.get("session_id"):
                 acc["pending_rename_title"] = ""
         self._save_config()
 
@@ -848,6 +1008,7 @@ class AccountManager:
                         "session_id": "",
                         "session_title": "",
                         "pending_rename_title": "",
+                        "pending_renames": {},
                         "active": True,
                         "status": "connecting",
                         "status_detail": "正在后台无头上线…",
@@ -946,6 +1107,9 @@ class AccountManager:
             acc["session_id"] = sid
             acc["session_title"] = clean_title
             acc["pending_rename_title"] = clean_title
+            pr = acc.setdefault("pending_renames", {})
+            if isinstance(pr, dict):
+                pr[sid] = clean_title
             acc["sessions"] = [entry] + [s for s in acc.get("sessions", []) if s.get("session_id") != sid]
         self._save_config()
         if worker is not None:
@@ -1002,6 +1166,8 @@ class AccountManager:
             acc = self._accounts.pop(account_id, None)
             if account_id in self._order:
                 self._order.remove(account_id)
+            for grp in self._groups.values():
+                grp["members"] = [m for m in grp.get("members", []) if m.get("account_id") != account_id]
         if not acc:
             return {"ok": False, "error": "account not found"}
         self._save_config()
@@ -1015,3 +1181,165 @@ class AccountManager:
                 shutil.rmtree(pdir_res, ignore_errors=True)
         self._broadcast()
         return {"ok": True}
+
+    # --- Group Chat Management (each group has unique account_id constraint) ---
+
+    def create_group(self, name=""):
+        clean = str(name or "").strip()
+        with self._lock:
+            if not clean:
+                clean = f"群聊 {len(self._group_order) + 1}"
+            gid = f"grp_{uuid.uuid4().hex[:8]}"
+            self._groups[gid] = {
+                "id": gid,
+                "name": clean,
+                "members": [],
+            }
+            self._group_order.append(gid)
+            grp_copy = self._enrich_group_locked(self._groups[gid])
+        self._save_config()
+        self._broadcast()
+        return {"ok": True, "group": grp_copy}
+
+    def rename_group(self, group_id, name):
+        gid = str(group_id or "").strip()
+        clean = str(name or "").strip()
+        if not gid:
+            return {"ok": False, "error": "group_id required"}
+        if not clean:
+            return {"ok": False, "error": "群聊名称不能为空"}
+        with self._lock:
+            grp = self._groups.get(gid)
+            if not grp:
+                return {"ok": False, "error": "群聊不存在"}
+            grp["name"] = clean
+            grp_copy = self._enrich_group_locked(grp)
+        self._save_config()
+        self._broadcast()
+        return {"ok": True, "group": grp_copy}
+
+    def delete_group(self, group_id):
+        gid = str(group_id or "").strip()
+        if not gid:
+            return {"ok": False, "error": "group_id required"}
+        with self._lock:
+            grp = self._groups.pop(gid, None)
+            if gid in self._group_order:
+                self._group_order.remove(gid)
+        if not grp:
+            return {"ok": False, "error": "群聊不存在"}
+        if hasattr(self.room, "cancel_group"):
+            self.room.cancel_group(gid)
+        if hasattr(self.room, "delete_group_history"):
+            self.room.delete_group_history(gid)
+        self._save_config()
+        self._broadcast()
+        return {"ok": True}
+
+    def add_group_member(self, group_id, account_id, session_id="", title=""):
+        gid = str(group_id or "").strip()
+        aid = str(account_id or "").strip()
+        sid = str(session_id or "").strip()
+        if not gid or not aid:
+            return {"ok": False, "error": "group_id 与 account_id 不能为空"}
+        with self._lock:
+            grp = self._groups.get(gid)
+            if not grp:
+                return {"ok": False, "error": "群聊不存在"}
+            acc = self._accounts.get(aid)
+            if not acc:
+                return {"ok": False, "error": "账号不存在于号池中"}
+            # Hard constraint: prohibit adding multiple sessions of the same account to one group
+            if any(m.get("account_id") == aid for m in grp.get("members", [])):
+                return {
+                    "ok": False,
+                    "error": f"账号 @{acc.get('role') or aid} 已在该群聊中，禁止添加同一账号的不同会话",
+                }
+            if not sid:
+                # Fall back to account's default writable session
+                for s in acc.get("sessions") or []:
+                    if s.get("session_id") == acc.get("session_id") and s.get("can_send_messages", True):
+                        sid = s["session_id"]
+                        break
+                if not sid:
+                    for s in acc.get("sessions") or []:
+                        if s.get("can_send_messages", True) and s.get("session_id"):
+                            sid = s["session_id"]
+                            break
+                if not sid:
+                    sid = str(acc.get("session_id") or "").strip()
+            if not sid:
+                return {"ok": False, "error": "请先为该账号选择或创建一个可发送消息的会话"}
+            found_title = str(title or "").strip()
+            for s in acc.get("sessions") or []:
+                if s.get("session_id") == sid:
+                    if s.get("can_send_messages") is False:
+                        return {"ok": False, "error": "该会话为只读会话（无法发送消息），请选择其他会话"}
+                    if not found_title:
+                        found_title = s.get("title") or s.get("snippet") or sid[:8]
+                    break
+            grp["members"].append({
+                "account_id": aid,
+                "session_id": sid,
+                "session_title": found_title or sid[:8],
+            })
+            grp_copy = self._enrich_group_locked(grp)
+            worker = self._workers.get(aid)
+        self._save_config()
+        if worker is not None:
+            threading.Thread(target=worker.ensure_subscribed, args=(sid,), daemon=True).start()
+            worker.sync_room_registration()
+        self._broadcast()
+        return {"ok": True, "group": grp_copy}
+
+    def update_group_member(self, group_id, account_id, session_id, title=""):
+        gid = str(group_id or "").strip()
+        aid = str(account_id or "").strip()
+        sid = str(session_id or "").strip()
+        if not gid or not aid or not sid:
+            return {"ok": False, "error": "group_id、account_id 与 session_id 不能为空"}
+        with self._lock:
+            grp = self._groups.get(gid)
+            if not grp:
+                return {"ok": False, "error": "群聊不存在"}
+            acc = self._accounts.get(aid)
+            if not acc:
+                return {"ok": False, "error": "账号不存在于号池中"}
+            target = next((m for m in grp.get("members", []) if m.get("account_id") == aid), None)
+            if target is None:
+                return {"ok": False, "error": "该账号不在当前群聊中"}
+            found_title = str(title or "").strip()
+            for s in acc.get("sessions") or []:
+                if s.get("session_id") == sid:
+                    if s.get("can_send_messages") is False:
+                        return {"ok": False, "error": "该会话为只读会话（无法发送消息），请选择其他会话"}
+                    if not found_title:
+                        found_title = s.get("title") or s.get("snippet") or sid[:8]
+                    break
+            target["session_id"] = sid
+            target["session_title"] = found_title or sid[:8]
+            grp_copy = self._enrich_group_locked(grp)
+            worker = self._workers.get(aid)
+        self._save_config()
+        if worker is not None:
+            threading.Thread(target=worker.ensure_subscribed, args=(sid,), daemon=True).start()
+        self._broadcast()
+        return {"ok": True, "group": grp_copy}
+
+    def remove_group_member(self, group_id, account_id):
+        gid = str(group_id or "").strip()
+        aid = str(account_id or "").strip()
+        if not gid or not aid:
+            return {"ok": False, "error": "group_id 与 account_id 不能为空"}
+        with self._lock:
+            grp = self._groups.get(gid)
+            if not grp:
+                return {"ok": False, "error": "群聊不存在"}
+            before = len(grp.get("members", []))
+            grp["members"] = [m for m in grp.get("members", []) if m.get("account_id") != aid]
+            if len(grp["members"]) == before:
+                return {"ok": False, "error": "该账号不在当前群聊中"}
+            grp_copy = self._enrich_group_locked(grp)
+        self._save_config()
+        self._broadcast()
+        return {"ok": True, "group": grp_copy}

@@ -765,6 +765,18 @@ def main():
                     with urllib.request.urlopen(r, timeout=5) as resp:
                         return json.loads(resp.read())
 
+                def raw_req22(method, path, body=None):
+                    data = json.dumps(body).encode() if body is not None else None
+                    r = urllib.request.Request(
+                        b22 + path, data=data, method=method,
+                        headers={"Content-Type": "application/json"},
+                    )
+                    try:
+                        with urllib.request.urlopen(r, timeout=5) as resp:
+                            return resp.status, resp.read().decode("utf-8", "replace")
+                    except urllib.error.HTTPError as e:
+                        return e.code, e.read().decode("utf-8", "replace")
+
                 for _ in range(40):
                     try:
                         snap22 = req22("GET", "/accounts")
@@ -797,10 +809,67 @@ def main():
                 rn22 = req22("POST", "/accounts/rename", {"account_id": aid, "role": "April_New"})
                 assert rn22["ok"] is True and rn22["account"]["role"] == "April_New"
 
-                # Remove account
+                # 23) Multi-group management + hard constraint: prohibit duplicate account_id in one group!
+                g_init = req22("GET", "/groups")["groups"]
+                assert len(g_init) == 1 and g_init[0]["id"] == "default", g_init
+
+                # Create a second group
+                cg = req22("POST", "/groups/create", {"name": "闺蜜小群"})
+                assert cg["ok"] is True and cg["group"]["name"] == "闺蜜小群", cg
+                g2_id = cg["group"]["id"]
+
+                # Rename the second group
+                rg = req22("POST", "/groups/rename", {"group_id": g2_id, "name": "深夜小群"})
+                assert rg["ok"] is True and rg["group"]["name"] == "深夜小群", rg
+
+                # Add account's session #1 to group 2 -> succeeds
+                add1 = req22("POST", "/groups/members/add", {
+                    "group_id": g2_id,
+                    "account_id": aid,
+                    "session_id": "11111111-2222-3333-4444-555555555555",
+                    "title": "会话一",
+                })
+                assert add1["ok"] is True and len(add1["group"]["members"]) == 1, add1
+
+                # Attempt to add a DIFFERENT session of the SAME account into the SAME group -> MUST return 400!
+                dup_code, dup_body = raw_req22("POST", "/groups/members/add", {
+                    "group_id": g2_id,
+                    "account_id": aid,
+                    "session_id": new_sid,
+                    "title": "会话二",
+                })
+                assert dup_code == 400 and "禁止添加同一账号" in dup_body, (dup_code, dup_body)
+
+                # Same account CAN join a DIFFERENT group (default) with its other session (new_sid)!
+                rm_def = req22("POST", "/groups/members/remove", {"group_id": "default", "account_id": aid})
+                assert rm_def["ok"] is True
+                add_def = req22("POST", "/groups/members/add", {
+                    "group_id": "default",
+                    "account_id": aid,
+                    "session_id": new_sid,
+                    "title": "新群聊房间",
+                })
+                assert add_def["ok"] is True and add_def["group"]["members"][0]["session_id"] == new_sid, add_def
+
+                # Update member's session in place in group 2 -> succeeds
+                upd = req22("POST", "/groups/members/update", {
+                    "group_id": g2_id,
+                    "account_id": aid,
+                    "session_id": new_sid,
+                })
+                assert upd["ok"] is True and upd["group"]["members"][0]["session_id"] == new_sid, upd
+
+                # Remove account from pool -> MUST cascade-remove from ALL groups!
                 rm22 = req22("POST", "/accounts/remove", {"account_id": aid})
                 assert rm22["ok"] is True
                 assert req22("GET", "/accounts")["accounts"] == []
+                g_after_rm = req22("GET", "/groups")["groups"]
+                assert all(len(g["members"]) == 0 for g in g_after_rm), g_after_rm
+
+                # Delete group 2 -> succeeds
+                dg = req22("POST", "/groups/delete", {"group_id": g2_id})
+                assert dg["ok"] is True
+                assert [g["id"] for g in req22("GET", "/groups")["groups"]] == ["default"]
             finally:
                 p22.terminate()
                 try:
@@ -808,13 +877,13 @@ def main():
                 except Exception:
                     p22.kill()
 
-        print("ALL 22 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+        print("ALL 23 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
               "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, "
               "refresh/disconnect abort, persistent history+reset, manual /cancel, glued/raw handoff, "
               "lite state + video/mp4 mime, active-liveness watchdog + targeted cancel, "
               "inline prose [GROUPAI_HANDOFF] safe, media Range 206/416, security (405/XSS/SSRF/400), "
               "email/bold/prose-key parsing, role case canonicalization, RFC6455 WS framing, "
-              "AccountManager & /accounts/* session APIs")
+              "AccountManager & /accounts/* session APIs, Multi-group & unique-account-per-group enforcement")
     finally:
         for b in bots.values():
             b.stop_flag = True

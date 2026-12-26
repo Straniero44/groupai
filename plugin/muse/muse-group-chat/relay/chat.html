@@ -1,475 +1,641 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>多人群聊</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Muse 多人群聊</title>
 <style>
   :root {
-    --bg: #0d1017;
-    --surface: #151923;
-    --surface-2: #1c2230;
+    --bg: #0e1116;
+    --sidebar: #12161e;
+    --surface: #161b24;
+    --surface-2: #1c222e;
+    --surface-3: #232b3a;
     --border: rgba(255, 255, 255, 0.08);
-    --text: #eef1f7;
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #e6ebf5;
     --muted: #8b95a7;
     --accent: #3b82f6;
     --accent-hover: #2563eb;
-    --user-bg: #2457c5;
-    --green: #22c55e;
-    --green-soft: rgba(34, 197, 94, 0.14);
-    --amber: #f59e0b;
-    --red: #ef4444;
+    --accent-soft: rgba(59, 130, 246, 0.15);
+    --online: #22c55e;
+    --warn: #f59e0b;
+    --danger: #ef4444;
   }
   * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; }
-  body {
-    font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+  html, body {
+    height: 100%;
+    margin: 0;
     background: var(--bg);
     color: var(--text);
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    overflow: hidden;
+  }
+  .app-shell {
+    display: flex;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  /* Left Sidebar */
+  .sidebar {
+    width: 244px;
+    flex-shrink: 0;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
     overflow: hidden;
   }
-
-  /* Header */
-  header {
-    padding: 12px 18px;
-    background: var(--surface);
+  .sb-brand {
+    padding: 14px 16px 12px;
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-    user-select: none;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 15px;
-    font-weight: 700;
-    letter-spacing: 0.2px;
+    gap: 9px;
   }
   .conn-dot {
     width: 9px;
     height: 9px;
     border-radius: 50%;
-    background: var(--amber);
+    background: var(--muted);
+    flex-shrink: 0;
     transition: background .2s, box-shadow .2s;
   }
-  .conn-dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(34, 197, 94, 0.65); }
-  .conn-dot.err { background: var(--red); box-shadow: 0 0 8px rgba(239, 68, 68, 0.65); }
-  .summary {
-    font-size: 12px;
+  .conn-dot.ok { background: var(--online); box-shadow: 0 0 8px rgba(34, 197, 94, 0.6); }
+  .conn-dot.err { background: var(--danger); box-shadow: 0 0 8px rgba(239, 68, 68, 0.55); }
+  .sb-brand-title {
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: 0.2px;
+  }
+  .sb-brand-sub {
+    font-size: 11px;
     color: var(--muted);
-    padding: 3px 9px;
+    margin-left: auto;
+  }
+
+  .sb-nav {
+    padding: 10px 10px 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    padding: 9px 12px;
+    border-radius: 10px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    text-align: left;
+    transition: all .14s;
+  }
+  .nav-item:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text);
+  }
+  .nav-item.active {
+    background: var(--accent-soft);
+    border-color: rgba(59, 130, 246, 0.35);
+    color: #dbeafe;
+  }
+  .nav-item .nav-ico {
+    font-size: 15px;
+    width: 18px;
+    text-align: center;
+  }
+  .nav-badge {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 7px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.04);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--muted);
+  }
+  .nav-item.active .nav-badge {
+    background: rgba(59, 130, 246, 0.32);
+    color: #dbeafe;
+  }
+
+  .sb-divider {
+    height: 1px;
+    background: var(--border);
+    margin: 8px 14px;
+  }
+  .sb-sec-head {
+    padding: 4px 14px 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: 0.3px;
+  }
+  .sb-add-btn {
     border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text);
+    border-radius: 7px;
+    padding: 2px 8px;
+    font-size: 11.5px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all .14s;
   }
-  .summary.has-online {
-    color: #86efac;
-    background: var(--green-soft);
-    border-color: rgba(34, 197, 94, 0.35);
+  .sb-add-btn:hover {
+    background: var(--accent-soft);
+    border-color: rgba(59, 130, 246, 0.45);
+    color: #dbeafe;
   }
-  #bots {
+
+  .sb-groups {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .sb-groups::-webkit-scrollbar { width: 5px; }
+  .sb-groups::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 4px; }
+  .sb-group-item {
     display: flex;
     align-items: center;
     gap: 8px;
+    width: 100%;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    padding: 8px 10px;
+    border-radius: 9px;
+    font-size: 13px;
+    cursor: pointer;
+    font-family: inherit;
+    text-align: left;
+    transition: all .14s;
+  }
+  .sb-group-item:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text);
+  }
+  .sb-group-item.active {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: var(--border-strong);
+    color: #fff;
+    font-weight: 600;
+  }
+  .sb-group-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sb-group-busy {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: pulse 1.1s infinite;
+    flex-shrink: 0;
+  }
+  .sb-group-cnt {
+    font-size: 11px;
+    color: var(--muted);
+    background: rgba(255,255,255,0.06);
+    padding: 1px 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+  .sb-empty-groups {
+    font-size: 12px;
+    color: var(--muted);
+    padding: 10px 8px;
+    text-align: center;
+  }
+  .sb-footer {
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    font-size: 11.5px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* Main Workspace */
+  .main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg);
+  }
+  .view {
+    display: none;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+  }
+  .view.active { display: flex; }
+
+  /* Shared Header Bar */
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 18px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    min-height: 54px;
     flex-wrap: wrap;
+  }
+  .topbar-title {
+    font-size: 15px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .topbar-sub {
+    font-size: 12px;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.05);
+    padding: 2px 9px;
+    border-radius: 999px;
+  }
+  .topbar-spacer { flex: 1; }
+  .btn {
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: inherit;
+    white-space: nowrap;
+    transition: all .14s;
+  }
+  .btn:hover { background: rgba(255, 255, 255, 0.11); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn.primary {
+    background: var(--accent);
+    border-color: transparent;
+    color: #fff;
+    font-weight: 600;
+  }
+  .btn.primary:hover { background: var(--accent-hover); }
+  .btn.active {
+    background: var(--accent-soft);
+    border-color: rgba(59, 130, 246, 0.45);
+    color: #dbeafe;
+  }
+  .btn.danger {
+    color: #fca5a5;
+    border-color: rgba(239, 68, 68, 0.25);
+  }
+  .btn.danger:hover {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(239, 68, 68, 0.5);
+    color: #fecaca;
+  }
+  .btn.warn {
+    color: #fcd34d;
+    border-color: rgba(245, 158, 11, 0.35);
+    background: rgba(245, 158, 11, 0.1);
+  }
+  .btn.sm {
+    padding: 4px 9px;
+    font-size: 12px;
+    border-radius: 7px;
+  }
+  .btn.xs {
+    padding: 2px 7px;
+    font-size: 11.5px;
+    border-radius: 6px;
+  }
+
+  /* Login / Info Banner */
+  .banner {
+    display: none;
+    align-items: center;
+    gap: 10px;
+    margin: 12px 18px 0;
+    padding: 9px 14px;
+    border-radius: 10px;
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.34);
+    font-size: 12.5px;
+    color: #dbeafe;
+  }
+  .banner.show { display: flex; }
+  .banner.err {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.35);
+    color: #fecaca;
+  }
+  .banner-msg { flex: 1; }
+
+  /* Pool View */
+  .pool-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px 18px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .pool-body::-webkit-scrollbar { width: 7px; }
+  .pool-body::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 4px; }
+
+  .pool-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .pool-card-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .color-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    cursor: pointer;
+    border: 1.5px solid rgba(255,255,255,0.45);
+    transition: transform .12s;
+  }
+  .color-dot:hover { transform: scale(1.22); }
+  .pool-role {
+    font-weight: 700;
+    font-size: 14.5px;
+    cursor: pointer;
+  }
+  .badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.07);
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .badge.online { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+  .badge.connecting { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+  .badge.expired, .badge.error { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+  .badge.readonly { background: rgba(245, 158, 11, 0.14); color: #fcd34d; }
+  .badge.in-group { background: rgba(139, 92, 246, 0.18); color: #ddd6fe; }
+
+  .pool-ops {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     margin-left: auto;
+    flex-wrap: wrap;
+  }
+  .pool-sessions-wrap {
+    padding: 10px 14px 12px;
+  }
+  .pool-sessions-title {
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .session-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .session-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    font-size: 12.5px;
+  }
+  .session-row.readonly { opacity: 0.62; }
+  .session-title {
+    font-weight: 500;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 320px;
+  }
+  .session-id {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .session-tags {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: auto;
+    flex-wrap: wrap;
+  }
+
+  /* Chat View: Member Chips + Drawer */
+  #groupChips {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+    flex: 1;
+    min-width: 140px;
   }
   .chip {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.03);
-    color: var(--muted);
+    padding: 4px 10px;
     border-radius: 999px;
-    padding: 5px 12px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--muted);
+    font-size: 12px;
     cursor: pointer;
-    font-size: 12.5px;
     font-family: inherit;
-    transition: all .15s ease;
-  }
-  .chip:hover {
-    background: rgba(255, 255, 255, 0.09);
-    transform: translateY(-1px);
+    transition: all .14s;
   }
   .chip .dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
     background: #556070;
-    flex-shrink: 0;
   }
-  .chip .state-tag {
-    font-size: 11px;
-    opacity: 0.78;
-  }
-  .chip .color-dot {
-    width: 11px;
-    height: 11px;
-    border-radius: 50%;
-    border: 1.5px solid rgba(255, 255, 255, 0.45);
-    flex-shrink: 0;
-    cursor: pointer;
-    transition: transform .12s ease, border-color .12s ease;
-  }
-  .chip .color-dot:hover {
-    transform: scale(1.25);
-    border-color: #fff;
-  }
-  #colorPopover {
-    position: fixed;
-    display: none;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px;
-    background: #1b2232;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 12px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-    z-index: 10000;
-    width: 214px;
-  }
-  #colorPopover.open { display: flex; }
-  #colorPopover .cp-title {
-    font-size: 12px;
-    color: var(--text);
-    font-weight: 600;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-  #colorPopover .cp-swatches {
-    display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    gap: 7px;
-  }
-  #colorPopover .cp-swatch {
-    width: 24px;
-    height: 24px;
-    border-radius: 50%;
-    border: 2px solid transparent;
-    cursor: pointer;
-    padding: 0;
-    transition: transform .12s ease, border-color .12s ease;
-  }
-  #colorPopover .cp-swatch:hover { transform: scale(1.14); border-color: rgba(255,255,255,0.7); }
-  #colorPopover .cp-swatch.active { border-color: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,0.22); }
-  #colorPopover .cp-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  #colorPopover .cp-custom-label {
-    flex: 1;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    font-size: 12px;
-    color: var(--text);
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 5px 8px;
-    cursor: pointer;
-  }
-  #colorPopover .cp-custom-label:hover { background: rgba(255, 255, 255, 0.12); }
-  #colorPopover .cp-custom-input {
-    width: 18px;
-    height: 18px;
-    border: 0;
-    padding: 0;
-    background: transparent;
-    cursor: pointer;
-  }
-  #colorPopover .cp-reset {
-    font-size: 12px;
-    color: var(--muted);
-    background: transparent;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 5px 8px;
-    cursor: pointer;
-    font-family: inherit;
-  }
-  #colorPopover .cp-reset:hover { color: var(--text); background: rgba(255,255,255,0.08); }
   .chip.on {
-    color: #f0fdf4;
-    background: var(--green-soft);
-    border-color: rgba(34, 197, 94, 0.45);
-  }
-  .chip.on .dot {
-    background: var(--green);
-    box-shadow: 0 0 7px rgba(34, 197, 94, 0.85);
-  }
-  .chip.on .state-tag { color: #86efac; }
-  .chip.busy {
-    color: #eff6ff;
-    background: rgba(59, 130, 246, 0.22);
-    border-color: rgba(96, 165, 250, 0.7);
-  }
-  .chip.busy .dot {
-    background: #60a5fa;
-    box-shadow: 0 0 8px rgba(96, 165, 250, 0.9);
-    animation: pulse 1.1s infinite;
-  }
-  .chip.busy .state-tag { color: #93c5fd; font-weight: 600; }
-  .empty-bots {
-    font-size: 12px;
-    color: var(--amber);
-    opacity: 0.9;
-  }
-  .reset-btn {
-    border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--muted);
-    border-radius: 999px;
-    padding: 5px 11px;
-    font-size: 12px;
-    cursor: pointer;
-    font-family: inherit;
-    transition: all .15s ease;
-  }
-  .reset-btn:hover {
-    color: #fecaca;
-    border-color: rgba(239, 68, 68, 0.5);
-    background: rgba(239, 68, 68, 0.14);
-  }
-  .hdr-btn {
-    border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.05);
     color: var(--text);
-    border-radius: 999px;
-    padding: 5px 12px;
-    font-size: 12px;
-    cursor: pointer;
-    font-family: inherit;
-    transition: all .15s ease;
+    background: rgba(34, 197, 94, 0.11);
+    border-color: rgba(34, 197, 94, 0.34);
   }
-  .hdr-btn:hover { background: rgba(255, 255, 255, 0.12); }
-  .hdr-btn.primary {
+  .chip.on .dot { background: var(--online); box-shadow: 0 0 6px rgba(34, 197, 94, 0.65); }
+  .chip.busy {
+    color: #fff;
     background: rgba(59, 130, 246, 0.22);
-    border-color: rgba(96, 165, 250, 0.55);
-    color: #dbeafe;
-    font-weight: 600;
+    border-color: rgba(59, 130, 246, 0.6);
   }
-  .hdr-btn.primary:hover { background: rgba(59, 130, 246, 0.36); color: #fff; }
-  .hdr-btn.active {
-    background: rgba(59, 130, 246, 0.18);
-    border-color: rgba(96, 165, 250, 0.5);
-    color: #bfdbfe;
-  }
+  .chip.busy .dot { background: #60a5fa; animation: pulse 1s infinite; }
+  .chip:hover { background: rgba(255, 255, 255, 0.1); }
+  .chip .state-tag { font-size: 10.5px; opacity: 0.78; }
 
-  /* Account & Session Drawer */
-  #acctPanel {
+  .member-drawer {
     display: none;
     flex-direction: column;
     gap: 10px;
-    padding: 12px 18px;
-    background: #111622;
+    padding: 12px 18px 14px;
+    background: #131822;
     border-bottom: 1px solid var(--border);
-    max-height: 44vh;
+    max-height: 46vh;
     overflow-y: auto;
   }
-  #acctPanel.open { display: flex; }
-  .acct-banner {
-    display: none;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 12px;
-    border-radius: 10px;
-    background: rgba(59, 130, 246, 0.14);
-    border: 1px solid rgba(96, 165, 250, 0.35);
-    color: #dbeafe;
+  .member-drawer.open { display: flex; }
+  .md-title {
     font-size: 12.5px;
-  }
-  .acct-banner.show { display: flex; }
-  .acct-banner.err {
-    background: rgba(239, 68, 68, 0.14);
-    border-color: rgba(239, 68, 68, 0.45);
-    color: #fecaca;
-  }
-  .acct-banner .ab-msg { flex: 1; }
-  .acct-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .acct-empty {
+    font-weight: 600;
+    color: var(--text);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 10px 14px;
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px dashed rgba(255, 255, 255, 0.14);
-    font-size: 12.5px;
-    color: var(--muted);
   }
-  .acct-card {
+  .md-hint {
+    font-size: 11.5px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .member-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .member-row {
     display: flex;
     align-items: center;
     gap: 10px;
-    flex-wrap: wrap;
-    padding: 8px 12px;
-    border-radius: 10px;
+    padding: 8px 11px;
+    border-radius: 9px;
     background: var(--surface-2);
     border: 1px solid var(--border);
+    flex-wrap: wrap;
   }
-  .acct-join {
+  .member-name {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    color: var(--muted);
-    cursor: pointer;
-    user-select: none;
-  }
-  .acct-join input { accent-color: var(--accent); cursor: pointer; }
-  .acct-name {
-    font-size: 13px;
+    gap: 7px;
     font-weight: 600;
-    color: var(--text);
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+    font-size: 13px;
+    min-width: 130px;
   }
-  .acct-badge {
-    font-size: 11px;
-    padding: 2px 7px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    color: var(--muted);
-    background: rgba(255, 255, 255, 0.04);
-  }
-  .acct-badge.online { color: #86efac; border-color: rgba(34, 197, 94, 0.4); background: var(--green-soft); }
-  .acct-badge.connecting { color: #93c5fd; border-color: rgba(59, 130, 246, 0.45); background: rgba(59, 130, 246, 0.14); }
-  .acct-badge.expired, .acct-badge.error { color: #fecaca; border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.14); }
-  .acct-session-select {
-    flex: 1;
-    min-width: 190px;
-    max-width: 360px;
-    background: #101521;
+  .select {
+    background: var(--surface);
     color: var(--text);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 1px solid var(--border-strong);
     border-radius: 8px;
-    padding: 5px 8px;
+    padding: 5px 10px;
     font-size: 12.5px;
     font-family: inherit;
     outline: none;
   }
-  .acct-session-select:focus { border-color: var(--accent); }
-  .acct-ops {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    margin-left: auto;
-  }
-  .mini-btn {
-    border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--muted);
-    border-radius: 7px;
-    padding: 4px 8px;
-    font-size: 11.5px;
-    cursor: pointer;
-    font-family: inherit;
-  }
-  .mini-btn:hover { background: rgba(255, 255, 255, 0.11); color: var(--text); }
-  .mini-btn.warn { color: #fde68a; border-color: rgba(245, 158, 11, 0.4); }
-  .mini-btn.danger:hover { color: #fecaca; border-color: rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.15); }
+  .select:focus { border-color: var(--accent); }
+  .member-row .select { flex: 1; min-width: 210px; max-width: 380px; }
 
-  /* Live agent activity bar */
-  #liveBar {
+  .add-member-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 11px;
+    border-radius: 9px;
+    background: rgba(59, 130, 246, 0.07);
+    border: 1px dashed rgba(59, 130, 246, 0.35);
+    flex-wrap: wrap;
+  }
+  .add-member-bar .select { min-width: 170px; }
+  .add-member-bar .select.sess-sel { flex: 1; min-width: 200px; }
+  .inline-err {
     display: none;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 18px;
-    background: rgba(59, 130, 246, 0.12);
-    border-top: 1px solid rgba(59, 130, 246, 0.28);
-    color: #bfdbfe;
-    font-size: 12.5px;
-    user-select: none;
-  }
-  #liveBar.active { display: flex; }
-  #liveBar .pulse {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #60a5fa;
-    box-shadow: 0 0 8px rgba(96, 165, 250, 0.85);
-    animation: pulse 1.1s infinite;
-    flex-shrink: 0;
-  }
-  #liveBar .live-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #liveBar .live-elapsed { color: #93c5fd; font-variant-numeric: tabular-nums; font-size: 12px; }
-  .cancel-btn {
-    border: 1px solid rgba(239, 68, 68, 0.55);
-    background: rgba(239, 68, 68, 0.2);
-    color: #fecaca;
-    border-radius: 8px;
-    padding: 4px 11px;
     font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    font-family: inherit;
-    flex-shrink: 0;
-    transition: all .15s ease;
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    padding: 6px 10px;
+    border-radius: 8px;
   }
-  .cancel-btn:hover {
-    background: rgba(239, 68, 68, 0.38);
-    color: #fff;
-  }
+  .inline-err.show { display: block; }
 
-  /* Timeline */
+  /* Messages Timeline */
   #msgs {
     flex: 1;
     overflow-y: auto;
-    padding: 18px 20px 24px;
+    padding: 18px 20px 14px;
     display: flex;
     flex-direction: column;
     gap: 14px;
   }
   #msgs::-webkit-scrollbar { width: 7px; }
-  #msgs::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.14);
-    border-radius: 999px;
-  }
-  .empty-hint {
+  #msgs::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 4px; }
+
+  .empty-state {
     margin: auto;
     text-align: center;
     color: var(--muted);
-    max-width: 420px;
-    line-height: 1.7;
-    font-size: 13.5px;
+    max-width: 440px;
+    padding: 26px 24px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px dashed var(--border);
+    font-size: 13px;
   }
-  .empty-hint b { color: var(--text); font-size: 15px; display: block; margin-bottom: 6px; }
+  .empty-state b {
+    color: var(--text);
+    font-size: 15px;
+    display: block;
+    margin-bottom: 8px;
+  }
+  .empty-state .es-actions {
+    margin-top: 14px;
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+  }
 
   .row {
     display: flex;
     gap: 10px;
-    max-width: 84%;
-    animation: fadeIn .16s ease;
+    max-width: 85%;
+    animation: fadeIn .15s ease;
   }
   @keyframes fadeIn {
     from { opacity: 0; transform: translateY(4px); }
     to { opacity: 1; transform: translateY(0); }
   }
-  .row.user {
-    align-self: flex-end;
-    flex-direction: row-reverse;
-  }
+  .row.user { align-self: flex-end; flex-direction: row-reverse; }
   .row.agent { align-self: flex-start; }
-  .row.system {
-    align-self: center;
-    max-width: 92%;
-  }
+  .row.system { align-self: center; max-width: 92%; }
 
   .avatar {
     width: 34px;
@@ -485,15 +651,10 @@
     margin-top: 2px;
     box-shadow: 0 2px 8px rgba(0,0,0,0.28);
     cursor: pointer;
-    transition: transform .12s ease;
+    transition: transform .12s;
   }
   .avatar:hover { transform: scale(1.08); }
-  .bubble-wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-  }
+  .bubble-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .row.user .bubble-wrap { align-items: flex-end; }
   .meta {
     display: flex;
@@ -513,12 +674,12 @@
     font-size: 14px;
     white-space: pre-wrap;
     word-break: break-word;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+    box-shadow: 0 2px 10px rgba(0,0,0,0.22);
   }
   .row.agent .bubble { border-top-left-radius: 4px; }
   .row.user .bubble {
     background: linear-gradient(135deg, #2b63dc, #1e4bb5);
-    border-color: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255,255,255,0.12);
     border-top-right-radius: 4px;
     color: #fff;
   }
@@ -528,7 +689,7 @@
     gap: 7px;
     font-size: 12px;
     color: var(--muted);
-    background: rgba(255, 255, 255, 0.04);
+    background: rgba(255,255,255,0.04);
     border: 1px solid var(--border);
     padding: 4px 12px;
     border-radius: 999px;
@@ -545,12 +706,7 @@
     50% { opacity: 0.35; transform: scale(0.75); }
   }
 
-  .media-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin-top: 6px;
-  }
+  .media-list { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
   .media-img {
     max-width: 360px;
     max-height: 360px;
@@ -560,21 +716,36 @@
     display: block;
     object-fit: cover;
   }
-  audio.media-av, video.media-av {
-    width: 320px;
-    max-width: 100%;
-    border-radius: 8px;
-  }
-  .media-file {
-    color: #93c5fd;
-    font-size: 13px;
-    text-decoration: none;
-  }
+  audio.media-av, video.media-av { width: 320px; max-width: 100%; border-radius: 8px; }
+  .media-file { color: #93c5fd; font-size: 13px; text-decoration: none; }
   .media-file:hover { text-decoration: underline; }
+
+  /* Live Status Bar */
+  #liveBar {
+    display: none;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 18px;
+    background: rgba(59, 130, 246, 0.1);
+    border-top: 1px solid rgba(59, 130, 246, 0.28);
+    font-size: 12.5px;
+    color: #dbeafe;
+  }
+  #liveBar.active { display: flex; }
+  #liveBar .pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #60a5fa;
+    flex-shrink: 0;
+    animation: pulse 1.1s infinite;
+  }
+  #liveText { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #liveElapsed { color: #93c5fd; font-variant-numeric: tabular-nums; font-size: 12px; }
 
   /* Composer */
   footer {
-    padding: 12px 18px 16px;
+    padding: 12px 18px 15px;
     background: var(--surface);
     border-top: 1px solid var(--border);
   }
@@ -588,9 +759,7 @@
     padding: 8px 10px 8px 14px;
     transition: border-color .15s;
   }
-  .composer-box:focus-within {
-    border-color: rgba(59, 130, 246, 0.65);
-  }
+  .composer-box:focus-within { border-color: rgba(59, 130, 246, 0.65); }
   #text {
     flex: 1;
     resize: none;
@@ -603,36 +772,7 @@
     padding: 4px 0;
   }
   #text::placeholder { color: #677285; }
-  .actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .tool-btn {
-    border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--muted);
-    border-radius: 9px;
-    padding: 7px 10px;
-    font-size: 12px;
-    cursor: pointer;
-    font-family: inherit;
-    white-space: nowrap;
-  }
-  .tool-btn:hover { background: rgba(255, 255, 255, 0.1); color: var(--text); }
-  #send {
-    background: var(--accent);
-    color: #fff;
-    border: 0;
-    border-radius: 10px;
-    padding: 8px 18px;
-    font-size: 13.5px;
-    font-weight: 600;
-    cursor: pointer;
-    font-family: inherit;
-    transition: background .15s;
-  }
-  #send:hover { background: var(--accent-hover); }
+  .actions { display: flex; align-items: center; gap: 6px; }
   .hint-bar {
     margin-top: 6px;
     font-size: 11.5px;
@@ -642,11 +782,38 @@
     padding: 0 4px;
   }
 
+  /* Color Picker Popover */
+  #colorPopover {
+    position: fixed;
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+    width: 214px;
+    padding: 12px;
+    border-radius: 12px;
+    background: #1b2230;
+    border: 1px solid rgba(255,255,255,0.14);
+    box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+    z-index: 10000;
+  }
+  #colorPopover.open { display: flex; }
+  .cp-title { font-size: 12px; font-weight: 600; color: var(--text); }
+  .cp-swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 7px; }
+  .cp-swatch {
+    width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent;
+    cursor: pointer; padding: 0; transition: transform .12s;
+  }
+  .cp-swatch:hover { transform: scale(1.14); }
+  .cp-swatch.active { border-color: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,0.28); }
+  .cp-actions { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
+  .cp-custom-label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; }
+  .cp-custom-input { width: 24px; height: 24px; border: 0; background: none; padding: 0; cursor: pointer; }
+
   /* Lightbox */
   #lightbox {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.85);
+    background: rgba(0,0,0,0.86);
     display: none;
     align-items: center;
     justify-content: center;
@@ -655,63 +822,120 @@
     padding: 24px;
   }
   #lightbox.open { display: flex; }
-  #lightbox img {
-    max-width: 94vw;
-    max-height: 92vh;
-    border-radius: 10px;
-    box-shadow: 0 12px 48px rgba(0, 0, 0, 0.6);
-  }
+  #lightbox img { max-width: 94vw; max-height: 92vh; border-radius: 10px; box-shadow: 0 12px 48px rgba(0,0,0,0.6); }
 </style>
 </head>
 <body>
-<header>
-  <div class="brand">
-    <span id="connDot" class="conn-dot" title="中继连接状态"></span>
-    <span>多人群聊</span>
-  </div>
-  <span id="summary" class="summary">连接中…</span>
-  <div id="bots"></div>
-  <button id="acctToggleBtn" class="hdr-btn" title="管理已登录的 Muse 账号与群聊会话">⚙ 账号与会话</button>
-  <button id="loginBtn" class="hdr-btn primary" title="弹出窗口登录新的 Muse 账号">+ 登录账号</button>
-  <button id="resetBtn" class="reset-btn" title="手动清空全部历史对话与缓存媒体">清空历史</button>
-</header>
-
-<section id="acctPanel">
-  <div id="loginBanner" class="acct-banner">
-    <span id="loginBannerMsg" class="ab-msg"></span>
-    <button id="loginCancelBtn" class="mini-btn danger" type="button">取消登录</button>
-  </div>
-  <div id="acctList" class="acct-list"></div>
-</section>
-
-<div id="msgs">
-  <div id="emptyHint" class="empty-hint">
-    <b>准备就绪</b>
-    点击右上角绿色在线成员可插入 <code>@名字</code>；<br>
-    不 @ 任何人则默认让全部在线 Agent 依次串行接力，带 <code>#并行</code> 可同时并行回复。
-  </div>
-</div>
-
-<div id="liveBar">
-  <span class="pulse"></span>
-  <span id="liveText" class="live-text"></span>
-  <span id="liveElapsed" class="live-elapsed"></span>
-  <button id="cancelBtn" class="cancel-btn" title="立即中断当前卡住或进行中的任务">■ 中断</button>
-</div>
-
-<footer>
-  <div class="composer-box">
-    <textarea id="text" rows="2" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"></textarea>
-    <div class="actions">
-      <button id="parallelBtn" class="tool-btn" title="插入 #并行 豁免标记">#并行</button>
-      <button id="send">发送</button>
+<div class="app-shell">
+  <!-- Left Sidebar -->
+  <aside class="sidebar">
+    <div class="sb-brand">
+      <span id="connDot" class="conn-dot" title="中继连接状态"></span>
+      <span class="sb-brand-title">多人群聊</span>
+      <span id="hostBadge" class="sb-brand-sub">127.0.0.1</span>
     </div>
-  </div>
-  <div class="hint-bar">
-    <span>@单个 = 单聊 · @多个或不 @ = 串行接力 · #并行 = 独立并行</span>
-    <span id="connText">127.0.0.1</span>
-  </div>
-</footer>
+
+    <nav class="sb-nav">
+      <button id="navPoolBtn" class="nav-item" type="button">
+        <span class="nav-ico">🗂</span>
+        <span>号池</span>
+        <span id="navPoolBadge" class="nav-badge">0</span>
+      </button>
+      <button id="navGroupsBtn" class="nav-item active" type="button">
+        <span class="nav-ico">💬</span>
+        <span>群聊</span>
+        <span id="navGroupsBadge" class="nav-badge">0</span>
+      </button>
+    </nav>
+
+    <div class="sb-divider"></div>
+
+    <div class="sb-sec-head">
+      <span>群聊列表</span>
+      <button id="sbNewGroupBtn" class="sb-add-btn" type="button" title="新建群聊">+ 新建</button>
+    </div>
+    <div id="sbGroupList" class="sb-groups"></div>
+
+    <div class="sb-footer">
+      <span id="connText">连接中…</span>
+    </div>
+  </aside>
+
+  <!-- Main Workspace -->
+  <main class="main">
+    <!-- View 1: Account Pool -->
+    <section id="poolView" class="view">
+      <div class="topbar">
+        <div class="topbar-title">
+          <span>🗂 号池管理</span>
+          <span id="poolSummary" class="topbar-sub">0 账号</span>
+        </div>
+        <div class="topbar-spacer"></div>
+        <button id="poolLoginBtn" class="btn primary" type="button">+ 添加 Muse 账号</button>
+      </div>
+
+      <div id="loginBanner" class="banner">
+        <span id="loginBannerMsg" class="banner-msg"></span>
+        <button id="loginCancelBtn" class="btn sm danger" type="button">取消登录</button>
+      </div>
+
+      <div id="poolList" class="pool-body"></div>
+    </section>
+
+    <!-- View 2: Group Chat -->
+    <section id="chatView" class="view active">
+      <div class="topbar">
+        <div class="topbar-title">
+          <span id="chatGroupTitle">默认群聊</span>
+          <button id="renameGroupBtn" class="btn xs" type="button" title="重命名当前群聊">✎</button>
+          <span id="chatSummary" class="topbar-sub">0 成员</span>
+        </div>
+        <div id="groupChips"></div>
+        <button id="memberToggleBtn" class="btn" type="button">👥 管理成员</button>
+        <button id="resetBtn" class="btn" type="button" title="清空当前群聊历史记录">清空历史</button>
+        <button id="deleteGroupBtn" class="btn danger" type="button" title="删除当前群聊">删除群聊</button>
+      </div>
+
+      <div id="memberDrawer" class="member-drawer">
+        <div class="md-title">
+          <span>当前群聊成员（已绑定的账号会话）</span>
+          <span class="md-hint">同一群聊禁止添加同一账号的不同会话；如需切换请直接更改下方下拉框</span>
+        </div>
+        <div id="memberList" class="member-list"></div>
+        <div class="add-member-bar">
+          <select id="addAccSelect" class="select" title="从号池选择尚未加入本群的账号"></select>
+          <select id="addSessSelect" class="select sess-sel" title="选择该账号的可发送会话"></select>
+          <button id="addMemberNewSessBtn" class="btn sm" type="button" title="为所选账号立即新建一个旁路会话">+ 新建会话</button>
+          <button id="addMemberBtn" class="btn sm primary" type="button">+ 添加到群聊</button>
+        </div>
+        <div id="memberErr" class="inline-err"></div>
+      </div>
+
+      <div id="msgs"></div>
+
+      <div id="liveBar">
+        <span class="pulse"></span>
+        <span id="liveText"></span>
+        <span id="liveElapsed"></span>
+        <button id="cancelBtn" class="btn sm danger" type="button" title="立即中断当前群聊进行中的任务">■ 中断</button>
+      </div>
+
+      <footer id="chatFooter">
+        <div class="composer-box">
+          <textarea id="text" rows="2" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"></textarea>
+          <div class="actions">
+            <button id="parallelBtn" class="btn sm" type="button" title="插入 #并行 豁免标记">#并行</button>
+            <button id="send" class="btn primary" type="button">发送</button>
+          </div>
+        </div>
+        <div class="hint-bar">
+          <span>@单个 = 单聊 · @多个或不 @ = 串行接力 · #并行 = 独立并行</span>
+          <span id="chatHintRight">同一账号可在不同群聊使用不同会话</span>
+        </div>
+      </footer>
+    </section>
+  </main>
+</div>
 
 <div id="lightbox"><img id="lightboxImg" alt=""></div>
 <div id="colorPopover">
@@ -722,44 +946,78 @@
       <input id="cpCustom" class="cp-custom-input" type="color" value="#3b82f6">
       <span>自定义</span>
     </label>
-    <button id="cpReset" class="cp-reset" type="button">默认</button>
+    <button id="cpReset" class="btn xs" type="button">默认</button>
   </div>
 </div>
 
 <script>
-const msgs = document.getElementById("msgs");
-const emptyHint = document.getElementById("emptyHint");
-const text = document.getElementById("text");
-const bots = document.getElementById("bots");
-const summary = document.getElementById("summary");
 const connDot = document.getElementById("connDot");
 const connText = document.getElementById("connText");
-const lightbox = document.getElementById("lightbox");
-const lightboxImg = document.getElementById("lightboxImg");
-const liveBar = document.getElementById("liveBar");
-const liveText = document.getElementById("liveText");
-const liveElapsed = document.getElementById("liveElapsed");
-const acctPanel = document.getElementById("acctPanel");
-const acctToggleBtn = document.getElementById("acctToggleBtn");
-const loginBtn = document.getElementById("loginBtn");
+const hostBadge = document.getElementById("hostBadge");
+const navPoolBtn = document.getElementById("navPoolBtn");
+const navGroupsBtn = document.getElementById("navGroupsBtn");
+const navPoolBadge = document.getElementById("navPoolBadge");
+const navGroupsBadge = document.getElementById("navGroupsBadge");
+const sbNewGroupBtn = document.getElementById("sbNewGroupBtn");
+const sbGroupList = document.getElementById("sbGroupList");
+
+const poolView = document.getElementById("poolView");
+const chatView = document.getElementById("chatView");
+const poolSummary = document.getElementById("poolSummary");
+const poolLoginBtn = document.getElementById("poolLoginBtn");
 const loginBanner = document.getElementById("loginBanner");
 const loginBannerMsg = document.getElementById("loginBannerMsg");
 const loginCancelBtn = document.getElementById("loginCancelBtn");
-const acctList = document.getElementById("acctList");
-const seen = new Set();
-let activeWaitPill = null;
-let lastOnlineMap = {};
-let lastStatusMap = {};
-let lastAccountsSnap = { accounts: [], login: { active: false } };
-let acctAutoOpened = false;
-let lastAccountsRenderSig = "";
+const poolList = document.getElementById("poolList");
 
+const chatGroupTitle = document.getElementById("chatGroupTitle");
+const renameGroupBtn = document.getElementById("renameGroupBtn");
+const chatSummary = document.getElementById("chatSummary");
+const groupChips = document.getElementById("groupChips");
+const memberToggleBtn = document.getElementById("memberToggleBtn");
+const resetBtn = document.getElementById("resetBtn");
+const deleteGroupBtn = document.getElementById("deleteGroupBtn");
+const memberDrawer = document.getElementById("memberDrawer");
+const memberList = document.getElementById("memberList");
+const addAccSelect = document.getElementById("addAccSelect");
+const addSessSelect = document.getElementById("addSessSelect");
+const addMemberNewSessBtn = document.getElementById("addMemberNewSessBtn");
+const addMemberBtn = document.getElementById("addMemberBtn");
+const memberErr = document.getElementById("memberErr");
+const msgs = document.getElementById("msgs");
+const liveBar = document.getElementById("liveBar");
+const liveText = document.getElementById("liveText");
+const liveElapsed = document.getElementById("liveElapsed");
+const chatFooter = document.getElementById("chatFooter");
+const text = document.getElementById("text");
+const lightbox = document.getElementById("lightbox");
+const lightboxImg = document.getElementById("lightboxImg");
+
+const ACTIVE_GROUP_KEY = "muse_group_chat_active_group_id";
 const COLOR_STORAGE_KEY = "muse_group_chat_agent_colors";
 const PRESET_COLORS = [
   "#ec4899", "#f43f5e", "#f97316", "#eab308",
   "#22c55e", "#10b981", "#06b6d4", "#3b82f6",
   "#6366f1", "#8b5cf6", "#a855f7", "#d946ef",
 ];
+
+let activeTab = "groups"; // "pool" | "groups"
+let activeGroupId = "";
+try { activeGroupId = localStorage.getItem(ACTIVE_GROUP_KEY) || ""; } catch {}
+let memberDrawerOpen = false;
+let autoInitDone = false;
+
+let lastOnlineMap = {};
+let lastStatusMap = {};
+let lastSnap = { accounts: [], groups: [], login: { active: false } };
+const messagesByGroup = {}; // group_id -> [ev]
+const seenIds = new Set();
+let activeWaitPill = null;
+let lastPoolSig = "";
+let lastMemberSig = "";
+let lastChipsSig = "";
+let lastSbGroupsSig = "";
+
 let customColors = {};
 let hasLocalColors = false;
 try {
@@ -771,8 +1029,22 @@ try {
   }
 } catch {}
 
-connText.textContent = location.host || "127.0.0.1";
+hostBadge.textContent = location.host || "127.0.0.1";
 lightbox.onclick = () => lightbox.classList.remove("open");
+
+async function postJson(url, body) {
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  let data = {};
+  try { data = await resp.json(); } catch {}
+  if (!resp.ok || data.ok === false) {
+    throw new Error(data.error || `HTTP ${resp.status}`);
+  }
+  return data;
+}
 
 function defaultAvatarColor(name) {
   const palette = ["#ec4899", "#8b5cf6", "#06b6d4", "#f97316", "#10b981", "#6366f1"];
@@ -790,9 +1062,7 @@ function avatarColor(name) {
 }
 
 function saveCustomColors(syncServer = true) {
-  try {
-    localStorage.setItem(COLOR_STORAGE_KEY, JSON.stringify(customColors));
-  } catch {}
+  try { localStorage.setItem(COLOR_STORAGE_KEY, JSON.stringify(customColors)); } catch {}
   if (syncServer) {
     fetch("/colors", {
       method: "POST",
@@ -815,6 +1085,7 @@ function applyAgentColorsToTimeline() {
   }
 }
 
+/* Color Popover */
 const colorPopover = document.getElementById("colorPopover");
 const cpName = document.getElementById("cpName");
 const cpSwatches = document.getElementById("cpSwatches");
@@ -824,15 +1095,11 @@ let cpTargetAgent = "";
 
 function setAgentColor(name, color) {
   if (!name) return;
-  if (color) {
-    customColors[name] = color;
-  } else {
-    delete customColors[name];
-  }
+  if (color) customColors[name] = color;
+  else delete customColors[name];
   saveCustomColors(true);
   applyAgentColorsToTimeline();
-  renderBots();
-  renderAccountsPanel();
+  renderAll(true);
 }
 
 function openColorPicker(name, anchorEl) {
@@ -880,6 +1147,744 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") colorPopover.classList.remove("open");
 });
 
+/* Navigation */
+function setTab(tab) {
+  activeTab = tab;
+  navPoolBtn.classList.toggle("active", tab === "pool");
+  navGroupsBtn.classList.toggle("active", tab === "groups");
+  poolView.classList.toggle("active", tab === "pool");
+  chatView.classList.toggle("active", tab === "groups");
+  renderSidebarGroups();
+  if (tab === "groups") {
+    renderChatHeaderAndMembers(true);
+    renderTimeline();
+    renderLiveStatus();
+  } else {
+    renderPool(true);
+  }
+}
+
+function selectGroup(gid) {
+  const prev = activeGroupId;
+  activeGroupId = gid;
+  try { localStorage.setItem(ACTIVE_GROUP_KEY, gid); } catch {}
+  showMemberErr("");
+  const grp = getCurrentGroup();
+  if (grp && grp.members && grp.members.length === 0) {
+    memberDrawerOpen = true;
+  } else if (prev !== gid) {
+    memberDrawerOpen = false;
+  }
+  setTab("groups");
+}
+
+navPoolBtn.onclick = () => setTab("pool");
+navGroupsBtn.onclick = () => setTab("groups");
+
+function getGroups() {
+  return Array.isArray(lastSnap.groups) ? lastSnap.groups : [];
+}
+
+function getAccounts() {
+  return Array.isArray(lastSnap.accounts) ? lastSnap.accounts : [];
+}
+
+function getCurrentGroup() {
+  const groups = getGroups();
+  if (!groups.length) return null;
+  let found = groups.find((g) => g.id === activeGroupId);
+  if (!found) {
+    found = groups[0];
+    activeGroupId = found.id;
+    try { localStorage.setItem(ACTIVE_GROUP_KEY, activeGroupId); } catch {}
+  }
+  return found;
+}
+
+function showMemberErr(msg) {
+  if (!msg) {
+    memberErr.textContent = "";
+    memberErr.classList.remove("show");
+  } else {
+    memberErr.textContent = msg;
+    memberErr.classList.add("show");
+  }
+}
+
+/* Group Actions */
+async function createNewGroupFlow() {
+  const name = prompt("新建群聊名称（留空自动命名）：", "");
+  if (name === null) return;
+  try {
+    const res = await postJson("/groups/create", { name: name.trim() });
+    if (res.group && res.group.id) {
+      activeGroupId = res.group.id;
+      memberDrawerOpen = true;
+      try { localStorage.setItem(ACTIVE_GROUP_KEY, activeGroupId); } catch {}
+      setTab("groups");
+    }
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+sbNewGroupBtn.onclick = createNewGroupFlow;
+
+renameGroupBtn.onclick = async () => {
+  const grp = getCurrentGroup();
+  if (!grp) return;
+  const next = prompt("修改群聊名称：", grp.name || "");
+  if (!next || !next.trim() || next.trim() === grp.name) return;
+  try {
+    await postJson("/groups/rename", { group_id: grp.id, name: next.trim() });
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+deleteGroupBtn.onclick = async () => {
+  const grp = getCurrentGroup();
+  if (!grp) return;
+  if (!confirm(`确定删除群聊「${grp.name}」及其聊天记录吗？`)) return;
+  try {
+    await postJson("/groups/delete", { group_id: grp.id });
+    delete messagesByGroup[grp.id];
+    activeGroupId = "";
+    renderAll(true);
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+memberToggleBtn.onclick = () => {
+  memberDrawerOpen = !memberDrawerOpen;
+  memberDrawer.classList.toggle("open", memberDrawerOpen);
+  memberToggleBtn.classList.toggle("active", memberDrawerOpen);
+  if (memberDrawerOpen) renderMemberDrawer(true);
+};
+
+/* Account Login Actions */
+poolLoginBtn.onclick = async () => {
+  setTab("pool");
+  try {
+    await postJson("/accounts/login", {});
+  } catch (err) {
+    loginBanner.className = "banner show err";
+    loginBannerMsg.textContent = err.message || "无法打开登录窗口";
+    loginCancelBtn.style.display = "none";
+  }
+};
+loginCancelBtn.onclick = () => {
+  postJson("/accounts/login/cancel", {}).catch(() => {});
+};
+
+/* Sidebar Rendering */
+function renderSidebarGroups() {
+  const accounts = getAccounts();
+  const groups = getGroups();
+  const onlineAccs = accounts.filter((a) => a.status === "online").length;
+  navPoolBadge.textContent = accounts.length ? `${onlineAccs}/${accounts.length}` : "0";
+  navGroupsBadge.textContent = String(groups.length);
+
+  // Determine which groups currently have busy agents
+  const busyGroups = new Set();
+  for (const info of Object.values(lastStatusMap || {})) {
+    if (info && info.group_id) busyGroups.add(info.group_id);
+  }
+
+  const sig = JSON.stringify([
+    activeTab, activeGroupId,
+    groups.map((g) => [g.id, g.name, (g.members || []).length, busyGroups.has(g.id)]),
+  ]);
+  if (sig === lastSbGroupsSig) return;
+  lastSbGroupsSig = sig;
+
+  sbGroupList.innerHTML = "";
+  if (!groups.length) {
+    const empty = document.createElement("div");
+    empty.className = "sb-empty-groups";
+    empty.textContent = "暂无群聊，点击上方「+ 新建」";
+    sbGroupList.appendChild(empty);
+    return;
+  }
+  for (const g of groups) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sb-group-item" + (activeTab === "groups" && g.id === activeGroupId ? " active" : "");
+    const ico = document.createElement("span");
+    ico.textContent = "#";
+    ico.style.opacity = "0.55";
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "sb-group-name";
+    nameSpan.textContent = g.name || g.id;
+    nameSpan.title = g.name || g.id;
+    btn.appendChild(ico);
+    btn.appendChild(nameSpan);
+    if (busyGroups.has(g.id)) {
+      const bdot = document.createElement("span");
+      bdot.className = "sb-group-busy";
+      bdot.title = "有成员正在回复";
+      btn.appendChild(bdot);
+    }
+    const cnt = document.createElement("span");
+    cnt.className = "sb-group-cnt";
+    cnt.textContent = String((g.members || []).length);
+    btn.appendChild(cnt);
+    btn.onclick = () => selectGroup(g.id);
+    sbGroupList.appendChild(btn);
+  }
+}
+
+/* Account Pool View Rendering */
+function renderPool(force = false) {
+  const accounts = getAccounts();
+  const groups = getGroups();
+  const login = lastSnap.login || { active: false };
+  const onlineCount = accounts.filter((a) => a.status === "online").length;
+  poolSummary.textContent = `共 ${accounts.length} 个账号 · ${onlineCount} 个在线`;
+
+  if (login.active) {
+    loginBanner.className = "banner show";
+    loginBannerMsg.textContent = login.status || "正在等待 Muse 登录窗口完成鉴权…";
+    loginCancelBtn.style.display = "";
+  } else if (login.error) {
+    loginBanner.className = "banner show err";
+    loginBannerMsg.textContent = login.error;
+    loginCancelBtn.style.display = "none";
+  } else {
+    loginBanner.className = "banner";
+  }
+
+  // Build map: `${account_id}:${session_id}` -> [groupName, ...]
+  const sessionUsage = {};
+  for (const g of groups) {
+    for (const m of g.members || []) {
+      const k = `${m.account_id}:${m.session_id}`;
+      (sessionUsage[k] = sessionUsage[k] || []).push(g.name || g.id);
+    }
+  }
+
+  const sig = JSON.stringify([
+    accounts.map((a) => [
+      a.id, a.role, a.status, a.status_detail, avatarColor(a.role || ""),
+      (a.sessions || []).map((s) => [s.session_id, s.title, s.is_primary, s.can_send_messages !== false]),
+    ]),
+    sessionUsage,
+  ]);
+  if (!force && sig === lastPoolSig) return;
+  lastPoolSig = sig;
+
+  poolList.innerHTML = "";
+  if (!accounts.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    const b = document.createElement("b");
+    b.textContent = "号池为空";
+    const p = document.createElement("div");
+    p.textContent = "点击下方按钮弹出 Muse 登录窗口，登录完成后自动关窗、读取该账号的全部会话，并在后台无头上线。";
+    const acts = document.createElement("div");
+    acts.className = "es-actions";
+    const btn = document.createElement("button");
+    btn.className = "btn primary";
+    btn.type = "button";
+    btn.textContent = "+ 添加第一个 Muse 账号";
+    btn.onclick = () => poolLoginBtn.click();
+    acts.appendChild(btn);
+    empty.appendChild(b);
+    empty.appendChild(p);
+    empty.appendChild(acts);
+    poolList.appendChild(empty);
+    return;
+  }
+
+  const statusTextMap = {
+    online: "在线",
+    connecting: "连接中…",
+    expired: "登录过期",
+    error: "连接异常",
+    offline: "离线",
+  };
+
+  for (const acc of accounts) {
+    const card = document.createElement("div");
+    card.className = "pool-card";
+
+    const head = document.createElement("div");
+    head.className = "pool-card-head";
+
+    const cdot = document.createElement("span");
+    cdot.className = "color-dot";
+    cdot.style.background = avatarColor(acc.role || "");
+    cdot.title = `点击设置 @${acc.role} 的颜色`;
+    cdot.onclick = (e) => {
+      e.stopPropagation();
+      openColorPicker(acc.role || acc.id, cdot);
+    };
+    const roleEl = document.createElement("span");
+    roleEl.className = "pool-role";
+    roleEl.textContent = "@" + (acc.role || acc.id);
+    roleEl.title = "双击修改称呼";
+    roleEl.ondblclick = () => renameAccountFlow(acc);
+
+    const st = acc.status || "offline";
+    const badge = document.createElement("span");
+    badge.className = "badge " + st;
+    badge.textContent = statusTextMap[st] || st;
+    if (acc.status_detail) badge.title = acc.status_detail;
+
+    head.appendChild(cdot);
+    head.appendChild(roleEl);
+    head.appendChild(badge);
+    if (acc.status_detail) {
+      const det = document.createElement("span");
+      det.style.cssText = "font-size:11.5px;color:var(--muted);";
+      det.textContent = acc.status_detail;
+      head.appendChild(det);
+    }
+
+    const ops = document.createElement("div");
+    ops.className = "pool-ops";
+
+    const newSessBtn = document.createElement("button");
+    newSessBtn.className = "btn sm";
+    newSessBtn.type = "button";
+    newSessBtn.textContent = "+ 新建会话";
+    newSessBtn.onclick = async () => {
+      const title = prompt(`为 @${acc.role} 新建 Muse 会话（可留空使用默认名称）：`, "");
+      if (title === null) return;
+      try {
+        await postJson("/accounts/create-session", { account_id: acc.id, title });
+      } catch (err) { alert(err.message); }
+    };
+
+    const renBtn = document.createElement("button");
+    renBtn.className = "btn sm";
+    renBtn.type = "button";
+    renBtn.textContent = "改名";
+    renBtn.onclick = () => renameAccountFlow(acc);
+
+    const refBtn = document.createElement("button");
+    refBtn.className = "btn sm";
+    refBtn.type = "button";
+    refBtn.textContent = "↻ 刷新/重连";
+    refBtn.onclick = async () => {
+      refBtn.disabled = true;
+      try { await postJson("/accounts/refresh", { account_id: acc.id }); }
+      catch (err) { alert(err.message); }
+      finally { refBtn.disabled = false; }
+    };
+
+    const reloginBtn = document.createElement("button");
+    reloginBtn.className = "btn sm" + (st === "expired" ? " warn" : "");
+    reloginBtn.type = "button";
+    reloginBtn.textContent = "重登";
+    reloginBtn.onclick = () => {
+      postJson("/accounts/relogin", { account_id: acc.id }).catch((err) => alert(err.message));
+    };
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "btn sm danger";
+    delBtn.type = "button";
+    delBtn.textContent = "删除账号";
+    delBtn.onclick = async () => {
+      if (!confirm(`确定从号池删除账号 @${acc.role} 吗？\n删除后会自动将该账号从所有群聊中移出。`)) return;
+      const wipe = confirm("是否同时删除该账号的本地登录缓存目录（profiles）？\n点「确定」彻底清除，点「取消」仅移出号池。");
+      try {
+        await postJson("/accounts/remove", { account_id: acc.id, delete_profile: wipe });
+      } catch (err) { alert(err.message); }
+    };
+
+    ops.appendChild(newSessBtn);
+    ops.appendChild(renBtn);
+    ops.appendChild(refBtn);
+    ops.appendChild(reloginBtn);
+    ops.appendChild(delBtn);
+    head.appendChild(ops);
+    card.appendChild(head);
+
+    // Sessions list inside account card
+    const sessWrap = document.createElement("div");
+    sessWrap.className = "pool-sessions-wrap";
+    const sessions = Array.isArray(acc.sessions) ? acc.sessions : [];
+    const sHead = document.createElement("div");
+    sHead.className = "pool-sessions-title";
+    const writableCnt = sessions.filter((s) => s.can_send_messages !== false).length;
+    sHead.textContent = `会话列表（共 ${sessions.length} 个，可发送 ${writableCnt} 个）`;
+    sessWrap.appendChild(sHead);
+
+    const sList = document.createElement("div");
+    sList.className = "session-list";
+    if (!sessions.length) {
+      const none = document.createElement("div");
+      none.style.cssText = "font-size:12px;color:var(--muted);padding:4px 2px;";
+      none.textContent = "暂无会话，可点击右上角「+ 新建会话」或「↻ 刷新/重连」拉取。";
+      sList.appendChild(none);
+    } else {
+      for (const s of sessions) {
+        const readonly = s.can_send_messages === false;
+        const row = document.createElement("div");
+        row.className = "session-row" + (readonly ? " readonly" : "");
+        const titleEl = document.createElement("span");
+        titleEl.className = "session-title";
+        const prefix = s.is_primary ? "★ " : "";
+        titleEl.textContent = prefix + (s.title || s.snippet || s.session_id.slice(0, 8));
+        titleEl.title = s.title || s.snippet || s.session_id;
+        const idEl = document.createElement("span");
+        idEl.className = "session-id";
+        idEl.textContent = s.session_id.slice(0, 8);
+        row.appendChild(titleEl);
+        row.appendChild(idEl);
+
+        const tags = document.createElement("div");
+        tags.className = "session-tags";
+        if (readonly) {
+          const rb = document.createElement("span");
+          rb.className = "badge readonly";
+          rb.textContent = "只读";
+          tags.appendChild(rb);
+        }
+        const usedBy = sessionUsage[`${acc.id}:${s.session_id}`] || [];
+        for (const gname of usedBy) {
+          const gb = document.createElement("span");
+          gb.className = "badge in-group";
+          gb.textContent = `群聊: ${gname}`;
+          tags.appendChild(gb);
+        }
+        row.appendChild(tags);
+        sList.appendChild(row);
+      }
+    }
+    sessWrap.appendChild(sList);
+    card.appendChild(sessWrap);
+    poolList.appendChild(card);
+  }
+}
+
+async function renameAccountFlow(acc) {
+  const next = prompt("修改该账号在群聊中的 @ 称呼：", acc.role || "");
+  if (!next || !next.trim() || next.trim() === acc.role) return;
+  try {
+    await postJson("/accounts/rename", { account_id: acc.id, role: next.trim() });
+  } catch (err) { alert(err.message); }
+}
+
+/* Group Chat Header, Chips & Member Drawer */
+function renderChatHeaderAndMembers(force = false) {
+  const grp = getCurrentGroup();
+  const hasGroup = Boolean(grp);
+  renameGroupBtn.style.display = hasGroup ? "" : "none";
+  memberToggleBtn.style.display = hasGroup ? "" : "none";
+  resetBtn.style.display = hasGroup ? "" : "none";
+  deleteGroupBtn.style.display = hasGroup ? "" : "none";
+  chatFooter.style.display = hasGroup ? "" : "none";
+
+  if (!hasGroup) {
+    chatGroupTitle.textContent = "未选择群聊";
+    chatSummary.textContent = "0 成员";
+    groupChips.innerHTML = "";
+    memberDrawer.classList.remove("open");
+    return;
+  }
+
+  const members = Array.isArray(grp.members) ? grp.members : [];
+  const onlineMembers = members.filter((m) => m.status === "online" && lastOnlineMap[m.role]).length;
+  chatGroupTitle.textContent = grp.name || grp.id;
+  chatSummary.textContent = `${onlineMembers}/${members.length} 在线`;
+  memberToggleBtn.textContent = `👥 管理成员 (${members.length})`;
+  memberDrawer.classList.toggle("open", memberDrawerOpen);
+  memberToggleBtn.classList.toggle("active", memberDrawerOpen);
+
+  // Render group member chips (clickable @ mentions)
+  const chipsSig = JSON.stringify([
+    grp.id,
+    members.map((m) => [
+      m.account_id, m.role, m.status, Boolean(lastOnlineMap[m.role]),
+      Boolean(lastStatusMap[m.role] && (lastStatusMap[m.role].group_id || "default") === grp.id),
+      avatarColor(m.role || ""),
+    ]),
+  ]);
+  if (force || chipsSig !== lastChipsSig) {
+    lastChipsSig = chipsSig;
+    groupChips.innerHTML = "";
+    for (const m of members) {
+      const on = m.status === "online" && Boolean(lastOnlineMap[m.role]);
+      const stInfo = lastStatusMap[m.role];
+      const busyHere = Boolean(stInfo && (stInfo.group_id || "default") === grp.id);
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip" + (busyHere ? " busy" : on ? " on" : "");
+      chip.title = busyHere
+        ? stInfo.detail
+        : (on ? `会话：${m.session_title}（点击插入 @${m.role}）` : `${m.role} 当前离线`);
+
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      const cdot = document.createElement("span");
+      cdot.className = "color-dot";
+      cdot.style.cssText = `width:9px;height:9px;background:${avatarColor(m.role || "")};`;
+      cdot.title = `点击设置 ${m.role} 的颜色`;
+      cdot.onclick = (e) => {
+        e.stopPropagation();
+        openColorPicker(m.role, cdot);
+      };
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = "@" + m.role;
+      const tagSpan = document.createElement("span");
+      tagSpan.className = "state-tag";
+      tagSpan.textContent = busyHere ? "回复中…" : (on ? "在线" : "离线");
+      chip.appendChild(dot);
+      chip.appendChild(cdot);
+      chip.appendChild(nameSpan);
+      chip.appendChild(tagSpan);
+      chip.onclick = () => {
+        const cur = text.value;
+        const prefix = cur && !cur.endsWith(" ") ? cur + " " : cur;
+        text.value = prefix + "@" + m.role + " ";
+        text.focus();
+      };
+      groupChips.appendChild(chip);
+    }
+  }
+
+  if (memberDrawerOpen) {
+    renderMemberDrawer(force);
+  }
+}
+
+function populateAddSessionOptions() {
+  const aid = addAccSelect.value;
+  const acc = getAccounts().find((a) => a.id === aid);
+  addSessSelect.innerHTML = "";
+  if (!acc) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "（请先选择可用账号）";
+    addSessSelect.appendChild(opt);
+    addMemberBtn.disabled = true;
+    addMemberNewSessBtn.disabled = true;
+    return;
+  }
+  addMemberNewSessBtn.disabled = false;
+  const sessions = Array.isArray(acc.sessions) ? acc.sessions : [];
+  const writable = sessions.filter((s) => s.can_send_messages !== false);
+  if (!writable.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "（该账号暂无可发送会话，请点右侧「+ 新建会话」）";
+    addSessSelect.appendChild(opt);
+    addMemberBtn.disabled = true;
+    return;
+  }
+  for (const s of writable) {
+    const opt = document.createElement("option");
+    opt.value = s.session_id;
+    const prefix = s.is_primary ? "★ " : "";
+    const label = s.title || s.snippet || s.session_id.slice(0, 8);
+    opt.textContent = `${prefix}${label} (${s.session_id.slice(0, 6)})`;
+    addSessSelect.appendChild(opt);
+  }
+  addMemberBtn.disabled = false;
+}
+
+addAccSelect.onchange = () => {
+  showMemberErr("");
+  populateAddSessionOptions();
+};
+
+addMemberNewSessBtn.onclick = async () => {
+  const aid = addAccSelect.value;
+  const acc = getAccounts().find((a) => a.id === aid);
+  if (!acc) return;
+  const title = prompt(`为 @${acc.role} 新建 Muse 会话（可留空使用默认名称）：`, "");
+  if (title === null) return;
+  try {
+    const res = await postJson("/accounts/create-session", { account_id: aid, title });
+    await refreshState();
+    if (res.session && res.session.session_id) {
+      addAccSelect.value = aid;
+      populateAddSessionOptions();
+      addSessSelect.value = res.session.session_id;
+    }
+  } catch (err) {
+    showMemberErr(err.message);
+  }
+};
+
+addMemberBtn.onclick = async () => {
+  const grp = getCurrentGroup();
+  if (!grp) return;
+  const aid = addAccSelect.value;
+  const sid = addSessSelect.value;
+  if (!aid || !sid) {
+    showMemberErr("请选择账号与可发送的会话");
+    return;
+  }
+  showMemberErr("");
+  try {
+    await postJson("/groups/members/add", { group_id: grp.id, account_id: aid, session_id: sid });
+    renderMemberDrawer(true);
+  } catch (err) {
+    showMemberErr(err.message);
+  }
+};
+
+function renderMemberDrawer(force = false) {
+  const grp = getCurrentGroup();
+  if (!grp) return;
+  const focused = document.activeElement;
+  if (!force && focused && memberDrawer.contains(focused) && focused.tagName === "SELECT") {
+    return;
+  }
+  const accounts = getAccounts();
+  const members = Array.isArray(grp.members) ? grp.members : [];
+  const memberAidSet = new Set(members.map((m) => m.account_id));
+
+  const sig = JSON.stringify([
+    grp.id,
+    members.map((m) => [m.account_id, m.role, m.status, m.session_id, m.session_title]),
+    accounts.map((a) => [
+      a.id, a.role, a.status, avatarColor(a.role || ""),
+      (a.sessions || []).map((s) => [s.session_id, s.title, s.can_send_messages !== false]),
+    ]),
+  ]);
+  if (!force && sig === lastMemberSig) return;
+  lastMemberSig = sig;
+
+  // Render current member list
+  memberList.innerHTML = "";
+  if (!members.length) {
+    const empty = document.createElement("div");
+    empty.style.cssText = "font-size:12.5px;color:var(--muted);padding:4px 2px;";
+    empty.textContent = accounts.length
+      ? "当前群聊还没有成员，请从下方选择号池账号及会话添加。"
+      : "号池中还没有 Muse 账号，请先切换到左侧「号池」添加账号。";
+    memberList.appendChild(empty);
+  } else {
+    for (const m of members) {
+      const acc = accounts.find((a) => a.id === m.account_id);
+      const row = document.createElement("div");
+      row.className = "member-row";
+
+      const nameWrap = document.createElement("span");
+      nameWrap.className = "member-name";
+      const cdot = document.createElement("span");
+      cdot.className = "color-dot";
+      cdot.style.background = avatarColor(m.role || "");
+      cdot.onclick = (e) => { e.stopPropagation(); openColorPicker(m.role, cdot); };
+      const rSpan = document.createElement("span");
+      rSpan.textContent = "@" + m.role;
+      const badge = document.createElement("span");
+      badge.className = "badge " + (m.status || "offline");
+      badge.textContent = m.status === "online" ? "在线" : (m.status === "connecting" ? "连接中" : "离线");
+      nameWrap.appendChild(cdot);
+      nameWrap.appendChild(rSpan);
+      nameWrap.appendChild(badge);
+      row.appendChild(nameWrap);
+
+      const sel = document.createElement("select");
+      sel.className = "select";
+      sel.title = "更换该账号在当前群聊中使用的会话";
+      const sessions = (acc && Array.isArray(acc.sessions)) ? acc.sessions : [];
+      if (!sessions.length) {
+        const opt = document.createElement("option");
+        opt.value = m.session_id;
+        opt.textContent = `${m.session_title || m.session_id.slice(0, 8)} (${m.session_id.slice(0, 6)})`;
+        sel.appendChild(opt);
+      } else {
+        let hasSelected = false;
+        for (const s of sessions) {
+          const opt = document.createElement("option");
+          const readonly = s.can_send_messages === false;
+          opt.value = s.session_id;
+          const prefix = readonly ? "[只读] " : (s.is_primary ? "★ " : "");
+          const label = s.title || s.snippet || s.session_id.slice(0, 8);
+          opt.textContent = `${prefix}${label} (${s.session_id.slice(0, 6)})`;
+          if (s.session_id === m.session_id) {
+            opt.selected = true;
+            hasSelected = true;
+          } else if (readonly) {
+            opt.disabled = true;
+          }
+          sel.appendChild(opt);
+        }
+        if (!hasSelected && m.session_id) {
+          const opt = document.createElement("option");
+          opt.value = m.session_id;
+          opt.selected = true;
+          opt.textContent = `${m.session_title || m.session_id.slice(0, 8)} (${m.session_id.slice(0, 6)})`;
+          sel.insertBefore(opt, sel.firstChild);
+        }
+      }
+      sel.onchange = async () => {
+        showMemberErr("");
+        try {
+          await postJson("/groups/members/update", {
+            group_id: grp.id,
+            account_id: m.account_id,
+            session_id: sel.value,
+          });
+        } catch (err) {
+          showMemberErr(err.message);
+          renderMemberDrawer(true);
+        }
+      };
+      row.appendChild(sel);
+
+      const rmBtn = document.createElement("button");
+      rmBtn.className = "btn sm danger";
+      rmBtn.type = "button";
+      rmBtn.textContent = "移出群聊";
+      rmBtn.onclick = async () => {
+        showMemberErr("");
+        try {
+          await postJson("/groups/members/remove", { group_id: grp.id, account_id: m.account_id });
+        } catch (err) {
+          showMemberErr(err.message);
+        }
+      };
+      row.appendChild(rmBtn);
+      memberList.appendChild(row);
+    }
+  }
+
+  // Render Add-Member Account selector (accounts already in this group are disabled!)
+  const prevAccVal = addAccSelect.value;
+  addAccSelect.innerHTML = "";
+  if (!accounts.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "（号池暂无账号）";
+    addAccSelect.appendChild(opt);
+    populateAddSessionOptions();
+    return;
+  }
+  let firstAvailable = "";
+  for (const acc of accounts) {
+    const inGroup = memberAidSet.has(acc.id);
+    const opt = document.createElement("option");
+    opt.value = acc.id;
+    opt.disabled = inGroup;
+    opt.textContent = inGroup
+      ? `@${acc.role}（已在当前群聊，禁止重复添加）`
+      : `@${acc.role}${acc.status === "online" ? " · 在线" : " · 离线"}`;
+    if (!inGroup && !firstAvailable) firstAvailable = acc.id;
+    addAccSelect.appendChild(opt);
+  }
+  if (!firstAvailable) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.selected = true;
+    opt.textContent = "（号池全部账号均已加入当前群聊）";
+    addAccSelect.insertBefore(opt, addAccSelect.firstChild);
+  } else if (prevAccVal && !memberAidSet.has(prevAccVal) && accounts.some((a) => a.id === prevAccVal)) {
+    addAccSelect.value = prevAccVal;
+  } else {
+    addAccSelect.value = firstAvailable;
+  }
+  populateAddSessionOptions();
+}
+
+/* Timeline Rendering */
 function fmtTime(ts) {
   const d = ts ? new Date(ts * 1000) : new Date();
   return d.toTimeString().slice(0, 5);
@@ -894,17 +1899,11 @@ function clearWaitingPulse() {
   }
 }
 
-function addMsg(ev) {
-  if (seen.has(ev.id)) return;
-  seen.add(ev.id);
-  const curHint = document.getElementById("emptyHint");
-  if (curHint) curHint.remove();
-
+function buildMessageRow(ev) {
   const kind = ev.kind || "agent";
   if (kind !== "system" || !/^等待\s+.+\s+回复/.test(ev.text || "")) {
     clearWaitingPulse();
   }
-
   const row = document.createElement("div");
   row.className = "row " + kind;
 
@@ -923,386 +1922,150 @@ function addMsg(ev) {
     span.textContent = ev.text;
     pill.appendChild(span);
     row.appendChild(pill);
-  } else {
-    const agentCol = kind === "agent" ? avatarColor(ev.who || "A") : "";
-    if (kind === "agent") {
-      row.setAttribute("data-agent", ev.who || "");
-      const av = document.createElement("div");
-      av.className = "avatar";
-      av.style.background = agentCol;
-      av.textContent = (ev.who || "A").slice(0, 1).toUpperCase();
-      av.title = `点击更改 ${ev.who || "Agent"} 的专属颜色`;
-      av.onclick = (e) => {
-        e.stopPropagation();
-        openColorPicker(ev.who || "A", av);
-      };
-      row.appendChild(av);
-    }
-
-    const wrap = document.createElement("div");
-    wrap.className = "bubble-wrap";
-
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    const nameEl = document.createElement("b");
-    nameEl.textContent = ev.who;
-    if (agentCol) nameEl.style.color = agentCol;
-    const timeEl = document.createElement("span");
-    timeEl.textContent = fmtTime(ev.ts);
-    meta.appendChild(nameEl);
-    meta.appendChild(timeEl);
-    wrap.appendChild(meta);
-
-    if (ev.text) {
-      const bubble = document.createElement("div");
-      bubble.className = "bubble";
-      if (agentCol) bubble.style.borderLeft = `3px solid ${agentCol}`;
-      bubble.textContent = ev.text;
-      wrap.appendChild(bubble);
-    }
-
-    if (ev.media && ev.media.length) {
-      const mList = document.createElement("div");
-      mList.className = "media-list";
-      for (const m of ev.media) {
-        if (!m || typeof m.url !== "string" || !m.url.startsWith("/media/")) continue;
-        if (m.kind === "image") {
-          const img = document.createElement("img");
-          img.className = "media-img";
-          img.src = m.url;
-          img.alt = m.name || "image";
-          img.onclick = () => {
-            lightboxImg.src = m.url;
-            lightbox.classList.add("open");
-          };
-          mList.appendChild(img);
-        } else if (m.kind === "audio") {
-          const audio = document.createElement("audio");
-          audio.className = "media-av";
-          audio.controls = true;
-          audio.src = m.url;
-          mList.appendChild(audio);
-        } else if (m.kind === "video") {
-          const video = document.createElement("video");
-          video.className = "media-av";
-          video.controls = true;
-          video.src = m.url;
-          mList.appendChild(video);
-        } else {
-          const a = document.createElement("a");
-          a.className = "media-file";
-          a.href = m.url;
-          a.textContent = "📎 " + (m.name || "附件");
-          a.target = "_blank";
-          mList.appendChild(a);
-        }
-      }
-      wrap.appendChild(mList);
-    }
-    row.appendChild(wrap);
+    return row;
   }
 
-  msgs.appendChild(row);
+  const agentCol = kind === "agent" ? avatarColor(ev.who || "A") : "";
+  if (kind === "agent") {
+    row.setAttribute("data-agent", ev.who || "");
+    const av = document.createElement("div");
+    av.className = "avatar";
+    av.style.background = agentCol;
+    av.textContent = (ev.who || "A").slice(0, 1).toUpperCase();
+    av.title = `点击更改 ${ev.who || "Agent"} 的专属颜色`;
+    av.onclick = (e) => { e.stopPropagation(); openColorPicker(ev.who || "A", av); };
+    row.appendChild(av);
+  }
+
+  const wrap = document.createElement("div");
+  wrap.className = "bubble-wrap";
+
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  const nameEl = document.createElement("b");
+  nameEl.textContent = ev.who;
+  if (agentCol) nameEl.style.color = agentCol;
+  const timeEl = document.createElement("span");
+  timeEl.textContent = fmtTime(ev.ts);
+  meta.appendChild(nameEl);
+  meta.appendChild(timeEl);
+  wrap.appendChild(meta);
+
+  if (ev.text) {
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    if (agentCol) bubble.style.borderLeft = `3px solid ${agentCol}`;
+    bubble.textContent = ev.text;
+    wrap.appendChild(bubble);
+  }
+
+  if (ev.media && ev.media.length) {
+    const mList = document.createElement("div");
+    mList.className = "media-list";
+    for (const m of ev.media) {
+      if (!m || typeof m.url !== "string" || !m.url.startsWith("/media/")) continue;
+      if (m.kind === "image") {
+        const img = document.createElement("img");
+        img.className = "media-img";
+        img.src = m.url;
+        img.alt = m.name || "image";
+        img.onclick = () => { lightboxImg.src = m.url; lightbox.classList.add("open"); };
+        mList.appendChild(img);
+      } else if (m.kind === "audio") {
+        const audio = document.createElement("audio");
+        audio.className = "media-av";
+        audio.controls = true;
+        audio.src = m.url;
+        mList.appendChild(audio);
+      } else if (m.kind === "video") {
+        const video = document.createElement("video");
+        video.className = "media-av";
+        video.controls = true;
+        video.src = m.url;
+        mList.appendChild(video);
+      } else {
+        const a = document.createElement("a");
+        a.className = "media-file";
+        a.href = m.url;
+        a.textContent = "📎 " + (m.name || "附件");
+        a.target = "_blank";
+        mList.appendChild(a);
+      }
+    }
+    wrap.appendChild(mList);
+  }
+  row.appendChild(wrap);
+  return row;
+}
+
+function renderTimeline() {
+  clearWaitingPulse();
+  msgs.innerHTML = "";
+  const grp = getCurrentGroup();
+  if (!grp) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    const b = document.createElement("b");
+    b.textContent = "还没有群聊";
+    const d = document.createElement("div");
+    d.textContent = "点击下方按钮新建一个群聊，然后从号池挑选账号的会话加入即可开始协作。";
+    const acts = document.createElement("div");
+    acts.className = "es-actions";
+    const btn = document.createElement("button");
+    btn.className = "btn primary";
+    btn.type = "button";
+    btn.textContent = "+ 新建第一个群聊";
+    btn.onclick = createNewGroupFlow;
+    acts.appendChild(btn);
+    empty.appendChild(b);
+    empty.appendChild(d);
+    empty.appendChild(acts);
+    msgs.appendChild(empty);
+    return;
+  }
+
+  const list = messagesByGroup[grp.id] || [];
+  if (!list.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    const b = document.createElement("b");
+    b.textContent = `${grp.name} · 准备就绪`;
+    const d = document.createElement("div");
+    d.textContent = (grp.members || []).length
+      ? "点击顶部绿色成员徽章可插入 @名字；不 @ 任何人则让当前群聊的全部在线成员依次串行接力，带 #并行 可同时独立回复。"
+      : "当前群聊尚未添加成员，请在上方「管理成员」面板中添加号池账号的会话。";
+    empty.appendChild(b);
+    empty.appendChild(d);
+    msgs.appendChild(empty);
+    return;
+  }
+
+  for (const ev of list) {
+    msgs.appendChild(buildMessageRow(ev));
+  }
   msgs.scrollTop = msgs.scrollHeight;
 }
 
-const es = new EventSource("/events");
-es.onopen = () => {
-  connDot.className = "conn-dot ok";
-  connText.textContent = "中继已连接 · " + (location.host || "127.0.0.1");
-};
-es.onerror = () => {
-  connDot.className = "conn-dot err";
-  connText.textContent = "中继断开，正在重连…";
-};
-es.onmessage = (e) => {
-  try {
-    addMsg(JSON.parse(e.data));
-  } catch {}
-};
-es.addEventListener("reset", () => {
-  seen.clear();
-  clearWaitingPulse();
-  msgs.innerHTML = "";
-  const hint = document.createElement("div");
-  hint.id = "emptyHint";
-  hint.className = "empty-hint";
-  hint.innerHTML = '<b>已清空历史</b>点击右上角绿色在线成员可插入 <code>@名字</code>；<br>不 @ 任何人则默认让全部在线 Agent 依次串行接力，带 <code>#并行</code> 可同时并行回复。';
-  msgs.appendChild(hint);
-});
-es.addEventListener("status", (e) => {
-  try {
-    lastStatusMap = JSON.parse(e.data) || {};
-    renderLiveStatus();
-    renderBots();
-  } catch {}
-});
-es.addEventListener("online", (e) => {
-  try {
-    lastOnlineMap = JSON.parse(e.data) || {};
-    renderBots();
-  } catch {}
-});
-es.addEventListener("accounts", (e) => {
-  try {
-    lastAccountsSnap = JSON.parse(e.data) || { accounts: [], login: { active: false } };
-    renderAccountsPanel();
-  } catch {}
-});
-
-async function postJson(url, body) {
-  const resp = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body || {}),
-  });
-  let data = {};
-  try { data = await resp.json(); } catch {}
-  if (!resp.ok || data.ok === false) {
-    throw new Error(data.error || `HTTP ${resp.status}`);
-  }
-  return data;
-}
-
-function toggleAccountsPanel(forceOpen) {
-  const open = typeof forceOpen === "boolean" ? forceOpen : !acctPanel.classList.contains("open");
-  acctPanel.classList.toggle("open", open);
-  acctToggleBtn.classList.toggle("active", open);
-}
-
-acctToggleBtn.onclick = () => toggleAccountsPanel();
-loginBtn.onclick = async () => {
-  toggleAccountsPanel(true);
-  try {
-    await postJson("/accounts/login", {});
-  } catch (err) {
-    loginBanner.className = "acct-banner show err";
-    loginBannerMsg.textContent = err.message || "无法打开登录窗口";
-    loginCancelBtn.style.display = "none";
-  }
-};
-loginCancelBtn.onclick = () => {
-  postJson("/accounts/login/cancel", {}).catch(() => {});
-};
-
-function renderAccountsPanel() {
-  const snap = lastAccountsSnap || { accounts: [], login: { active: false } };
-  const accounts = Array.isArray(snap.accounts) ? snap.accounts : [];
-  const login = snap.login || { active: false };
-
-  if (!acctAutoOpened && accounts.length === 0 && !Object.keys(lastOnlineMap || {}).length) {
-    acctAutoOpened = true;
-    toggleAccountsPanel(true);
-  }
-
-  const activeCount = accounts.filter((a) => a.active && a.status === "online" && a.session_id).length;
-  acctToggleBtn.textContent = accounts.length
-    ? `⚙ 账号与会话 (${activeCount}/${accounts.length})`
-    : "⚙ 账号与会话";
-
-  if (login.active) {
-    loginBanner.className = "acct-banner show";
-    loginBannerMsg.textContent = login.status || "正在等待 Muse 登录窗口完成鉴权…";
-    loginCancelBtn.style.display = "";
-  } else if (login.error) {
-    loginBanner.className = "acct-banner show err";
-    loginBannerMsg.textContent = login.error;
-    loginCancelBtn.style.display = "none";
-  } else {
-    loginBanner.className = "acct-banner";
-  }
-
-  // Avoid rebuilding dropdowns while user is actively interacting with a <select>
-  const focused = document.activeElement;
-  if (focused && acctList.contains(focused) && focused.tagName === "SELECT") {
-    return;
-  }
-  const sig = JSON.stringify(accounts.map((a) => [
-    a.id, a.role, a.active, a.status, a.status_detail, a.session_id,
-    (a.sessions || []).map((s) => [s.session_id, s.title, s.is_primary, s.can_send_messages !== false]),
-    avatarColor(a.role || ""),
-  ]));
-  if (sig === lastAccountsRenderSig) return;
-  lastAccountsRenderSig = sig;
-
-  acctList.innerHTML = "";
-  if (!accounts.length) {
-    const empty = document.createElement("div");
-    empty.className = "acct-empty";
-    const tip = document.createElement("span");
-    tip.textContent = "尚未登录任何 Muse 账号。点击右侧按钮弹出登录窗口，鉴权完成后将自动拉取全部会话并在后台无头上线。";
-    const btn = document.createElement("button");
-    btn.className = "hdr-btn primary";
-    btn.type = "button";
-    btn.textContent = "+ 登录第一个 Muse 账号";
-    btn.onclick = () => loginBtn.click();
-    empty.appendChild(tip);
-    empty.appendChild(btn);
-    acctList.appendChild(empty);
-    return;
-  }
-
-  const statusTextMap = {
-    online: "在线",
-    connecting: "连接中…",
-    expired: "登录过期",
-    error: "连接异常",
-    offline: "离线",
-  };
-
-  for (const acc of accounts) {
-    const card = document.createElement("div");
-    card.className = "acct-card";
-
-    const joinLabel = document.createElement("label");
-    joinLabel.className = "acct-join";
-    joinLabel.title = "勾选后该账号选中的会话将加入当前群聊";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = Boolean(acc.active);
-    cb.onchange = () => {
-      postJson("/accounts/toggle", { account_id: acc.id, active: cb.checked }).catch((err) => {
-        alert(err.message);
-        cb.checked = !cb.checked;
-      });
-    };
-    const joinTxt = document.createElement("span");
-    joinTxt.textContent = "进群";
-    joinLabel.appendChild(cb);
-    joinLabel.appendChild(joinTxt);
-    card.appendChild(joinLabel);
-
-    const nameBox = document.createElement("span");
-    nameBox.className = "acct-name";
-    const cdot = document.createElement("span");
-    cdot.className = "color-dot";
-    cdot.style.cssText = `width:10px;height:10px;border-radius:50%;display:inline-block;cursor:pointer;background:${avatarColor(acc.role || "")};border:1.5px solid rgba(255,255,255,0.45);`;
-    cdot.title = `点击设置 ${acc.role} 的颜色`;
-    cdot.onclick = (e) => {
-      e.stopPropagation();
-      openColorPicker(acc.role || acc.id, cdot);
-    };
-    const nSpan = document.createElement("span");
-    nSpan.textContent = "@" + (acc.role || acc.id);
-    nSpan.title = "双击修改群聊称呼";
-    nSpan.style.cursor = "pointer";
-    nSpan.ondblclick = async () => {
-      const next = prompt("修改该账号在群聊中的 @ 称呼：", acc.role || "");
-      if (next && next.trim() && next.trim() !== acc.role) {
-        try {
-          await postJson("/accounts/rename", { account_id: acc.id, role: next.trim() });
-        } catch (err) {
-          alert(err.message);
-        }
-      }
-    };
-    const badge = document.createElement("span");
-    const st = acc.status || "offline";
-    const needsSession = st === "online" && !acc.session_id;
-    badge.className = "acct-badge " + (needsSession ? "connecting" : st);
-    badge.textContent = !acc.active ? "未入群" : (needsSession ? "待选会话" : (statusTextMap[st] || st));
-    if (acc.status_detail) badge.title = acc.status_detail;
-    nameBox.appendChild(cdot);
-    nameBox.appendChild(nSpan);
-    nameBox.appendChild(badge);
-    card.appendChild(nameBox);
-
-    const sel = document.createElement("select");
-    sel.className = "acct-session-select";
-    sel.title = "选择该账号要加入群聊的 Muse 会话";
-    const sessions = Array.isArray(acc.sessions) ? acc.sessions : [];
-    if (!sessions.length) {
-      const opt = document.createElement("option");
-      opt.value = acc.session_id || "";
-      opt.textContent = acc.session_id ? `会话 ${acc.session_id.slice(0, 8)}…` : "（暂无会话，可点击新建）";
-      sel.appendChild(opt);
-    } else {
-      for (const s of sessions) {
-        const opt = document.createElement("option");
-        const readonly = s.can_send_messages === false;
-        opt.value = s.session_id;
-        const prefix = readonly ? "[只读] " : (s.is_primary ? "★ " : "");
-        const label = s.title || s.snippet || s.session_id.slice(0, 8);
-        opt.textContent = `${prefix}${label} (${s.session_id.slice(0, 6)})`;
-        if (s.session_id === acc.session_id) {
-          opt.selected = true;
-        } else if (readonly) {
-          opt.disabled = true;
-        }
-        sel.appendChild(opt);
-      }
-    }
-    sel.onchange = () => {
-      if (!sel.value) return;
-      postJson("/accounts/session", { account_id: acc.id, session_id: sel.value }).catch((err) => alert(err.message));
-    };
-    card.appendChild(sel);
-
-    const ops = document.createElement("div");
-    ops.className = "acct-ops";
-
-    const newBtn = document.createElement("button");
-    newBtn.className = "mini-btn";
-    newBtn.type = "button";
-    newBtn.textContent = "+ 新建会话";
-    newBtn.title = "为该账号直接新建一个 Muse 旁路会话并加入群聊";
-    newBtn.onclick = async () => {
-      const title = prompt(`为 @${acc.role} 新建会话（可留空使用默认名称）：`, "");
-      if (title === null) return;
-      try {
-        await postJson("/accounts/create-session", { account_id: acc.id, title });
-      } catch (err) {
-        alert(err.message);
-      }
-    };
-    ops.appendChild(newBtn);
-
-    const refBtn = document.createElement("button");
-    refBtn.className = "mini-btn";
-    refBtn.type = "button";
-    refBtn.textContent = "↻";
-    refBtn.title = "刷新会话列表 / 重连无头会话";
-    refBtn.onclick = async () => {
-      refBtn.disabled = true;
-      try {
-        await postJson("/accounts/refresh", { account_id: acc.id });
-      } catch (err) {
-        alert(err.message);
-      } finally {
-        refBtn.disabled = false;
-      }
-    };
-    ops.appendChild(refBtn);
-
-    const reloginBtn = document.createElement("button");
-    reloginBtn.className = "mini-btn" + (st === "expired" ? " warn" : "");
-    reloginBtn.type = "button";
-    reloginBtn.textContent = "重登";
-    reloginBtn.title = "重新弹出登录窗口更新该账号的 Muse 登录态";
-    reloginBtn.onclick = () => {
-      postJson("/accounts/relogin", { account_id: acc.id }).catch((err) => alert(err.message));
-    };
-    ops.appendChild(reloginBtn);
-
-    const delBtn = document.createElement("button");
-    delBtn.className = "mini-btn danger";
-    delBtn.type = "button";
-    delBtn.textContent = "移除";
-    delBtn.title = "从群聊中移除该账号";
-    delBtn.onclick = () => {
-      if (!confirm(`确定移除账号 @${acc.role} 吗？`)) return;
-      postJson("/accounts/remove", { account_id: acc.id, delete_profile: false }).catch((err) => alert(err.message));
-    };
-    ops.appendChild(delBtn);
-
-    card.appendChild(ops);
-    acctList.appendChild(card);
+function ingestEvent(ev) {
+  if (!ev || !ev.id || seenIds.has(ev.id)) return;
+  seenIds.add(ev.id);
+  const gid = ev.group_id || "default";
+  (messagesByGroup[gid] = messagesByGroup[gid] || []).push(ev);
+  if (activeTab === "groups" && gid === activeGroupId) {
+    const emptyEl = msgs.querySelector(".empty-state");
+    if (emptyEl) emptyEl.remove();
+    msgs.appendChild(buildMessageRow(ev));
+    msgs.scrollTop = msgs.scrollHeight;
   }
 }
 
 function renderLiveStatus() {
-  const entries = Object.entries(lastStatusMap || {});
-  if (!entries.length) {
+  const grp = getCurrentGroup();
+  const gid = grp ? grp.id : "";
+  const entries = Object.entries(lastStatusMap || {}).filter(
+    ([, info]) => info && ((info.group_id || "default") === gid)
+  );
+  if (!gid || !entries.length) {
     liveBar.classList.remove("active");
     return;
   }
@@ -1315,87 +2078,110 @@ function renderLiveStatus() {
   liveBar.classList.add("active");
 }
 
-let lastBotsRenderSig = "";
-function renderBots() {
-  const entries = Object.entries(lastOnlineMap || {}).sort(
-    (a, b) => Number(b[1]) - Number(a[1]) || a[0].localeCompare(b[0])
-  );
-  const onlineCount = entries.filter(([, on]) => on).length;
-  const busyCount = Object.keys(lastStatusMap || {}).length;
-  summary.textContent = busyCount > 0
-    ? `${onlineCount}/${entries.length} 在线 · ${busyCount} 回复中`
-    : (onlineCount > 0 ? `${onlineCount}/${entries.length} 在线` : "0 在线");
-  summary.className = "summary" + (onlineCount > 0 ? " has-online" : "");
-
-  const sig = JSON.stringify(entries.map(([name, on]) => [
-    name,
-    Boolean(on),
-    Boolean(lastStatusMap && lastStatusMap[name]),
-    (lastStatusMap && lastStatusMap[name] && lastStatusMap[name].detail) || "",
-    avatarColor(name),
-  ]));
-  if (sig === lastBotsRenderSig) return;
-  lastBotsRenderSig = sig;
-
-  bots.innerHTML = "";
-  if (!entries.length) {
-    const empty = document.createElement("span");
-    empty.className = "empty-bots";
-    empty.textContent = "暂无 Agent 在线（点击右上角「+ 登录账号」添加）";
-    bots.appendChild(empty);
-    return;
+function renderAll(force = false) {
+  if (!autoInitDone && (getAccounts().length > 0 || getGroups().length > 0)) {
+    autoInitDone = true;
+    if (getAccounts().length === 0) {
+      setTab("pool");
+    } else if (!activeGroupId && getGroups().length > 0) {
+      activeGroupId = getGroups()[0].id;
+    }
   }
-  for (const [name, on] of entries) {
-    const busyInfo = lastStatusMap && lastStatusMap[name];
-    const chip = document.createElement("button");
-    chip.className = "chip" + (busyInfo ? " busy" : on ? " on" : "");
-    chip.title = busyInfo
-      ? busyInfo.detail
-      : (on ? `在线，点击插入 @${name}` : `${name} 当前离线（无头托管会话未启动或已断开）`);
-    const tag = busyInfo ? "回复中…" : (on ? "在线" : "离线");
-    const dot = document.createElement("span");
-    dot.className = "dot";
-    const colorDot = document.createElement("span");
-    colorDot.className = "color-dot";
-    colorDot.style.background = avatarColor(name);
-    colorDot.title = `点击更改 ${name} 的专属颜色`;
-    colorDot.onclick = (e) => {
-      e.stopPropagation();
-      openColorPicker(name, colorDot);
-    };
-    const nameSpan = document.createElement("span");
-    nameSpan.textContent = "@" + name;
-    const tagSpan = document.createElement("span");
-    tagSpan.className = "state-tag";
-    tagSpan.textContent = tag;
-    chip.appendChild(dot);
-    chip.appendChild(colorDot);
-    chip.appendChild(nameSpan);
-    chip.appendChild(tagSpan);
-    chip.onclick = () => {
-      const cur = text.value;
-      const prefix = cur && !cur.endsWith(" ") ? cur + " " : cur;
-      text.value = prefix + "@" + name + " ";
-      text.focus();
-    };
-    bots.appendChild(chip);
+  renderSidebarGroups();
+  if (activeTab === "pool") {
+    renderPool(force);
+  } else {
+    renderChatHeaderAndMembers(force);
+    renderLiveStatus();
+    if (force) renderTimeline();
   }
 }
 
+/* SSE & Polling */
+const es = new EventSource("/events");
+es.onopen = () => {
+  connDot.className = "conn-dot ok";
+  connText.textContent = "中继已连接";
+};
+es.onerror = () => {
+  connDot.className = "conn-dot err";
+  connText.textContent = "断开，正在重连…";
+};
+es.onmessage = (e) => {
+  try { ingestEvent(JSON.parse(e.data)); } catch {}
+};
+es.addEventListener("reset", (e) => {
+  let gid = "";
+  try { gid = (JSON.parse(e.data) || {}).group_id || ""; } catch {}
+  if (gid) {
+    for (const ev of (messagesByGroup[gid] || [])) seenIds.delete(ev.id);
+    messagesByGroup[gid] = [];
+  } else {
+    seenIds.clear();
+    for (const k of Object.keys(messagesByGroup)) delete messagesByGroup[k];
+  }
+  if (activeTab === "groups" && (!gid || gid === activeGroupId)) {
+    renderTimeline();
+  }
+});
+es.addEventListener("status", (e) => {
+  try {
+    lastStatusMap = JSON.parse(e.data) || {};
+    renderSidebarGroups();
+    renderChatHeaderAndMembers();
+    renderLiveStatus();
+  } catch {}
+});
+es.addEventListener("online", (e) => {
+  try {
+    lastOnlineMap = JSON.parse(e.data) || {};
+    renderChatHeaderAndMembers();
+  } catch {}
+});
+es.addEventListener("accounts", (e) => {
+  try {
+    const prevGid = activeGroupId;
+    lastSnap = JSON.parse(e.data) || { accounts: [], groups: [], login: { active: false } };
+    const groups = getGroups();
+    if (groups.length && !groups.some((g) => g.id === activeGroupId)) {
+      activeGroupId = groups[0].id;
+    }
+    renderAll(prevGid !== activeGroupId);
+  } catch {}
+});
+
 let colorsSyncedFromServer = false;
-async function refreshBots() {
+async function refreshState() {
   try {
     const data = await (await fetch("/state?lite=1")).json();
     connDot.className = "conn-dot ok";
+    connText.textContent = "中继已连接";
     lastOnlineMap = data.online || {};
     if (data.status) lastStatusMap = data.status;
     if (data.accounts) {
-      lastAccountsSnap = data.accounts;
-      renderAccountsPanel();
+      const prevGid = activeGroupId;
+      lastSnap = data.accounts;
+      if (!lastSnap.groups && Array.isArray(data.groups)) lastSnap.groups = data.groups;
+      if (!autoInitDone) {
+        autoInitDone = true;
+        if (getAccounts().length === 0) {
+          activeTab = "pool";
+          navPoolBtn.classList.add("active");
+          navGroupsBtn.classList.remove("active");
+          poolView.classList.add("active");
+          chatView.classList.remove("active");
+        }
+      }
+      const groups = getGroups();
+      if (groups.length && !groups.some((g) => g.id === activeGroupId)) {
+        activeGroupId = groups[0].id;
+      }
+      if (prevGid !== activeGroupId && activeTab === "groups") {
+        renderTimeline();
+      }
     }
     if (!colorsSyncedFromServer && data.colors && typeof data.colors === "object") {
       colorsSyncedFromServer = true;
-      // 仅当本地从未保存过配色时才用服务端初始化，避免覆盖用户主动重置为“默认”的空配置
       if (!hasLocalColors && Object.keys(data.colors).length > 0) {
         customColors = { ...data.colors };
         hasLocalColors = true;
@@ -1403,19 +2189,20 @@ async function refreshBots() {
         applyAgentColorsToTimeline();
       }
     }
-    renderLiveStatus();
-    renderBots();
+    renderAll(false);
   } catch {
     connDot.className = "conn-dot err";
-    summary.textContent = "未连接";
-    summary.className = "summary";
+    connText.textContent = "未连接";
   }
 }
-refreshBots();
-setInterval(refreshBots, 5000);
+refreshState();
+setInterval(refreshState, 5000);
 setInterval(renderLiveStatus, 1000);
 
+/* Composer & Controls */
 async function send() {
+  const grp = getCurrentGroup();
+  if (!grp) return;
   const t = text.value.trim();
   if (!t) return;
   text.value = "";
@@ -1424,30 +2211,33 @@ async function send() {
     const resp = await fetch("/message", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: t }),
+      body: JSON.stringify({ text: t, group_id: grp.id }),
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   } catch {
     if (!text.value) text.value = t;
     connDot.className = "conn-dot err";
-    connText.textContent = "发送失败，请确认中继在线后重试";
+    connText.textContent = "发送失败，请重试";
   }
 }
 
 document.getElementById("send").onclick = send;
 document.getElementById("cancelBtn").onclick = async () => {
+  const grp = getCurrentGroup();
   await fetch("/cancel", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: "{}",
+    body: JSON.stringify({ group_id: grp ? grp.id : "" }),
   }).catch(() => {});
 };
-document.getElementById("resetBtn").onclick = async () => {
-  if (!confirm("确定清空全部群聊历史记录和已缓存的媒体吗？清空后不可恢复。")) return;
+resetBtn.onclick = async () => {
+  const grp = getCurrentGroup();
+  if (!grp) return;
+  if (!confirm(`确定清空群聊「${grp.name}」的全部历史记录吗？清空后不可恢复。`)) return;
   await fetch("/reset", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ clear_media: true }),
+    body: JSON.stringify({ clear_media: true, group_id: grp.id }),
   }).catch(() => {});
 };
 document.getElementById("parallelBtn").onclick = () => {

@@ -104,22 +104,26 @@ CONFIG = {
 class Room:
     def __init__(self):
         self.lock = threading.RLock()
-        self.timeline = []                       # [{id, who, kind, text, media, ts}]
+        self.timelines = {"default": []}         # group_id -> [{id, group_id, who, kind, text, media, ts}]
+        self.timeline = self.timelines["default"]
         self.subscribers = []                    # [queue.Queue]
         self.pending = defaultdict(list)         # role -> [task]
         self.replies = {}                        # task_id -> queue.Queue
         self.task_liveness = {}                  # task_id -> active liveness & progress metadata
-        self.in_flight = {}                      # role -> {task_id, client_id}
+        self.in_flight = {}                      # role -> {task_id, client_id, group_id}
         self.online = {}                         # role -> last poll ts
         self.versions = {}                       # role -> runner version string
         self.known = {}                          # lower name -> canonical role
-        self.status = {}                         # role -> {detail, ts} (live busy status)
+        self.status = {}                         # role -> {detail, started_at, ts, group_id}
         self.last_media_debug = {}               # role -> last media capture debug info
         self.last_handoff_debug = {}             # role -> last handoff parse debug info
         self.ui_colors = {}                      # role -> hex color string (#rrggbb)
         self.task_streams = defaultdict(list)    # role -> [(queue.Queue, client_id)]
-        self.turn_queue = queue.Queue()          # FIFO serial turn queue
-        self.cancel_gen = 0                      # incremented on every cancel_all()
+        self.turn_queue = queue.Queue()          # default group FIFO queue (alias)
+        self._group_queues = {"default": self.turn_queue}
+        self._group_workers = set()
+        self.cancel_gen = 0                      # global cancel gen (cancel_all)
+        self.group_cancel_gen = defaultdict(int) # per-group cancel gen (cancel_group)
         self._worker_started = False
         self.history_path = None                 # optional JSON file for persistent timeline
         self._save_lock = threading.Lock()       # dedicated lock for disk persistence outside ROOM.lock
@@ -131,11 +135,34 @@ class Room:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            tl = data.get("timeline") if isinstance(data, dict) else data
+            tl_default = data.get("timeline") if isinstance(data, dict) else data
+            tls_map = data.get("timelines") if isinstance(data, dict) else None
             colors = data.get("colors") if isinstance(data, dict) else None
             with self.lock:
-                if isinstance(tl, list):
-                    self.timeline = [ev for ev in tl if isinstance(ev, dict) and ev.get("id")]
+                if isinstance(tls_map, dict):
+                    loaded = {}
+                    for gid, evs in tls_map.items():
+                        if not isinstance(evs, list):
+                            continue
+                        clean = []
+                        for ev in evs:
+                            if isinstance(ev, dict) and ev.get("id"):
+                                item = dict(ev)
+                                item.setdefault("group_id", str(gid))
+                                clean.append(item)
+                        loaded[str(gid)] = clean
+                    loaded.setdefault("default", [])
+                    self.timelines = loaded
+                    self.timeline = self.timelines["default"]
+                elif isinstance(tl_default, list):
+                    clean = []
+                    for ev in tl_default:
+                        if isinstance(ev, dict) and ev.get("id"):
+                            item = dict(ev)
+                            item.setdefault("group_id", "default")
+                            clean.append(item)
+                    self.timelines["default"] = clean
+                    self.timeline = self.timelines["default"]
                 if isinstance(colors, dict):
                     self.ui_colors = {
                         str(k): str(v) for k, v in colors.items()
@@ -144,13 +171,16 @@ class Room:
         except Exception:
             pass
 
-    def _write_history(self, snapshot, colors_snapshot=None):
+    def _write_history(self, timelines_snapshot=None, colors_snapshot=None):
         path = self.history_path
         if not path:
             return
-        if colors_snapshot is None:
-            with self.lock:
+        with self.lock:
+            if timelines_snapshot is None:
+                timelines_snapshot = {gid: list(evs) for gid, evs in self.timelines.items()}
+            if colors_snapshot is None:
                 colors_snapshot = dict(self.ui_colors)
+        default_tl = list(timelines_snapshot.get("default", []))
         with self._save_lock:
             try:
                 parent = os.path.dirname(os.path.abspath(path))
@@ -158,7 +188,11 @@ class Room:
                 tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(
-                        {"timeline": snapshot, "colors": colors_snapshot},
+                        {
+                            "timeline": default_tl,
+                            "timelines": timelines_snapshot,
+                            "colors": colors_snapshot,
+                        },
                         f, ensure_ascii=False, indent=2,
                     )
                 for attempt in range(3):
@@ -186,71 +220,130 @@ class Room:
         }
         with self.lock:
             self.ui_colors = cleaned
-            snapshot = list(self.timeline)
-        self._write_history(snapshot, cleaned)
+            tls_snap = {gid: list(evs) for gid, evs in self.timelines.items()}
+        self._write_history(tls_snap, cleaned)
 
-    def clear_history(self, clear_media=True):
+    def _prune_unreferenced_media(self):
+        if not os.path.isdir(MEDIA_DIR):
+            return
+        referenced = set()
         with self.lock:
-            self.timeline = []
+            for evs in self.timelines.values():
+                for ev in evs:
+                    for m in ev.get("media") or []:
+                        u = str((m or {}).get("url") or "")
+                        if u.startswith("/media/"):
+                            referenced.add(os.path.basename(u))
+        for name in os.listdir(MEDIA_DIR):
+            if name in referenced:
+                continue
+            fp = os.path.join(MEDIA_DIR, name)
+            if os.path.isfile(fp):
+                try:
+                    os.remove(fp)
+                except Exception:
+                    pass
+
+    def clear_history(self, clear_media=True, group_id=None):
+        gid = str(group_id or "").strip()
+        with self.lock:
+            if gid:
+                self.timelines[gid] = []
+                if gid == "default":
+                    self.timeline = self.timelines["default"]
+            else:
+                for k in list(self.timelines.keys()):
+                    self.timelines[k] = []
+                self.timelines.setdefault("default", [])
+                self.timeline = self.timelines["default"]
+            tls_snap = {k: list(v) for k, v in self.timelines.items()}
             subs = list(self.subscribers)
-        self._write_history([])
-        if clear_media and os.path.isdir(MEDIA_DIR):
-            for name in os.listdir(MEDIA_DIR):
-                fp = os.path.join(MEDIA_DIR, name)
-                if os.path.isfile(fp):
-                    try:
-                        os.remove(fp)
-                    except Exception:
-                        pass
+        self._write_history(tls_snap)
+        if clear_media:
+            self._prune_unreferenced_media()
         for q in subs:
-            q.put(("reset", {}))
+            q.put(("reset", {"group_id": gid}))
 
-    def start_worker(self):
+    def delete_group_history(self, group_id):
+        gid = str(group_id or "").strip()
+        if not gid:
+            return
         with self.lock:
-            if self._worker_started:
-                return
+            self.timelines.pop(gid, None)
+            if gid == "default":
+                self.timelines["default"] = []
+                self.timeline = self.timelines["default"]
+            tls_snap = {k: list(v) for k, v in self.timelines.items()}
+            subs = list(self.subscribers)
+        self._write_history(tls_snap)
+        self._prune_unreferenced_media()
+        for q in subs:
+            q.put(("reset", {"group_id": gid}))
+
+    def start_worker(self, group_id="default"):
+        gid = str(group_id or "default").strip() or "default"
+        with self.lock:
             self._worker_started = True
-        threading.Thread(target=self._turn_loop, daemon=True).start()
+            if gid not in self._group_queues:
+                self._group_queues[gid] = queue.Queue()
+            if gid in self._group_workers:
+                return
+            self._group_workers.add(gid)
+            q = self._group_queues[gid]
+        threading.Thread(target=self._turn_loop, args=(gid, q), daemon=True).start()
 
-    def _turn_loop(self):
+    def _turn_loop(self, group_id, q):
         while True:
-            text = self.turn_queue.get()
+            text = q.get()
             try:
-                orchestrate(text)
+                orchestrate(text, group_id=group_id)
             except Exception as exc:
-                self.emit("系统", f"编排器内部错误：{exc}")
+                self.emit("系统", f"编排器内部错误：{exc}", group_id=group_id)
             finally:
-                self.turn_queue.task_done()
+                q.task_done()
 
-    def submit(self, text):
-        self.start_worker()
-        self.turn_queue.put(text)
+    def submit(self, text, group_id="default"):
+        gid = str(group_id or "default").strip() or "default"
+        self.start_worker(gid)
+        with self.lock:
+            q = self._group_queues[gid]
+        q.put(text)
 
-    def emit(self, who, text, media=None):
+    def emit(self, who, text, media=None, group_id="default"):
+        gid = str(group_id or "default").strip() or "default"
         kind = "user" if who == CONFIG["user"] else \
             "system" if who == "系统" else "agent"
-        ev = {"id": uuid.uuid4().hex[:8], "who": who, "kind": kind,
+        ev = {"id": uuid.uuid4().hex[:8], "group_id": gid, "who": who, "kind": kind,
               "text": text,
               "media": media or [], "ts": int(time.time())}
         with self.lock:
-            self.timeline.append(ev)
-            snapshot = list(self.timeline)
+            tl = self.timelines.setdefault(gid, [])
+            tl.append(ev)
+            if gid == "default":
+                self.timeline = tl
+            tls_snap = {k: list(v) for k, v in self.timelines.items()}
             subs = list(self.subscribers)
-        self._write_history(snapshot)
+        self._write_history(tls_snap)
         for q in subs:
             q.put(("message", ev))
         return ev
 
-    def set_status(self, role, detail=""):
+    def set_status(self, role, detail="", group_id=""):
         role = self.canonical(role)
         with self.lock:
             if detail:
                 prev = self.status.get(role)
                 started = prev["started_at"] if prev else int(time.time())
+                gid = group_id or (prev.get("group_id") if prev else "")
+                if not gid:
+                    cur = self.in_flight.get(role)
+                    if cur:
+                        gid = cur.get("group_id") or ""
                 self.status[role] = {
                     "detail": str(detail),
                     "started_at": started,
                     "ts": int(time.time()),
+                    "group_id": gid or "default",
                 }
             else:
                 self.status.pop(role, None)
@@ -278,12 +371,21 @@ class Room:
         for q in subs:
             q.put(("online", snapshot))
 
-    def current_cancel_gen(self):
+    def current_cancel_gen(self, group_id=None):
         with self.lock:
+            if group_id is not None:
+                return (self.cancel_gen, self.group_cancel_gen[group_id])
             return self.cancel_gen
 
-    def is_cancelled(self, gen):
+    def is_cancelled(self, gen, group_id=None):
         with self.lock:
+            if isinstance(gen, tuple):
+                g_all, g_grp = gen
+                if self.cancel_gen != g_all:
+                    return True
+                if group_id is not None and self.group_cancel_gen[group_id] != g_grp:
+                    return True
+                return False
             return self.cancel_gen != gen
 
     def register(self, role, version=""):
@@ -372,11 +474,13 @@ class Room:
         """Queue a task for one Muse and wait using active-liveness monitoring instead of a blind wall-clock cap."""
         role = self.canonical(role)
         task_id = uuid.uuid4().hex[:12]
+        group_id = str((meta or {}).get("group_id") or "default").strip() or "default"
         q = queue.Queue()
-        task = {"task_id": task_id, "prompt": prompt, **meta}
+        task = {"task_id": task_id, "prompt": prompt, "group_id": group_id, **meta}
         now = time.time()
         lv = {
             "role": role,
+            "group_id": group_id,
             "created_at": now,
             "claimed_at": None,
             "last_heartbeat": now,
@@ -387,13 +491,13 @@ class Room:
             "media_count": 0,
         }
         with self.lock:
-            if expected_cancel_gen is not None and self.cancel_gen != expected_cancel_gen:
+            if expected_cancel_gen is not None and self.is_cancelled(expected_cancel_gen, group_id=group_id):
                 return {"cancelled": True, "text": "", "media": []}
             self.replies[task_id] = q
             self.task_liveness[task_id] = lv
             self.pending[role].append(task)
             streams = [sq for sq, _ in self.task_streams.get(role, [])]
-        self.set_status(role, f"等待 {role} 接单…")
+        self.set_status(role, f"等待 {role} 接单…", group_id=group_id)
         for sq in streams:
             sq.put(("wakeup", {}))
         try:
@@ -404,7 +508,7 @@ class Room:
                     pass
                 now = time.time()
                 with self.lock:
-                    if expected_cancel_gen is not None and self.cancel_gen != expected_cancel_gen:
+                    if expected_cancel_gen is not None and self.is_cancelled(expected_cancel_gen, group_id=group_id):
                         return {"cancelled": True, "text": "", "media": []}
                     snap = dict(lv)
                 if now - snap["created_at"] >= MAX_TASK_TIMEOUT:
@@ -442,29 +546,89 @@ class Room:
                             "media": [],
                         }
         finally:
-            self.set_status(role, "")
             with self.lock:
+                cur = self.in_flight.get(role)
+                should_clear_status = (cur is None) or (cur.get("task_id") == task_id)
                 self.replies.pop(task_id, None)
                 self.task_liveness.pop(task_id, None)
                 if task in self.pending[role]:
                     self.pending[role].remove(task)
-                cur = self.in_flight.get(role)
                 if cur and cur.get("task_id") == task_id:
                     self.in_flight.pop(role, None)
+            if should_clear_status:
+                self.set_status(role, "")
+
+    def cancel_group(self, group_id):
+        """Immediately cancel active/queued tasks belonging to a specific group."""
+        gid = str(group_id or "default").strip() or "default"
+        cancelled_any = False
+        reply_queues = []
+        cancel_notifs = []
+        roles_to_clear = []
+        with self.lock:
+            self.group_cancel_gen[gid] += 1
+            gq = self._group_queues.get(gid)
+            if gq is not None:
+                while True:
+                    try:
+                        gq.get_nowait()
+                        gq.task_done()
+                        cancelled_any = True
+                    except queue.Empty:
+                        break
+            target_tids = set()
+            for r in list(self.pending.keys()):
+                kept = []
+                for t in self.pending[r]:
+                    if (t.get("group_id") or "default") == gid:
+                        target_tids.add(t["task_id"])
+                        cancelled_any = True
+                    else:
+                        kept.append(t)
+                self.pending[r] = kept
+            for r, cur in list(self.in_flight.items()):
+                if (cur.get("group_id") or "default") == gid:
+                    tid = cur["task_id"]
+                    target_tids.add(tid)
+                    self.in_flight.pop(r, None)
+                    roles_to_clear.append(r)
+                    for sq, _ in self.task_streams.get(r, []):
+                        cancel_notifs.append((sq, tid))
+                    cancelled_any = True
+            for tid, lv in list(self.task_liveness.items()):
+                if (lv.get("group_id") or "default") == gid:
+                    target_tids.add(tid)
+            for tid in target_tids:
+                rq = self.replies.pop(tid, None)
+                if rq is not None:
+                    reply_queues.append(rq)
+                    cancelled_any = True
+                self.task_liveness.pop(tid, None)
+            for r, st in list(self.status.items()):
+                if (st.get("group_id") or "default") == gid and r not in roles_to_clear:
+                    roles_to_clear.append(r)
+        for rq in reply_queues:
+            rq.put({"cancelled": True, "text": "", "media": []})
+        for sq, tid in cancel_notifs:
+            sq.put(("cancel", {"task_id": tid}))
+        for r in roles_to_clear:
+            self.set_status(r, "")
+        return cancelled_any
 
     def cancel_all(self):
         """Immediately cancel all active/queued tasks and notify workers to stop."""
         cancelled_any = False
         with self.lock:
             self.cancel_gen += 1
-            # Drain queued future user turns
-            while True:
-                try:
-                    self.turn_queue.get_nowait()
-                    self.turn_queue.task_done()
-                    cancelled_any = True
-                except queue.Empty:
-                    break
+            # Drain queued future user turns across all groups
+            for gq in list(self._group_queues.values()):
+                while True:
+                    try:
+                        gq.get_nowait()
+                        gq.task_done()
+                        cancelled_any = True
+                    except queue.Empty:
+                        break
             # Clear pending per-role tasks
             for r in list(self.pending.keys()):
                 if self.pending[r]:
@@ -599,7 +763,11 @@ class Room:
             task = self.pending[role].pop(0) if self.pending[role] else None
             if task:
                 now = time.time()
-                self.in_flight[role] = {"task_id": task["task_id"], "client_id": client_id}
+                self.in_flight[role] = {
+                    "task_id": task["task_id"],
+                    "client_id": client_id,
+                    "group_id": task.get("group_id") or "default",
+                }
                 lv = self.task_liveness.get(task["task_id"])
                 if lv:
                     lv["claimed_at"] = now
@@ -609,7 +777,7 @@ class Room:
         if abort_tid:
             self.abort_in_flight(role, "页面已刷新，旧任务已中断", expected_task_id=abort_tid)
         if task:
-            self.set_status(role, f"{role} 正在填入消息并发送…")
+            self.set_status(role, f"{role} 正在填入消息并发送…", group_id=task.get("group_id") or "default")
         return task
 
     def deliver_reply(self, task_id, text="", media=None, error=None):
@@ -1016,51 +1184,93 @@ def _reply_failure_reason(reply):
     return ""
 
 
-def orchestrate(user_text):
+def orchestrate(user_text, group_id="default"):
+    gid = str(group_id or "default").strip() or "default"
     text = user_text.strip()
     if not text:
         return
-    turn_cancel_gen = ROOM.current_cancel_gen()
-    ROOM.emit(CONFIG["user"], text)
+    turn_cancel_gen = ROOM.current_cancel_gen(group_id=gid)
+    ROOM.emit(CONFIG["user"], text, group_id=gid)
     mentioned, cleaned = parse_mentions(text)
-    online_now = ROOM.online_roles()
+
+    role_to_session = {}
+    if ACCOUNTS is not None:
+        members = ACCOUNTS.get_group_members_runtime(gid)
+        if members is None:
+            ROOM.emit("系统", "当前群聊不存在或已被删除，请重新选择群聊。", group_id=gid)
+            return
+        pool_snap = ACCOUNTS.snapshot()
+        if not members and gid == "default" and not pool_snap.get("accounts") and ROOM.online_roles():
+            # Pure mock/external worker mode with no AccountManager accounts configured
+            online_now = ROOM.online_roles()
+            group_role_lookup = {r.lower(): r for r in online_now}
+        elif not members:
+            ROOM.emit("系统", "当前群聊尚未添加任何账号会话，请点击上方「管理成员」从号池添加账号的会话。", group_id=gid)
+            return
+        else:
+            for m in members:
+                role_to_session[m["role"]] = m["session_id"]
+            online_now = [m["role"] for m in members if m["online"]]
+            group_role_lookup = {m["role"].lower(): m["role"] for m in members}
+    else:
+        online_now = ROOM.online_roles()
+        group_role_lookup = {r.lower(): r for r in online_now}
+
     online_set = set(online_now)
 
     if mentioned:
-        offline = [r for r in mentioned if r not in online_set]
-        targets = [r for r in mentioned if r in online_set]
+        # Canonicalize mentions against this group's member list first
+        norm_mentioned = []
+        seen_m = set()
+        for r in mentioned:
+            canon = group_role_lookup.get(r.lower(), r)
+            if canon.lower() not in seen_m:
+                seen_m.add(canon.lower())
+                norm_mentioned.append(canon)
+        not_in_group = [r for r in norm_mentioned if ACCOUNTS is not None and role_to_session and r not in role_to_session]
+        offline = [r for r in norm_mentioned if r not in online_set and r not in not_in_group]
+        targets = [r for r in norm_mentioned if r in online_set]
+        if not_in_group:
+            ROOM.emit("系统", f"以下成员未加入当前群聊，已跳过：{', '.join(not_in_group)}", group_id=gid)
         if offline:
-            ROOM.emit("系统", f"以下成员当前离线（无头托管未启动或已断开），已跳过：{', '.join(offline)}")
+            ROOM.emit("系统", f"以下成员当前离线（无头托管未启动或已断开），已跳过：{', '.join(offline)}", group_id=gid)
         if not targets:
-            ROOM.emit("系统", "没有在线的目标 Agent：请确认已通过 headless/runner.py 启动托管，或检查 @ 角色名拼写。")
+            ROOM.emit("系统", "没有在线的目标 Agent：请确认账号已在号池在线且已加入当前群聊，或检查 @ 角色名拼写。", group_id=gid)
             return
     else:
         targets = online_now
         if not targets:
-            ROOM.emit("系统", "没有 Agent 在线：请先通过 headless/runner.py 启动托管，或在消息里 @ 具体的 Agent。")
+            ROOM.emit("系统", "当前群聊没有在线的 Agent：请先在「号池」确认账号在线，或在群聊中添加成员。", group_id=gid)
             return
 
+    def _base_meta(role, extra):
+        m = {"role": role, "group_id": gid, **extra}
+        sid = role_to_session.get(role)
+        if sid:
+            m["session_id"] = sid
+        return m
+
     if PARALLEL_RE.search(text):
-        ROOM.emit("系统", f"并行豁免：{', '.join(targets)} 各自独立执行。")
+        ROOM.emit("系统", f"并行豁免：{', '.join(targets)} 各自独立执行。", group_id=gid)
         cancelled_flag = [False]
 
         def run(role):
-            if ROOM.is_cancelled(turn_cancel_gen):
+            if ROOM.is_cancelled(turn_cancel_gen, group_id=gid):
                 cancelled_flag[0] = True
                 return
             reply = ROOM.ask(role, parallel_prompt(role, cleaned),
-                             {"role": role, "bot_list": targets,
-                              "initiator": targets[0], "parallel": True},
+                             _base_meta(role, {"bot_list": targets,
+                                               "initiator": targets[0], "parallel": True}),
                              expected_cancel_gen=turn_cancel_gen)
-            if (reply and reply.get("cancelled")) or ROOM.is_cancelled(turn_cancel_gen):
+            if (reply and reply.get("cancelled")) or ROOM.is_cancelled(turn_cancel_gen, group_id=gid):
                 cancelled_flag[0] = True
                 return
             err = _reply_failure_reason(reply)
             if err:
-                ROOM.emit("系统", f"{role} {err}。")
+                ROOM.emit("系统", f"{role} {err}。", group_id=gid)
             else:
                 ROOM.emit(role, split_handoff(reply["text"])[0],
-                          reply["media"])
+                          reply["media"], group_id=gid)
 
         threads = [threading.Thread(target=run, args=(r,), daemon=True)
                    for r in targets]
@@ -1069,27 +1279,27 @@ def orchestrate(user_text):
         for t in threads:
             t.join()
         if cancelled_flag[0]:
-            ROOM.emit("系统", "已手动中断本轮任务。")
+            ROOM.emit("系统", "已手动中断本轮任务。", group_id=gid)
         return
 
     if len(targets) == 1:
-        if ROOM.is_cancelled(turn_cancel_gen):
-            ROOM.emit("系统", "已手动中断本轮任务。")
+        if ROOM.is_cancelled(turn_cancel_gen, group_id=gid):
+            ROOM.emit("系统", "已手动中断本轮任务。", group_id=gid)
             return
         role = targets[0]
         reply = ROOM.ask(role, single_prompt(role, cleaned),
-                         {"role": role, "bot_list": targets,
-                          "initiator": role, "is_initiator": True,
-                          "identity": "LAST", "queue": []},
+                         _base_meta(role, {"bot_list": targets,
+                                           "initiator": role, "is_initiator": True,
+                                           "identity": "LAST", "queue": []}),
                          expected_cancel_gen=turn_cancel_gen)
-        if (reply and reply.get("cancelled")) or ROOM.is_cancelled(turn_cancel_gen):
-            ROOM.emit("系统", "已手动中断本轮任务。")
+        if (reply and reply.get("cancelled")) or ROOM.is_cancelled(turn_cancel_gen, group_id=gid):
+            ROOM.emit("系统", "已手动中断本轮任务。", group_id=gid)
             return
         err = _reply_failure_reason(reply)
         if err:
-            ROOM.emit("系统", f"{role} {err}（请检查旁路会话登录状态或选择器设置）。")
+            ROOM.emit("系统", f"{role} {err}（请检查旁路会话登录状态或选择器设置）。", group_id=gid)
         else:
-            ROOM.emit(role, split_handoff(reply["text"])[0], reply["media"])
+            ROOM.emit(role, split_handoff(reply["text"])[0], reply["media"], group_id=gid)
         return
 
     bot_list = list(targets)
@@ -1097,38 +1307,40 @@ def orchestrate(user_text):
     active_list = list(bot_list)
     initiator = active_list[0]
     ROOM.emit("系统", f"本次 Agent 列表：{', '.join(active_list)}；"
-                      f"任务发起人：{initiator}")
+                      f"任务发起人：{initiator}", group_id=gid)
     previous, carried, remaining = [], {}, list(active_list)
     fault_note = ""
 
     while remaining:
-        if ROOM.is_cancelled(turn_cancel_gen):
-            ROOM.emit("系统", "已手动中断本轮任务。")
+        if ROOM.is_cancelled(turn_cancel_gen, group_id=gid):
+            ROOM.emit("系统", "已手动中断本轮任务。", group_id=gid)
             return
         role = remaining[0]
         initiator = active_list[0]
         ident = identity_of(role, active_list)
-        meta = {"role": role, "bot_list": list(active_list),
-                "initiator": initiator,
-                "is_initiator": role == initiator,
-                "identity": ident,
-                "queue": remaining[1:]}
-        ROOM.emit("系统", f"等待 {role} 回复…")
+        meta = _base_meta(role, {
+            "bot_list": list(active_list),
+            "initiator": initiator,
+            "is_initiator": role == initiator,
+            "identity": ident,
+            "queue": remaining[1:],
+        })
+        ROOM.emit("系统", f"等待 {role} 回复…", group_id=gid)
         reply = ROOM.ask(
             role,
             prompt_for(role, cleaned, active_list, previous, carried, fault_note),
             meta,
             expected_cancel_gen=turn_cancel_gen,
         )
-        if (reply and reply.get("cancelled")) or ROOM.is_cancelled(turn_cancel_gen):
-            ROOM.emit("系统", "已手动中断本轮任务。")
+        if (reply and reply.get("cancelled")) or ROOM.is_cancelled(turn_cancel_gen, group_id=gid):
+            ROOM.emit("系统", "已手动中断本轮任务。", group_id=gid)
             return
         fault_note = ""
         remaining.pop(0)
         err = _reply_failure_reason(reply)
         if err:
             was_last = (role == active_list[-1])
-            ROOM.emit("系统", f"{role} {err}，已跳过。")
+            ROOM.emit("系统", f"{role} {err}，已跳过。", group_id=gid)
             if role in active_list:
                 active_list.remove(role)
             if remaining:
@@ -1146,19 +1358,18 @@ def orchestrate(user_text):
                     (r for r, _, _ in reversed(previous) if r in online_now_set), ""
                 )
                 if fallback_role:
-                    if ROOM.is_cancelled(turn_cancel_gen):
-                        ROOM.emit("系统", "已手动中断本轮任务。")
+                    if ROOM.is_cancelled(turn_cancel_gen, group_id=gid):
+                        ROOM.emit("系统", "已手动中断本轮任务。", group_id=gid)
                         return
-                    ROOM.emit("系统", f"末位成员 {role} 未响应，通知 {fallback_role} 接管 LAST / image_owner 收口…")
-                    tk_meta = {
-                        "role": fallback_role,
+                    ROOM.emit("系统", f"末位成员 {role} 未响应，通知 {fallback_role} 接管 LAST / image_owner 收口…", group_id=gid)
+                    tk_meta = _base_meta(fallback_role, {
                         "bot_list": list(active_list),
                         "initiator": active_list[0],
                         "is_initiator": fallback_role == active_list[0],
                         "identity": "LAST",
                         "queue": [],
                         "takeover_last": True,
-                    }
+                    })
                     tk_reply = ROOM.ask(
                         fallback_role,
                         takeover_last_prompt(
@@ -1167,23 +1378,23 @@ def orchestrate(user_text):
                         tk_meta,
                         expected_cancel_gen=turn_cancel_gen,
                     )
-                    if (tk_reply and tk_reply.get("cancelled")) or ROOM.is_cancelled(turn_cancel_gen):
-                        ROOM.emit("系统", "已手动中断本轮任务。")
+                    if (tk_reply and tk_reply.get("cancelled")) or ROOM.is_cancelled(turn_cancel_gen, group_id=gid):
+                        ROOM.emit("系统", "已手动中断本轮任务。", group_id=gid)
                         return
                     tk_err = _reply_failure_reason(tk_reply)
                     if tk_err:
-                        ROOM.emit("系统", f"{fallback_role} 接管 LAST 失败（{tk_err}），本轮无成员接管生图。")
+                        ROOM.emit("系统", f"{fallback_role} 接管 LAST 失败（{tk_err}），本轮无成员接管生图。", group_id=gid)
                     else:
                         visible, _ = split_handoff(tk_reply["text"])
-                        ROOM.emit(fallback_role, visible, tk_reply["media"])
+                        ROOM.emit(fallback_role, visible, tk_reply["media"], group_id=gid)
                 else:
-                    ROOM.emit("系统", f"末位成员 {role} 未响应且无在线成员可接管，本轮无成员接管生图。")
+                    ROOM.emit("系统", f"末位成员 {role} 未响应且无在线成员可接管，本轮无成员接管生图。", group_id=gid)
             elif was_last:
-                ROOM.emit("系统", "末位成员未响应，本轮无成员接管生图。")
+                ROOM.emit("系统", "末位成员未响应，本轮无成员接管生图。", group_id=gid)
             continue
 
         visible, handoff = split_handoff(reply["text"])
-        ROOM.emit(role, visible, reply["media"])
+        ROOM.emit(role, visible, reply["media"], group_id=gid)
         previous.append((role, visible, handoff))
         fields = parse_handoff(handoff)
         with ROOM.lock:
@@ -1261,6 +1472,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
         elif u.path == "/state":
             lite = (qs.get("lite") or [""])[0] in ("1", "true")
+            req_gid = (qs.get("group_id") or [""])[0].strip() or "default"
             with ROOM.lock:
                 online = ROOM._online_snapshot_locked()
                 status = dict(ROOM.status)
@@ -1274,22 +1486,29 @@ class Handler(BaseHTTPRequestHandler):
                         "generating": lv["generating"],
                         "chars": lv["chars"],
                         "media_count": lv["media_count"],
+                        "group_id": lv.get("group_id", "default"),
                         "idle_heartbeat_s": round(max(0.0, time.time() - lv["last_heartbeat"]), 1),
                         "idle_progress_s": round(max(0.0, time.time() - lv["last_progress"]), 1),
                     }
                     for lv in ROOM.task_liveness.values()
                 }
-                timeline = None if lite else list(ROOM.timeline)
+                timeline = None if lite else list(ROOM.timelines.get(req_gid, []))
+                timelines = None if lite else {k: list(v) for k, v in ROOM.timelines.items()}
+            acc_snap = ACCOUNTS.snapshot() if ACCOUNTS is not None else {"accounts": [], "groups": [], "login": {"active": False}}
             payload = {"online": online, "status": status, "versions": versions,
                        "media_debug": media_debug, "handoff_debug": handoff_debug,
                        "colors": colors, "liveness": liveness, "bots": sorted(online),
-                       "accounts": ACCOUNTS.snapshot() if ACCOUNTS is not None else {"accounts": [], "login": {"active": False}}}
+                       "accounts": acc_snap, "groups": acc_snap.get("groups", [])}
             if timeline is not None:
                 payload["timeline"] = timeline
+                payload["timelines"] = timelines
             self._json(payload)
         elif u.path == "/accounts":
-            snap = ACCOUNTS.snapshot() if ACCOUNTS is not None else {"accounts": [], "login": {"active": False}}
+            snap = ACCOUNTS.snapshot() if ACCOUNTS is not None else {"accounts": [], "groups": [], "login": {"active": False}}
             self._json(snap)
+        elif u.path == "/groups":
+            groups = ACCOUNTS.list_groups() if ACCOUNTS is not None else []
+            self._json({"groups": groups})
         elif u.path.startswith("/media/"):
             name = os.path.basename(u.path)
             fpath = os.path.join(MEDIA_DIR, name)
@@ -1390,7 +1609,11 @@ class Handler(BaseHTTPRequestHandler):
             q = queue.Queue()
             with ROOM.lock:
                 ROOM.subscribers.append(q)
-                backlog = list(ROOM.timeline)
+                backlog = []
+                for gid, evs in ROOM.timelines.items():
+                    for ev in evs:
+                        backlog.append(ev)
+                backlog.sort(key=lambda e: (e.get("ts") or 0))
                 cur_status = dict(ROOM.status)
                 cur_online = ROOM._online_snapshot_locked()
             self.send_response(200)
@@ -1418,7 +1641,7 @@ class Handler(BaseHTTPRequestHandler):
                         elif kind == "accounts":
                             self.wfile.write(f"event: accounts\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
                         elif kind == "reset":
-                            self.wfile.write(b"event: reset\ndata: {}\n\n")
+                            self.wfile.write(f"event: reset\ndata: {json.dumps(payload or {}, ensure_ascii=False)}\n\n".encode())
                         else:
                             self.wfile.write(f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
                     except queue.Empty:
@@ -1453,7 +1676,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             return self._json({"error": "json object required"}, 400)
         if u.path == "/message":
-            ROOM.submit(str(data.get("text", "")))
+            gid = str(data.get("group_id", "") or "default").strip() or "default"
+            ROOM.submit(str(data.get("text", "")), group_id=gid)
             self._json({"ok": True})
         elif u.path == "/next-task":
             qs = parse_qs(u.query)
@@ -1506,10 +1730,12 @@ class Handler(BaseHTTPRequestHandler):
                 ROOM.mark_offline(role, client_id=client_id)
             self._json({"ok": True})
         elif u.path == "/reset":
-            ROOM.clear_history(clear_media=bool(data.get("clear_media", True)))
+            gid = str(data.get("group_id", "") or "").strip() or None
+            ROOM.clear_history(clear_media=bool(data.get("clear_media", True)), group_id=gid)
             self._json({"ok": True})
         elif u.path == "/cancel":
-            cancelled = ROOM.cancel_all()
+            gid = str(data.get("group_id", "") or "").strip()
+            cancelled = ROOM.cancel_group(gid) if gid else ROOM.cancel_all()
             self._json({"ok": True, "cancelled": cancelled})
         elif u.path == "/colors":
             ROOM.set_colors(data.get("colors"))
@@ -1575,6 +1801,52 @@ class Handler(BaseHTTPRequestHandler):
             res = ACCOUNTS.remove_account(
                 str(data.get("account_id", "")).strip(),
                 delete_profile=bool(data.get("delete_profile", False)),
+            )
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/groups/create":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.create_group(name=str(data.get("name", "")))
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/groups/rename":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.rename_group(
+                str(data.get("group_id", "")).strip(),
+                str(data.get("name", "")).strip(),
+            )
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/groups/delete":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.delete_group(str(data.get("group_id", "")).strip())
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/groups/members/add":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.add_group_member(
+                str(data.get("group_id", "")).strip(),
+                str(data.get("account_id", "")).strip(),
+                session_id=str(data.get("session_id", "")).strip(),
+                title=str(data.get("title", "")),
+            )
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/groups/members/update":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.update_group_member(
+                str(data.get("group_id", "")).strip(),
+                str(data.get("account_id", "")).strip(),
+                str(data.get("session_id", "")).strip(),
+                title=str(data.get("title", "")),
+            )
+            self._json(res, 200 if res.get("ok") else 400)
+        elif u.path == "/groups/members/remove":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.remove_group_member(
+                str(data.get("group_id", "")).strip(),
+                str(data.get("account_id", "")).strip(),
             )
             self._json(res, 200 if res.get("ok") else 400)
         else:
@@ -1735,7 +2007,7 @@ def launch_app_window(port):
     cmd = [
         browser,
         f"--app=http://127.0.0.1:{port}/",
-        "--window-size=900,740",
+        "--window-size=1140,780",
         f"--user-data-dir={profile_dir}",
         "--no-first-run",
         "--no-default-browser-check",
