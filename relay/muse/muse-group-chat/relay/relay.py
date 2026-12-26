@@ -142,6 +142,7 @@ class Room:
         self.last_media_debug = {}               # role -> last media capture debug info
         self.last_handoff_debug = {}             # role -> last handoff parse debug info
         self.ui_colors = {}                      # role -> hex color string (#rrggbb)
+        self.approvals_by_account = {}           # account_id -> [approval_dict]
         self.task_streams = defaultdict(list)    # role -> [(queue.Queue, client_id)]
         self.cancel_gen = 0                      # global cancel gen (cancel_all)
         self.group_cancel_gen = defaultdict(int) # per-group cancel gen (cancel_group)
@@ -953,6 +954,36 @@ class Room:
         for q in subs:
             self._push_sub(q, ("collabs", snapshot))
 
+    def update_approvals(self, account_id, items):
+        aid = str(account_id or "").strip()
+        if not aid:
+            return
+        cleaned = [dict(x) for x in (items or []) if isinstance(x, dict) and x.get("approval_id")]
+        with self.lock:
+            prev = self.approvals_by_account.get(aid) or []
+            if prev == cleaned:
+                return
+            if cleaned:
+                self.approvals_by_account[aid] = cleaned
+            else:
+                self.approvals_by_account.pop(aid, None)
+            snap = self._approvals_snapshot_locked()
+            subs = list(self.subscribers)
+        for q in subs:
+            self._push_sub(q, ("approvals", snap))
+
+    def _approvals_snapshot_locked(self):
+        out = []
+        for items in self.approvals_by_account.values():
+            for it in items:
+                out.append(dict(it))
+        out.sort(key=lambda x: (int(x.get("requested_at_ms") or 0), str(x.get("approval_id") or "")))
+        return out
+
+    def approvals_snapshot(self):
+        with self.lock:
+            return self._approvals_snapshot_locked()
+
     def _broadcast_online(self):
         with self.lock:
             snapshot = self._online_snapshot_locked()
@@ -1137,6 +1168,8 @@ class Room:
                         "text": "",
                         "media": [],
                     }
+                if snap["state"] == "awaiting_approval":
+                    continue
                 if not snap["generating"]:
                     if snap["state"] == "waiting_start" and now - snap["last_progress"] >= NO_START_TIMEOUT:
                         self._notify_cancel_task(role, task_id)
@@ -3034,6 +3067,7 @@ class Handler(BaseHTTPRequestHandler):
                 colors = dict(ROOM.ui_colors)
                 queues = ROOM._queues_snapshot_locked()
                 flows = ROOM._flows_snapshot_locked()
+                approvals = ROOM._approvals_snapshot_locked()
                 liveness = {
                     lv["role"]: {
                         "state": lv["state"],
@@ -3052,13 +3086,15 @@ class Handler(BaseHTTPRequestHandler):
             payload = {"online": online, "status": status, "versions": versions,
                        "media_debug": media_debug, "handoff_debug": handoff_debug,
                        "colors": colors, "liveness": liveness, "bots": sorted(online),
-                       "queues": queues, "flows": flows,
+                       "queues": queues, "flows": flows, "approvals": approvals,
                        "collabs": COLLABS.snapshot()["collabs"],
                        "accounts": acc_snap, "groups": acc_snap.get("groups", [])}
             if timeline is not None:
                 payload["timeline"] = timeline
                 payload["timelines"] = timelines
             self._json(payload)
+        elif u.path == "/approvals":
+            self._json({"approvals": ROOM.approvals_snapshot()})
         elif u.path == "/collabs":
             self._json(COLLABS.snapshot())
         elif u.path == "/accounts":
@@ -3125,6 +3161,7 @@ class Handler(BaseHTTPRequestHandler):
                 cur_online = ROOM._online_snapshot_locked()
                 cur_queues = ROOM._queues_snapshot_locked()
                 cur_flows = ROOM._flows_snapshot_locked()
+                cur_approvals = ROOM._approvals_snapshot_locked()
             try:
                 self.connection.settimeout(30)
             except OSError:
@@ -3141,6 +3178,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(f"event: online\ndata: {json.dumps(cur_online, ensure_ascii=False)}\n\n".encode())
                 self.wfile.write(f"event: queue\ndata: {json.dumps(cur_queues, ensure_ascii=False)}\n\n".encode())
                 self.wfile.write(f"event: flow\ndata: {json.dumps(cur_flows, ensure_ascii=False)}\n\n".encode())
+                self.wfile.write(f"event: approvals\ndata: {json.dumps(cur_approvals, ensure_ascii=False)}\n\n".encode())
                 self.wfile.write(
                     f"event: collabs\ndata: {json.dumps(COLLABS.snapshot(), ensure_ascii=False)}\n\n".encode()
                 )
@@ -3160,6 +3198,8 @@ class Handler(BaseHTTPRequestHandler):
                             self.wfile.write(f"event: queue\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
                         elif kind == "flow":
                             self.wfile.write(f"event: flow\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
+                        elif kind == "approvals":
+                            self.wfile.write(f"event: approvals\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
                         elif kind == "collabs":
                             self.wfile.write(f"event: collabs\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
                         elif kind == "accounts":
@@ -3299,6 +3339,17 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/colors":
             cleaned = ROOM.set_colors(data.get("colors"))
             self._json({"ok": True, "colors": cleaned})
+        elif u.path == "/approvals/decide":
+            if ACCOUNTS is None:
+                return self._json({"ok": False, "error": "account manager disabled"}, 503)
+            res = ACCOUNTS.decide_approval(
+                str(data.get("account_id", "")).strip(),
+                str(data.get("approval_id", "")).strip(),
+                str(data.get("decision", "")).strip(),
+                always_scope=str(data.get("always_scope", "")).strip(),
+                reason=str(data.get("reason", "")).strip(),
+            )
+            self._json(res, 200 if res.get("ok") else 400)
         elif u.path == "/accounts/login":
             if ACCOUNTS is None:
                 return self._json({"ok": False, "error": "account manager disabled"}, 503)

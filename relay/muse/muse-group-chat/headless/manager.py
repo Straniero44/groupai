@@ -81,12 +81,19 @@ class MuseRpcWorker(threading.Thread):
             ev = json.loads(payload_str)
         except Exception:
             return
-        if not isinstance(ev, dict) or ev.get("type") != "progress":
+        if not isinstance(ev, dict):
             return
         acc = self.manager.get_account_copy(self.account_id)
         if not acc:
             return
         role = acc.get("role") or ""
+        if ev.get("type") == "approvals":
+            pending = ev.get("pending")
+            if isinstance(pending, list):
+                self._publish_approvals(pending, role=role)
+            return
+        if ev.get("type") != "progress":
+            return
         if not role:
             return
         tid = str(ev.get("task_id") or "")
@@ -95,7 +102,9 @@ class MuseRpcWorker(threading.Thread):
         chars = int(ev.get("chars") or 0)
         media_count = int(ev.get("media_count") or 0)
         media_tag = f" + {media_count} 媒体" if media_count else ""
-        if state == "sending":
+        if state == "awaiting_approval":
+            detail = f"{role} 等待你的审批…"
+        elif state == "sending":
             detail = f"{role} 正在发送消息…"
         elif state == "waiting_start":
             detail = f"{role} 已发送，等待 Muse 响应…"
@@ -120,6 +129,43 @@ class MuseRpcWorker(threading.Thread):
             media_count=media_count,
         ):
             self.room.set_status(role, detail, task_id=tid)
+
+    def _publish_approvals(self, pending_items, role=""):
+        if not role:
+            acc = self.manager.get_account_copy(self.account_id) or {}
+            role = acc.get("role") or self.account_id
+        enriched = self.manager._enrich_approvals(self.account_id, role, pending_items or [])
+        self.room.update_approvals(self.account_id, enriched)
+
+    def sync_approvals(self, refresh=False):
+        if self.stop_event.is_set() or not self._ready_event.is_set():
+            return []
+        try:
+            res = self.eval_rpc("getApprovals", {"refresh": bool(refresh)}, timeout=12.0) or {}
+            pending = res.get("pending") if isinstance(res.get("pending"), list) else []
+            self._publish_approvals(pending)
+            return pending
+        except Exception:
+            return []
+
+    def decide_approval(self, approval_id, decision, always_scope="", reason=""):
+        if self.stop_event.is_set() or not self._ready_event.is_set():
+            raise ConnectionError("无头会话尚未就绪或已断开")
+        res = self.eval_rpc(
+            "decideApproval",
+            {
+                "approval_id": str(approval_id or "").strip(),
+                "decision": str(decision or "").strip(),
+                "always_scope": str(always_scope or "").strip(),
+                "reason": str(reason or "").strip(),
+            },
+            timeout=20.0,
+        ) or {}
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error") or "审批提交失败")
+        pending = res.get("pending") if isinstance(res.get("pending"), list) else []
+        self._publish_approvals(pending)
+        return res
 
     def sync_room_registration(self):
         """Register or unregister this pool account with ROOM based on worker readiness & online state."""
@@ -352,6 +398,10 @@ class MuseRpcWorker(threading.Thread):
                     self.room.mark_offline(cur_role, client_id=self.client_id)
                 except Exception:
                     pass
+        try:
+            self.room.update_approvals(self.account_id, [])
+        except Exception:
+            pass
         with self._page_lock:
             br = self.browser
             self.browser = None
@@ -530,12 +580,14 @@ class MuseRpcWorker(threading.Thread):
             acc_now = self.manager.get_account_copy(self.account_id) or {}
             if acc_now.get("session_id"):
                 self.ensure_subscribed(acc_now["session_id"])
+            self.sync_approvals(refresh=True)
 
             self._log(f"内部 RPC 通道就绪（共 {len(sessions)} 个会话）")
 
             # Main event loop: handle ROOM wakeups/cancels and keep online heartbeat fresh
             last_hb = time.time()
             last_ka = time.time()
+            last_ap_sync = time.time()
             while not self.stop_event.is_set():
                 if not br.is_alive():
                     reattached = False
@@ -578,6 +630,11 @@ class MuseRpcWorker(threading.Thread):
                         last_hb = now
                         self.room.register(role, version=WORKER_VERSION)
                         self._maybe_claim_task(role)
+                    if now - last_ap_sync >= 12.0 and not self._recovering.is_set():
+                        last_ap_sync = now
+                        threading.Thread(
+                            target=self.sync_approvals, kwargs={"refresh": False}, daemon=True
+                        ).start()
                     if now - last_ka >= 60.0 and not self._keepalive_busy:
                         with self._task_lock:
                             busy_task = bool(self._active_tasks)
@@ -1917,3 +1974,49 @@ class AccountManager:
             self._save_config()
             self._broadcast()
         return changed
+
+    def _enrich_approvals(self, account_id, role, items):
+        """Attach account_id, role, and matching group_id / group_name to each Muse approval."""
+        sid_to_group = {}
+        with self._lock:
+            for gid in self._group_order:
+                grp = self._groups.get(gid)
+                if not grp:
+                    continue
+                for m in grp.get("members") or []:
+                    if m.get("account_id") == account_id and m.get("session_id"):
+                        sid_to_group[str(m["session_id"]).strip()] = (gid, grp.get("name") or gid)
+        out = []
+        for raw in items or []:
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            item["account_id"] = account_id
+            item["role"] = role
+            tid = str(item.get("thread_id") or "").strip()
+            ssid = str(item.get("session_scope_id") or "").strip()
+            matched = sid_to_group.get(tid) or sid_to_group.get(ssid)
+            item["group_id"] = matched[0] if matched else ""
+            item["group_name"] = matched[1] if matched else ""
+            out.append(item)
+        return out
+
+    def decide_approval(self, account_id, approval_id, decision, always_scope="", reason=""):
+        aid = str(account_id or "").strip()
+        ap_id = str(approval_id or "").strip()
+        dec = str(decision or "").strip()
+        if not aid:
+            return {"ok": False, "error": "account_id required"}
+        if not ap_id:
+            return {"ok": False, "error": "approval_id required"}
+        if dec not in ("allow_once", "allow_session", "allow_always", "deny", "deny_always"):
+            return {"ok": False, "error": f"无效的审批动作: {dec}"}
+        with self._lock:
+            w = self._workers.get(aid)
+        if not w:
+            return {"ok": False, "error": "该账号后台会话未运行，请先重连账号"}
+        try:
+            res = w.decide_approval(ap_id, dec, always_scope=always_scope, reason=reason)
+            return {"ok": True, "approval": res.get("approval"), "approvals": self.room.approvals_snapshot()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}

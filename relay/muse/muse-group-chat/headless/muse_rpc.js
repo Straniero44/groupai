@@ -11,6 +11,217 @@
   const HANDOFF_BLOCK_RE =
     /(?:^|\n)[ \t]*(?:```[a-zA-Z]*[ \t]*\n[ \t]*)?(?:#{1,6}[ \t]+)?(?:\*{1,3}|_{1,2})?\[\s*GROUPAI_HANDOFF\s*\](?:\*{1,3}|_{1,2})?(?=[ \t]*(?:\n|$|\*{0,2}(?:participants|queue|user_msg|task_plan|prev_turns|handoff|prompt_parts|shared_snapshot)\*{0,2}\s*[:：]))/i;
 
+  const ACTIVE_APPROVAL_TASK_STATUSES = new Set([
+    "pending_user_confirmation",
+    "background_pending_user_confirmation",
+  ]);
+  const RESOLVED_APPROVAL_TASK_STATUSES = new Set([
+    "user_confirmed",
+    "user_denied",
+    "resumed_after_confirmation",
+  ]);
+  const REQUIRES_MUSE_UI_TYPES = new Set([
+    "purchase_preapproval",
+    "browser_checkout",
+    "stripe_link_checkout",
+    "shopify_checkout",
+    "reservation_checkout",
+    "flight_checkout",
+    "delivery_checkout",
+  ]);
+  const ALLOWED_DECISIONS = new Set([
+    "allow_once",
+    "allow_session",
+    "allow_always",
+    "deny",
+    "deny_always",
+  ]);
+  const DECISION_LABELS = {
+    allow_once: "仅本次允许",
+    allow_session: "本会话允许",
+    allow_always: "始终允许",
+    deny: "拒绝",
+    deny_always: "始终拒绝",
+  };
+
+  let approvalSubGw = null;
+  let approvalSubUnsub = null;
+  let cachedPendingApprovals = [];
+  let approvalsReceivedAt = 0;
+
+  function normalizeApprovalItem(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const aid = String(raw.approval_id || raw.approvalId || raw.id || "").trim();
+    if (!aid) return null;
+    const status = String(raw.status || "pending").trim().toLowerCase();
+    if (status && status !== "pending") return null;
+
+    const disp = (raw.display && typeof raw.display === "object") ? raw.display : {};
+    const scope = (raw.scope && typeof raw.scope === "object") ? raw.scope : {};
+    const proc = (raw.process && typeof raw.process === "object") ? raw.process : {};
+    const pay = (raw.payload && typeof raw.payload === "object") ? raw.payload : {};
+    const netPay = (pay.network_payload && typeof pay.network_payload === "object")
+      ? pay.network_payload
+      : ((pay.connector_payload && typeof pay.connector_payload === "object")
+        ? pay.connector_payload
+        : ((pay.device_payload && typeof pay.device_payload === "object") ? pay.device_payload : {}));
+
+    const approvalType = String(raw.approval_type || pay.type || "").trim();
+    const title = String(
+      disp.card_title || disp.summary_title || disp.action_label || disp.display_name ||
+      raw.action_label || raw.display_name || approvalType || "需要审批"
+    ).trim();
+    const summary = String(
+      disp.purpose_summary || disp.short_explanation || disp.action_description ||
+      (disp.permission_question && (disp.permission_question.text || disp.permission_question.question)) ||
+      raw.purpose_summary || raw.short_explanation || raw.action_description || ""
+    ).trim();
+    const description = String(
+      disp.rich_explanation || disp.review_text || raw.rich_explanation || raw.payload_preview || netPay.payload_preview || ""
+    ).trim();
+    const reason = String(disp.reason || raw.reason || "").trim();
+
+    const detailRows = [];
+    if (Array.isArray(disp.detail_rows)) {
+      for (const r of disp.detail_rows.slice(0, 12)) {
+        if (!r || typeof r !== "object") continue;
+        const lbl = String(r.label || "").trim();
+        const val = String(r.value ?? "").trim();
+        if (lbl || val) detailRows.push({ label: lbl, value: val });
+      }
+    }
+
+    const host = String(netPay.host || raw.host || "").trim();
+    const method = String(netPay.method || raw.method || "").trim();
+    const path = String(netPay.path || raw.path || "").trim();
+    const command = String(
+      proc.observed_command || proc.registered_command || raw.command || proc.binary_path || raw.binary_path || ""
+    ).trim();
+
+    const rawOpts = Array.isArray(raw.decision_options) ? raw.decision_options : [];
+    const decisionOptions = [];
+    for (const o of rawOpts) {
+      if (!o || typeof o !== "object") continue;
+      const kind = String(o.kind || "").trim();
+      if (!ALLOWED_DECISIONS.has(kind)) continue;
+      const lblObj = (o.label && typeof o.label === "object") ? o.label : {};
+      const alwaysScope = String(lblObj.scope || o.scope || "").trim();
+      decisionOptions.push({
+        kind,
+        label: String(o.label_text || DECISION_LABELS[kind] || kind).trim(),
+        always_scope: alwaysScope,
+        opens_url: String(o.opens_url || "").trim(),
+      });
+    }
+    if (!decisionOptions.length) {
+      decisionOptions.push(
+        { kind: "allow_once", label: DECISION_LABELS.allow_once, always_scope: "", opens_url: "" },
+        { kind: "allow_session", label: DECISION_LABELS.allow_session, always_scope: "", opens_url: "" },
+        { kind: "deny", label: DECISION_LABELS.deny, always_scope: "", opens_url: "" }
+      );
+    }
+
+    const credRequired = Boolean(
+      netPay.credential_selection_required || raw.browser_credential_selection_required
+    );
+    const requiresMuseUi = Boolean(
+      REQUIRES_MUSE_UI_TYPES.has(approvalType) ||
+      credRequired ||
+      disp.payment_provider ||
+      disp.payment_setup ||
+      disp.purchase_preapproval ||
+      raw.checkout_provider
+    );
+
+    const threadId = String(scope.thread_id || raw.thread_id || "").trim();
+    const sessionScopeId = String(scope.session_scope_id || raw.session_scope_id || "").trim();
+
+    return {
+      approval_id: aid,
+      status: "pending",
+      approval_type: approvalType,
+      title,
+      summary,
+      description: description.slice(0, 1200),
+      reason,
+      detail_rows: detailRows,
+      host,
+      method,
+      path,
+      command: command.slice(0, 400),
+      thread_id: threadId,
+      session_scope_id: sessionScopeId,
+      task_id: String(scope.task_id || raw.task_id || "").trim(),
+      requested_at_ms: Number(raw.requested_at_ms || 0) || 0,
+      expires_at_ms: Number(raw.request_expires_at_ms || raw.expires_at_ms || 0) || 0,
+      attention_mode: String(disp.attention_mode || "").trim(),
+      decision_options: decisionOptions,
+      requires_muse_ui: requiresMuseUi,
+    };
+  }
+
+  function extractPendingApprovals(resp) {
+    if (!resp || typeof resp !== "object") return [];
+    const rawList = Array.isArray(resp.pending_approvals)
+      ? resp.pending_approvals
+      : (Array.isArray(resp.pending) ? resp.pending : []);
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+      const norm = normalizeApprovalItem(item);
+      if (norm && !seen.has(norm.approval_id)) {
+        seen.add(norm.approval_id);
+        out.push(norm);
+      }
+    }
+    return out;
+  }
+
+  let lastEmittedApprovalsSig = "";
+
+  function emitApprovalsSnapshot(force = false) {
+    try {
+      if (typeof window.__museRpcEmit !== "function") return;
+      const sig = JSON.stringify(cachedPendingApprovals.map((a) => [a.approval_id, a.status, a.title]));
+      if (!force && sig === lastEmittedApprovalsSig) return;
+      lastEmittedApprovalsSig = sig;
+      window.__museRpcEmit(JSON.stringify({
+        type: "approvals",
+        pending: cachedPendingApprovals,
+      }));
+    } catch {}
+  }
+
+  function ensureApprovalSubscription(gw) {
+    if (!gw || typeof gw.onEvent !== "function") return;
+    if (approvalSubGw === gw && approvalSubUnsub) return;
+    if (approvalSubUnsub) {
+      try { approvalSubUnsub(); } catch {}
+      approvalSubUnsub = null;
+    }
+    approvalSubGw = gw;
+    try {
+      const unsub = gw.onEvent("approvals.snapshot", (payload) => {
+        cachedPendingApprovals = extractPendingApprovals(payload);
+        approvalsReceivedAt = Date.now();
+        emitApprovalsSnapshot(false);
+      });
+      if (typeof unsub === "function") approvalSubUnsub = unsub;
+    } catch {}
+  }
+
+  async function refreshApprovalsNow(gw, timeoutMs = 8000) {
+    if (!gw || !gw.isReady) return cachedPendingApprovals;
+    ensureApprovalSubscription(gw);
+    try {
+      const resp = await withTimeout(gw.sendRequest("egress.approvals", {}), timeoutMs);
+      cachedPendingApprovals = extractPendingApprovals(resp);
+      approvalsReceivedAt = Date.now();
+      emitApprovalsSnapshot(false);
+    } catch {}
+    return cachedPendingApprovals;
+  }
+
   function escapeRegex(s) {
     return String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
@@ -757,6 +968,45 @@
       return { ok: true };
     },
 
+    async getApprovals(opts = {}) {
+      const gw = findGateway();
+      if (!gw || !gw.isReady) {
+        return { ok: true, ready: false, pending: cachedPendingApprovals };
+      }
+      ensureApprovalSubscription(gw);
+      const shouldFetch = Boolean(opts && opts.refresh) || approvalsReceivedAt === 0 || (Date.now() - approvalsReceivedAt > 15000);
+      if (shouldFetch) {
+        await refreshApprovalsNow(gw, 8000);
+      }
+      return { ok: true, ready: true, pending: cachedPendingApprovals, updated_at: approvalsReceivedAt };
+    },
+
+    async decideApproval(opts = {}) {
+      const approvalId = String((opts && (opts.approval_id || opts.approvalId)) || "").trim();
+      const decision = String((opts && opts.decision) || "").trim();
+      const alwaysScope = String((opts && (opts.always_scope || opts.alwaysScope)) || "").trim();
+      const reason = String((opts && opts.reason) || "").trim();
+      if (!approvalId) return { ok: false, error: "approval_id required" };
+      if (!ALLOWED_DECISIONS.has(decision)) return { ok: false, error: `unsupported decision: ${decision}` };
+
+      const gw = await requireReadyGateway(this, 15000);
+      ensureApprovalSubscription(gw);
+      const body = { approval_id: approvalId, decision };
+      if ((decision === "allow_always" || decision === "deny_always") && alwaysScope) {
+        body.always_scope = alwaysScope;
+        if (decision === "allow_always") body.allow_always_scope = alwaysScope;
+      }
+      if (reason) body.reason = reason;
+
+      const resp = await withTimeout(gw.sendRequest("egress.approval.decide", body), 15000);
+      await refreshApprovalsNow(gw, 8000);
+      return {
+        ok: true,
+        approval: (resp && resp.approval) ? resp.approval : null,
+        pending: cachedPendingApprovals,
+      };
+    },
+
     async runTurn(opts) {
       const sessionId = String((opts && opts.sessionId) || "").trim();
       const promptText = String((opts && opts.prompt) || "");
@@ -905,6 +1155,7 @@
       let sawBusyAgentStatus = false;
       let sawIdleAfterBusy = false;
       let agentActive = false;
+      let awaitingApproval = false;
       let msgStreaming = false;
       let activeTools = 0;
       let lastEmitAt = 0;
@@ -981,7 +1232,7 @@
       };
 
       const hasTurnOutput = () => Boolean(getCombinedText() || sawPresentation || resourceMap.size > 0);
-      const isTurnBusy = () => Boolean(agentActive || activeTools > 0 || msgStreaming);
+      const isTurnBusy = () => Boolean(agentActive || activeTools > 0 || msgStreaming || awaitingApproval);
 
       const addResources = (list) => {
         let added = 0;
@@ -1267,7 +1518,8 @@
         });
 
         // Primary whole-turn busy/idle signal (exact same signal that drives Muse's Stop button!).
-        // Idle activity_code can be null, "", "online", "idle", "waiting_for_user", "needs_approval", "out_of_credits".
+        // Idle activity_code can be null, "", "online", "idle", "waiting_for_user", "out_of_credits".
+        // "needs_approval" pauses the turn while waiting on user approval (must NOT prematurely finish!).
         sub("agent.status", (p, meta) => {
           if (!matchesAgentStatus(p, meta)) return;
           if (!streamSent) return;
@@ -1279,18 +1531,30 @@
           if (rawCode === undefined) return;
           const code = rawCode == null ? "" : String(rawCode).trim().toLowerCase();
           lastLiveEventAt = Date.now();
+          if (code === "needs_approval") {
+            sawActivity = true;
+            sawBusyAgentStatus = true;
+            awaitingApproval = true;
+            agentActive = false;
+            cancelFinishTimer();
+            emitProgress("awaiting_approval", true, true);
+            refreshApprovalsNow(gw, 6000).catch(() => {});
+            return;
+          }
           if (ACTIVE_AGENT_CODES.has(code)) {
             sawActivity = true;
             sawBusyAgentStatus = true;
+            awaitingApproval = false;
             agentActive = true;
             cancelFinishTimer();
             emitProgress("generating", true, false);
           } else {
             agentActive = false;
+            if (code !== "needs_approval") awaitingApproval = false;
             if (sawBusyAgentStatus || sawActivity) {
               sawIdleAfterBusy = true;
             }
-            if (hasTurnOutput() && (sawBusyAgentStatus || sawActivity)) {
+            if (!isTurnBusy() && hasTurnOutput() && (sawBusyAgentStatus || sawActivity)) {
               const curText = getCombinedText();
               if (needsHandoff && !hasExpectedBlock(curText)) {
                 emitProgress("waiting_handoff", false, true);
@@ -1311,7 +1575,26 @@
           const matched = matchesSession(p, meta, false) || Boolean(rootTaskId && tid && tid === rootTaskId);
           if (!matched) return;
           const st = String((p && p.status) || (inner && inner.status) || "").toLowerCase();
-          if (!st || !TERMINAL_TASK_STATUSES.has(st)) return;
+          if (!st) return;
+          if (ACTIVE_APPROVAL_TASK_STATUSES.has(st)) {
+            sawActivity = true;
+            sawBusyAgentStatus = true;
+            awaitingApproval = true;
+            lastLiveEventAt = Date.now();
+            cancelFinishTimer();
+            emitProgress("awaiting_approval", true, true);
+            refreshApprovalsNow(gw, 6000).catch(() => {});
+            return;
+          }
+          if (RESOLVED_APPROVAL_TASK_STATUSES.has(st)) {
+            awaitingApproval = false;
+            lastLiveEventAt = Date.now();
+            refreshApprovalsNow(gw, 6000).catch(() => {});
+            emitProgress("generating", true, true);
+            return;
+          }
+          if (!TERMINAL_TASK_STATUSES.has(st)) return;
+          awaitingApproval = false;
           // Never prematurely cut off a 0-output turn when a tool/sub-task errors or interrupts
           // before the assistant has written its actual reply!
           if (!hasTurnOutput()) {
@@ -1481,6 +1764,21 @@
             await startTurnSubscribe(gw);
           }
           if (cancelled || turnResolved) return;
+          if (awaitingApproval) {
+            const pend = await refreshApprovalsNow(curGw, 8000);
+            if (cancelled || turnResolved) return;
+            const stillMine = pend.some((a) =>
+              (rootTaskId && a.task_id === rootTaskId) ||
+              (a.thread_id && a.thread_id === sessionId) ||
+              (a.session_scope_id && a.session_scope_id === sessionId) ||
+              (!a.thread_id && !a.task_id)
+            );
+            if (stillMine) {
+              emitProgress("awaiting_approval", true, true);
+              return;
+            }
+            awaitingApproval = false;
+          }
           // When local busy flags are still set, only query history after 15s of live-event silence
           const allowStaleBusyCheck = silentMs >= 15000;
           if (isTurnBusy() && !allowStaleBusyCheck) return;
@@ -1616,7 +1914,7 @@
 
       const finalStatus = taskTerminalStatus || lastMsgDoneStatus || (reconciledByHistory ? "reconciled" : "completed");
       const debugInfo = {
-        ver: "rpc-1.7.0",
+        ver: "rpc-1.8.0",
         sessionId,
         rootAgentId,
         assistantMsgId,

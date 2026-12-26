@@ -1053,6 +1053,102 @@
   #liveElapsed { color: #93c5fd; font-variant-numeric: tabular-nums; font-size: 12px; }
 
   /* Queued Requests Tray (above composer) */
+  #approvalTray {
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 18px 11px;
+    background: rgba(245, 158, 11, 0.08);
+    border-top: 1px solid rgba(245, 158, 11, 0.34);
+    max-height: 280px;
+    overflow-y: auto;
+  }
+  #approvalTray.active { display: flex; }
+  .ap-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fde68a;
+  }
+  .ap-list { display: flex; flex-direction: column; gap: 8px; }
+  .ap-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(17, 24, 39, 0.9);
+    border: 1px solid rgba(245, 158, 11, 0.32);
+  }
+  .ap-card-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .ap-role { font-size: 12.5px; font-weight: 700; color: var(--text); }
+  .ap-title { font-size: 13px; font-weight: 600; color: #fef3c7; }
+  .ap-summary { font-size: 12.5px; color: var(--text); line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+  .ap-meta-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    color: #cbd5e1;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 8px;
+    white-space: pre-wrap;
+    word-break: break-all;
+    max-height: 110px;
+    overflow-y: auto;
+  }
+  .ap-rows {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 3px 10px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .ap-rows b { color: #cbd5e1; font-weight: 600; }
+  .ap-warn {
+    font-size: 11.5px;
+    color: #fcd34d;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.28);
+    border-radius: 7px;
+    padding: 5px 8px;
+  }
+  .ap-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+  .sb-approval-btn {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 8px 10px 2px;
+    padding: 7px 10px;
+    border-radius: 9px;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.42);
+    color: #fde68a;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    text-align: left;
+    transition: background .14s;
+  }
+  .sb-approval-btn:hover { background: rgba(245, 158, 11, 0.22); }
+  .sb-approval-btn.show { display: flex; }
+
   #queueTray {
     display: none;
     flex-direction: column;
@@ -1119,10 +1215,63 @@
 
   /* Composer */
   footer {
+    position: relative;
     padding: 12px 18px 15px;
     background: var(--surface);
     border-top: 1px solid var(--border);
   }
+  #mentionMenu {
+    position: absolute;
+    left: 18px;
+    right: 18px;
+    bottom: calc(100% + 6px);
+    max-width: 360px;
+    max-height: 220px;
+    overflow-y: auto;
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px;
+    border-radius: 12px;
+    background: #171e2c;
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    z-index: 60;
+  }
+  #mentionMenu.open { display: flex; }
+  .mm-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    font: 13px/1.3 inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+  .mm-item:hover, .mm-item.active {
+    background: rgba(59, 130, 246, 0.2);
+    color: #fff;
+  }
+  .mm-role { font-weight: 600; white-space: nowrap; }
+  .mm-sess {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .mm-state { font-size: 10.5px; color: var(--muted); flex-shrink: 0; }
+  .mm-state.on { color: #86efac; }
+  .mm-state.busy { color: #93c5fd; }
+  .row.agent .meta b { cursor: pointer; }
+  .row.agent .meta b:hover { text-decoration: underline; }
   .composer-box {
     display: flex;
     align-items: flex-end;
@@ -1837,6 +1986,10 @@
     </div>
     <div id="sbGroupList" class="sb-groups"></div>
 
+    <button id="sbApprovalBtn" class="sb-approval-btn" type="button" title="查看并处理来自 Muse 的待审批请求">
+      <span>🔔 待审批请求</span>
+      <span id="sbApprovalCount" class="badge readonly">0</span>
+    </button>
     <div class="sb-footer">
       <span id="connText">连接中…</span>
     </div>
@@ -2068,6 +2221,14 @@
             <button id="cancelBtn" class="btn sm danger" type="button" title="立即中断当前群聊进行中的任务">■ 中断</button>
           </div>
 
+          <div id="approvalTray">
+            <div class="ap-head">
+              <span id="approvalTrayTitle">🔔 Muse 审批请求</span>
+              <span style="font-weight:400;color:var(--muted);">Agent 正等待你确认后继续执行</span>
+            </div>
+            <div id="approvalTrayList" class="ap-list"></div>
+          </div>
+
           <div id="queueTray">
             <div class="qt-head">
               <span id="queueTrayTitle">⏳ 待发送队列</span>
@@ -2077,6 +2238,7 @@
           </div>
 
           <footer id="chatFooter">
+            <div id="mentionMenu" role="listbox" aria-label="选择要 @ 的成员"></div>
             <div class="composer-box">
               <textarea id="text" rows="2" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"></textarea>
               <div class="actions">
@@ -2304,6 +2466,12 @@ const msgs = document.getElementById("msgs");
 const liveBar = document.getElementById("liveBar");
 const liveText = document.getElementById("liveText");
 const liveElapsed = document.getElementById("liveElapsed");
+const approvalTray = document.getElementById("approvalTray");
+const approvalTrayTitle = document.getElementById("approvalTrayTitle");
+const approvalTrayList = document.getElementById("approvalTrayList");
+const sbApprovalBtn = document.getElementById("sbApprovalBtn");
+const sbApprovalCount = document.getElementById("sbApprovalCount");
+const mentionMenu = document.getElementById("mentionMenu");
 const queueTray = document.getElementById("queueTray");
 const queueTrayTitle = document.getElementById("queueTrayTitle");
 const queueTrayList = document.getElementById("queueTrayList");
@@ -2333,6 +2501,8 @@ let lastQueuesMap = {};
 let lastQueueSig = "";
 let lastFlowsMap = {};
 let lastFlowSig = "";
+let lastApprovals = [];
+let lastApprovalSig = "";
 let lastCollabs = [];
 let selectedCollabId = "";
 let collabDraft = null;          // deep copy of currently edited collab + dirty flag
@@ -2428,6 +2598,7 @@ function openStyledModal(opts) {
     amCancelBtn.onclick = finishCancel;
     appModalMask.onclick = (e) => { if (e.target === appModalMask) finishCancel(); };
     amInput.onkeydown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter") { e.preventDefault(); finishOk(); }
       else if (e.key === "Escape") { e.preventDefault(); finishCancel(); }
     };
@@ -3251,12 +3422,7 @@ function renderChatHeaderAndMembers(force = false) {
           card.appendChild(det);
         }
 
-        card.onclick = () => {
-          const cur = text.value;
-          const prefix = cur && !cur.endsWith(" ") ? cur + " " : cur;
-          text.value = prefix + "@" + m.role + " ";
-          text.focus();
-        };
+        card.onclick = () => insertMentionIntoComposer(m.role);
         groupChips.appendChild(card);
       }
     }
@@ -3658,8 +3824,16 @@ function buildMessageRow(ev, opts = {}) {
     av.className = "avatar";
     av.style.background = agentCol;
     av.textContent = (ev.who || "A").slice(0, 1).toUpperCase();
-    av.title = `点击更改 ${ev.who || "Agent"} 的专属颜色`;
-    av.onclick = (e) => { e.stopPropagation(); openColorPicker(ev.who || "A", av); };
+    av.title = `点击插入 @${ev.who || "Agent"}（右键更改专属颜色）`;
+    av.onclick = (e) => {
+      e.stopPropagation();
+      if (ev.who) insertMentionIntoComposer(ev.who);
+    };
+    av.oncontextmenu = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openColorPicker(ev.who || "A", av);
+    };
     row.appendChild(av);
   }
 
@@ -3670,7 +3844,14 @@ function buildMessageRow(ev, opts = {}) {
   meta.className = "meta";
   const nameEl = document.createElement("b");
   nameEl.textContent = ev.who;
-  if (agentCol) nameEl.style.color = agentCol;
+  if (agentCol) {
+    nameEl.style.color = agentCol;
+    nameEl.title = `点击插入 @${ev.who || "Agent"}`;
+    nameEl.onclick = (e) => {
+      e.stopPropagation();
+      if (ev.who) insertMentionIntoComposer(ev.who);
+    };
+  }
   const timeEl = document.createElement("span");
   timeEl.textContent = fmtTime(ev.ts);
   meta.appendChild(nameEl);
@@ -5576,10 +5757,12 @@ function renderAll(force = false) {
   } else if (activeTab === "groups") {
     renderChatHeaderAndMembers(force);
     renderLiveStatus();
+    renderApprovalTray(force);
     renderQueueTray(force);
     renderFlowPanel(force);
     if (force || msgs.childElementCount === 0 || msgs.querySelector(".empty-state")) renderTimeline();
   }
+  renderApprovalTray(false);
 }
 
 /* SSE & Polling */
@@ -5653,6 +5836,14 @@ es.addEventListener("flow", (e) => {
     renderFlowPanel(true);
   } catch {}
 });
+es.addEventListener("approvals", (e) => {
+  try {
+    stateEpoch++;
+    const parsed = JSON.parse(e.data);
+    lastApprovals = Array.isArray(parsed) ? parsed : [];
+    renderApprovalTray(true);
+  } catch {}
+});
 es.addEventListener("collabs", (e) => {
   try {
     stateEpoch++;
@@ -5698,6 +5889,7 @@ async function refreshState() {
     if (data.status) lastStatusMap = data.status;
     if (data.queues) lastQueuesMap = data.queues;
     if (data.flows) lastFlowsMap = data.flows;
+    if (Array.isArray(data.approvals)) lastApprovals = data.approvals;
     if (data.collabs) lastCollabs = extractCollabsList(data.collabs);
     if (data.accounts) {
       const prevGid = activeGroupId;
@@ -5748,8 +5940,349 @@ setInterval(() => {
   }
 }, 1000);
 
+/* Muse Approvals Tray & Sidebar Indicator */
+function renderApprovalTray(force = false) {
+  const all = Array.isArray(lastApprovals) ? lastApprovals : [];
+  const total = all.length;
+  sbApprovalCount.textContent = String(total);
+  sbApprovalBtn.classList.toggle("show", total > 0);
+
+  const grp = getCurrentGroup();
+  const gid = grp ? grp.id : "";
+  // Show current group's approvals first, plus any global/unmatched approvals so none are missed
+  const visible = all.filter((a) => !gid || !a.group_id || a.group_id === gid);
+  const sig = JSON.stringify([gid, visible.map((a) => [a.approval_id, a.account_id, a.role, a.title, a.summary, a.requires_muse_ui, (a.decision_options || []).length])]);
+  if (!force && sig === lastApprovalSig) return;
+  lastApprovalSig = sig;
+
+  if (!visible.length) {
+    approvalTray.classList.remove("active");
+    approvalTrayList.innerHTML = "";
+    return;
+  }
+
+  approvalTrayTitle.textContent = `🔔 Muse 待审批请求（${visible.length}）`;
+  approvalTrayList.innerHTML = "";
+  for (const ap of visible) {
+    const card = document.createElement("div");
+    card.className = "ap-card";
+
+    const top = document.createElement("div");
+    top.className = "ap-card-top";
+    const cdot = document.createElement("span");
+    cdot.className = "color-dot";
+    cdot.style.width = "8px";
+    cdot.style.height = "8px";
+    cdot.style.cursor = "default";
+    cdot.style.background = avatarColor(ap.role || "");
+    const roleEl = document.createElement("span");
+    roleEl.className = "ap-role";
+    roleEl.textContent = "@" + (ap.role || ap.account_id);
+    const titleEl = document.createElement("span");
+    titleEl.className = "ap-title";
+    titleEl.textContent = ap.title || "需要审批";
+    top.appendChild(cdot);
+    top.appendChild(roleEl);
+    top.appendChild(titleEl);
+    if (ap.approval_type) {
+      const tb = document.createElement("span");
+      tb.className = "badge";
+      tb.textContent = ap.approval_type;
+      top.appendChild(tb);
+    }
+    if (ap.group_name) {
+      const gb = document.createElement("span");
+      gb.className = "badge in-group";
+      gb.textContent = ap.group_name;
+      top.appendChild(gb);
+    }
+    card.appendChild(top);
+
+    if (ap.summary) {
+      const sum = document.createElement("div");
+      sum.className = "ap-summary";
+      sum.textContent = ap.summary;
+      card.appendChild(sum);
+    }
+
+    const codeParts = [];
+    if (ap.method || ap.host || ap.path) {
+      codeParts.push([ap.method, ap.host, ap.path].filter(Boolean).join(" "));
+    }
+    if (ap.command) codeParts.push(`$ ${ap.command}`);
+    if (ap.description && ap.description !== ap.summary) codeParts.push(ap.description);
+    if (codeParts.length) {
+      const code = document.createElement("div");
+      code.className = "ap-meta-code";
+      code.textContent = codeParts.join("\n");
+      card.appendChild(code);
+    }
+
+    if (Array.isArray(ap.detail_rows) && ap.detail_rows.length) {
+      const rows = document.createElement("div");
+      rows.className = "ap-rows";
+      for (const dr of ap.detail_rows) {
+        const k = document.createElement("b");
+        k.textContent = dr.label || "";
+        const v = document.createElement("span");
+        v.textContent = dr.value || "";
+        rows.appendChild(k);
+        rows.appendChild(v);
+      }
+      card.appendChild(rows);
+    }
+
+    if (ap.requires_muse_ui) {
+      const warn = document.createElement("div");
+      warn.className = "ap-warn";
+      warn.textContent = "⚠ 该审批涉及支付或凭证选择，请在 Muse 网页端完成允许；中继端仅支持直接拒绝。";
+      card.appendChild(warn);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "ap-actions";
+    const opts = Array.isArray(ap.decision_options) && ap.decision_options.length
+      ? ap.decision_options
+      : [
+          { kind: "allow_once", label: "仅本次允许", always_scope: "" },
+          { kind: "allow_session", label: "本会话允许", always_scope: "" },
+          { kind: "deny", label: "拒绝", always_scope: "" },
+        ];
+    const btns = [];
+    let cardBusy = false;
+    for (const opt of opts) {
+      const isAllow = String(opt.kind || "").startsWith("allow_");
+      const isDeny = String(opt.kind || "").startsWith("deny");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn xs " + (opt.kind === "allow_once" ? "primary" : (isDeny ? "danger" : ""));
+      btn.textContent = (isAllow ? "✓ " : "✕ ") + (opt.label || opt.kind);
+      if (ap.requires_muse_ui && isAllow) {
+        btn.disabled = true;
+        btn.title = "支付/凭证类审批请在 Muse 网页完成允许";
+      }
+      btn.onclick = async () => {
+        if (cardBusy) return;
+        cardBusy = true;
+        btns.forEach((b) => { b.disabled = true; });
+        try {
+          const res = await postJson("/approvals/decide", {
+            account_id: ap.account_id,
+            approval_id: ap.approval_id,
+            decision: opt.kind,
+            always_scope: opt.always_scope || "",
+          });
+          if (Array.isArray(res.approvals)) {
+            lastApprovals = res.approvals;
+            renderApprovalTray(true);
+          }
+          uiToast(`已提交审批：${opt.label || opt.kind}`, "ok");
+        } catch (err) {
+          cardBusy = false;
+          btns.forEach((b) => {
+            if (!(ap.requires_muse_ui && b.dataset.isAllow === "1")) b.disabled = false;
+          });
+          uiToast(err.message || "提交审批失败", "err");
+        }
+      };
+      btn.dataset.isAllow = isAllow ? "1" : "0";
+      btns.push(btn);
+      actions.appendChild(btn);
+    }
+    card.appendChild(actions);
+    approvalTrayList.appendChild(card);
+  }
+  approvalTray.classList.add("active");
+}
+
+sbApprovalBtn.onclick = async () => {
+  const first = (lastApprovals || [])[0];
+  if (!first) return;
+  if (first.group_id) {
+    await selectGroup(first.group_id);
+  } else {
+    await switchTabGuarded("groups");
+  }
+  renderApprovalTray(true);
+  approvalTray.scrollIntoView({ behavior: "smooth", block: "nearest" });
+};
+
+/* Composer Mention Helper, @ Autocomplete & IME-safe Controls */
+function resizeComposer() {
+  text.style.height = "auto";
+  text.style.height = Math.min(text.scrollHeight, 140) + "px";
+}
+
+function insertMentionIntoComposer(role) {
+  const cleanRole = String(role || "").trim();
+  if (!cleanRole) return;
+  const cur = text.value;
+  const pos = (typeof text.selectionStart === "number" && document.activeElement === text)
+    ? text.selectionStart
+    : cur.length;
+  const end = (typeof text.selectionEnd === "number" && document.activeElement === text)
+    ? text.selectionEnd
+    : pos;
+  const before = cur.slice(0, pos);
+  const after = cur.slice(end);
+  const needLeadSpace = before.length > 0 && !/\s$/.test(before);
+  const token = (needLeadSpace ? " " : "") + `@${cleanRole} `;
+  text.value = before + token + after;
+  const nextPos = before.length + token.length;
+  resizeComposer();
+  text.focus();
+  text.setSelectionRange(nextPos, nextPos);
+  closeMentionMenu();
+}
+
+let mentionState = { open: false, startIdx: -1, endIdx: -1, items: [], activeIdx: 0 };
+
+function getMentionCandidates(query) {
+  const grp = getCurrentGroup();
+  const gid = grp ? grp.id : "";
+  const q = String(query || "").trim().toLowerCase();
+  const list = [];
+  if (grp && Array.isArray(grp.members) && grp.members.length) {
+    for (const m of grp.members) {
+      const role = String(m.role || "").trim();
+      if (!role) continue;
+      const sess = String(m.session_title || "").trim();
+      if (q && !role.toLowerCase().includes(q) && !sess.toLowerCase().includes(q)) continue;
+      const on = m.status === "online" && Boolean(lastOnlineMap[role]);
+      const busy = Boolean(getRoleBusyInfoInGroup(role, gid));
+      list.push({ role, sess, on, busy });
+    }
+  } else {
+    for (const [role, on] of Object.entries(lastOnlineMap || {})) {
+      if (q && !role.toLowerCase().includes(q)) continue;
+      list.push({ role, sess: "", on: Boolean(on), busy: Boolean(getRoleBusyInfoInGroup(role, gid)) });
+    }
+  }
+  return list;
+}
+
+function closeMentionMenu() {
+  mentionState.open = false;
+  mentionState.items = [];
+  mentionState.activeIdx = 0;
+  mentionMenu.classList.remove("open");
+  mentionMenu.innerHTML = "";
+}
+
+function renderMentionMenu() {
+  if (!mentionState.open || !mentionState.items.length) {
+    closeMentionMenu();
+    return;
+  }
+  mentionMenu.innerHTML = "";
+  mentionState.items.forEach((it, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mm-item" + (idx === mentionState.activeIdx ? " active" : "");
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", idx === mentionState.activeIdx ? "true" : "false");
+
+    const cdot = document.createElement("span");
+    cdot.className = "color-dot";
+    cdot.style.width = "8px";
+    cdot.style.height = "8px";
+    cdot.style.cursor = "default";
+    cdot.style.background = avatarColor(it.role);
+
+    const rEl = document.createElement("span");
+    rEl.className = "mm-role";
+    rEl.textContent = "@" + it.role;
+
+    const sEl = document.createElement("span");
+    sEl.className = "mm-sess";
+    sEl.textContent = it.sess ? `💬 ${it.sess}` : "";
+
+    const stEl = document.createElement("span");
+    stEl.className = "mm-state " + (it.busy ? "busy" : (it.on ? "on" : ""));
+    stEl.textContent = it.busy ? "回复中" : (it.on ? "在线" : "离线");
+
+    btn.appendChild(cdot);
+    btn.appendChild(rEl);
+    btn.appendChild(sEl);
+    btn.appendChild(stEl);
+    btn.onmousedown = (e) => {
+      // Use mousedown so textarea does not blur before insertion
+      e.preventDefault();
+      applyMentionCandidate(idx);
+    };
+    mentionMenu.appendChild(btn);
+  });
+  mentionMenu.classList.add("open");
+  const activeEl = mentionMenu.children[mentionState.activeIdx];
+  if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
+}
+
+function applyMentionCandidate(idx) {
+  const it = mentionState.items[idx];
+  if (!it) return;
+  const cur = text.value;
+  const before = cur.slice(0, mentionState.startIdx);
+  const after = cur.slice(mentionState.endIdx);
+  const insert = `@${it.role} `;
+  const trimmedAfter = after.startsWith(" ") ? after.slice(1) : after;
+  text.value = before + insert + trimmedAfter;
+  const nextPos = before.length + insert.length;
+  closeMentionMenu();
+  resizeComposer();
+  text.focus();
+  text.setSelectionRange(nextPos, nextPos);
+}
+
+function updateMentionMenu() {
+  if (imeComposing) return;
+  const pos = text.selectionStart;
+  if (typeof pos !== "number" || pos !== text.selectionEnd) {
+    closeMentionMenu();
+    return;
+  }
+  const before = text.value.slice(0, pos);
+  const m = /(?:^|[\s\u3000])@([A-Za-z0-9_\-\u4e00-\u9fff]*)$/.exec(before);
+  if (!m) {
+    closeMentionMenu();
+    return;
+  }
+  const query = m[1] || "";
+  const atIdx = before.lastIndexOf("@");
+  const items = getMentionCandidates(query);
+  if (!items.length) {
+    closeMentionMenu();
+    return;
+  }
+  mentionState = {
+    open: true,
+    startIdx: atIdx,
+    endIdx: pos,
+    items,
+    activeIdx: Math.min(mentionState.activeIdx, items.length - 1),
+  };
+  renderMentionMenu();
+}
+
+let imeComposing = false;
+let lastCompEndAt = 0;
+
+text.addEventListener("compositionstart", () => {
+  imeComposing = true;
+});
+text.addEventListener("compositionend", () => {
+  imeComposing = false;
+  lastCompEndAt = Date.now();
+  updateMentionMenu();
+});
+document.addEventListener("click", (e) => {
+  if (mentionState.open && !mentionMenu.contains(e.target) && e.target !== text) {
+    closeMentionMenu();
+  }
+});
+
 /* Composer & Controls */
 async function send() {
+  closeMentionMenu();
   const grp = getCurrentGroup();
   if (!grp) return;
   const t = text.value.trim();
@@ -5823,14 +6356,53 @@ parallelBtn.onclick = () => {
   text.focus();
 };
 text.addEventListener("keydown", (e) => {
+  // Ignore Enter/keys while an IME (e.g. Chinese Pinyin) is composing or just committed
+  if (e.isComposing || e.keyCode === 229 || imeComposing || (e.key === "Enter" && Date.now() - lastCompEndAt < 80)) {
+    return;
+  }
+  if (mentionState.open && mentionState.items.length) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      mentionState.activeIdx = (mentionState.activeIdx + 1) % mentionState.items.length;
+      renderMentionMenu();
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      mentionState.activeIdx = (mentionState.activeIdx - 1 + mentionState.items.length) % mentionState.items.length;
+      renderMentionMenu();
+      return;
+    }
+    if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      applyMentionCandidate(mentionState.activeIdx);
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeMentionMenu();
+      return;
+    }
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     send();
   }
 });
 text.addEventListener("input", () => {
-  text.style.height = "auto";
-  text.style.height = Math.min(text.scrollHeight, 140) + "px";
+  resizeComposer();
+  updateMentionMenu();
+});
+text.addEventListener("click", updateMentionMenu);
+text.addEventListener("keyup", (e) => {
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") updateMentionMenu();
+});
+text.addEventListener("blur", () => {
+  setTimeout(() => {
+    if (document.activeElement !== text && !mentionMenu.contains(document.activeElement)) {
+      closeMentionMenu();
+    }
+  }, 120);
 });
 text.focus();
 </script>

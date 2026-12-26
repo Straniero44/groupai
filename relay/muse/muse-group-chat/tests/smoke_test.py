@@ -1125,6 +1125,47 @@ def main():
         rp_bad = req("POST", "/reply", {"task_id": "nonexistent_tid", "text": "x", "media": "not-a-list"})
         assert rp_bad.get("ok") is False, rp_bad
 
+        # Approvals API sanity checks in pure-relay mode
+        ap_list = req("GET", "/approvals")
+        assert isinstance(ap_list.get("approvals"), list), ap_list
+        assert "approvals" in req("GET", "/state?lite=1")
+        try:
+            req("POST", "/approvals/decide", {"account_id": "a1", "approval_id": "ap1", "decision": "allow_once"})
+            raise AssertionError("POST /approvals/decide with --no-accounts must return 503")
+        except urllib.error.HTTPError as e:
+            assert e.code == 503, e.code
+
+        # AccountManager approval enrichment + decide_approval unit verification
+        class _MockApWorker:
+            def __init__(self):
+                self.calls = []
+            def decide_approval(self, ap_id, dec, always_scope="", reason=""):
+                self.calls.append((ap_id, dec, always_scope, reason))
+                return {"ok": True, "approval": {"approval_id": ap_id, "decision": dec}, "pending": []}
+        with tempfile.TemporaryDirectory() as td_ap:
+            ap_cfg_path = Path(td_ap) / "accounts.json"
+            ap_cfg_path.write_text(json.dumps({
+                "accounts": [{"id": "a_ap", "role": "Anne", "session_id": "s-ap1", "active": True,
+                              "sessions": [{"session_id": "s-ap1", "title": "群房间", "can_send_messages": True}]}],
+                "groups": [{"id": "g_ap", "name": "审批测试群",
+                            "members": [{"account_id": "a_ap", "session_id": "s-ap1", "session_title": "群房间"}]}],
+            }), encoding="utf-8")
+            ap_room = relay_mod.Room()
+            ap_mgr = manager_mod.AccountManager(ap_room, config_path=str(ap_cfg_path))
+            mw = _MockApWorker()
+            ap_mgr._workers["a_ap"] = mw
+            enriched_ap = ap_mgr._enrich_approvals("a_ap", "Anne", [{
+                "approval_id": "ap_001", "title": "允许访问外部域名", "thread_id": "s-ap1",
+                "decision_options": [{"kind": "allow_once", "label": "仅本次允许", "always_scope": ""}],
+            }])
+            assert enriched_ap[0]["group_id"] == "g_ap" and enriched_ap[0]["group_name"] == "审批测试群", enriched_ap
+            ap_room.update_approvals("a_ap", enriched_ap)
+            assert len(ap_room.approvals_snapshot()) == 1
+            bad_dec = ap_mgr.decide_approval("a_ap", "ap_001", "invalid_action")
+            assert bad_dec["ok"] is False, bad_dec
+            ok_dec = ap_mgr.decide_approval("a_ap", "ap_001", "allow_always", always_scope="destination_domain")
+            assert ok_dec["ok"] is True and mw.calls == [("ap_001", "allow_always", "destination_domain", "")], (ok_dec, mw.calls)
+
         # collab.py security & parsing regression checks
         import collab as collab_mod26
         rendered26 = collab_mod26.render_collab_prompt(
