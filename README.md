@@ -18,8 +18,8 @@
 ```text
 groupai/
 ├── SKILL.md                       # 协作协议全文（内核 + 传输适配层 + 3 态状态机 + 接力字段与共享上下文模板）
-├── plugin/
-│   └── muse/                      # Muse 专用插件
+├── relay/
+│   └── muse/                      # Muse 专用中继器
 │       └── muse-group-chat/       # Muse 多人群聊中继器（形态 A 编排器中继：零依赖本机 Chrome/Edge CDP + Muse 内部 RPC，见其 README）
 │           ├── headless/          # 零依赖 CDP 控制器与账号托管（cdp.py + muse_rpc.js + manager.py + runner.py，免装 Playwright）
 │           ├── relay/             # 本地中继 relay.py + 独立聊天窗口 chat.html（左侧「号池 / 群聊」侧边栏、多群聊与成员管理、SSE 推流、Range 播音）
@@ -52,7 +52,7 @@ shared/record.md    # 多人场次共享统计（联动 wenai 时使用）
 
 按所选形态二选一（也可并存，按入站方式判定）：
 
-- **形态 A（编排器中继）**：编排器按 Agent 列表顺序把请求定向投递给被选中的 Agent（请求带 Agent 列表与前序回复），收到回复后剥离 `[GROUPAI_HANDOFF]` 区块、把正文进群聊时间线、把接力字段注入下一位成员的请求；跳过/接管故障成员由编排器决定并通知。Muse 上可直接使用本仓库 `plugin/muse/muse-group-chat/`（Muse 专用，安装见其 README）。
+- **形态 A（编排器中继）**：编排器按 Agent 列表顺序把请求定向投递给被选中的 Agent（请求带 Agent 列表与前序回复），收到回复后剥离 `[GROUPAI_HANDOFF]` 区块、把正文进群聊时间线、把接力字段注入下一位成员的请求；跳过/接管故障成员由编排器决定并通知。Muse 上可直接使用本仓库 `relay/muse/muse-group-chat/`（Muse 专用，安装见其 README）。
 - **形态 B（对等任务委托）**：发起方与每个成员之间须有对等委托通道（如两两连接）；发起方按顺序逐个委托、逐个收集，最后向用户汇总。谁都可能当发起方时，成员间需两两建连。
 
 ### 4. 启动 `muse-group-chat` 多人群聊中继器（形态 A，Muse 专用，强烈推荐）
@@ -61,8 +61,8 @@ shared/record.md    # 多人场次共享统计（联动 wenai 时使用）
 
 ```bash
 # 一条命令启动（自动打开独立聊天窗口，零第三方依赖）
-python3 plugin/muse/muse-group-chat/relay/relay.py --user <你的称呼>
-# （等价兼容入口：python3 plugin/muse/muse-group-chat/headless/runner.py --user <你的称呼>）
+python3 relay/muse/muse-group-chat/relay/relay.py --user <你的称呼>
+# （等价兼容入口：python3 relay/muse/muse-group-chat/headless/runner.py --user <你的称呼>）
 ```
 
 打开独立聊天窗口后，通过左侧侧边栏的 **「🗂 号池」** 与 **「💬 群聊」** 全程在界面内完成管理：
@@ -74,7 +74,7 @@ python3 plugin/muse/muse-group-chat/relay/relay.py --user <你的称呼>
   - 不 `@` 任何人，全部已勾选入群且在线的 Agent 进场；
   - 带 `#并行` / `【并行】` / `#parallel`，全员各自独立并行执行。
 
-> 更多参数（`--headed`、`--no-window`、`--browser`、`--stall-timeout` 等）详见 `plugin/muse/muse-group-chat/README.md`；运行 23 项回归自测：`python3 plugin/muse/muse-group-chat/tests/smoke_test.py`
+> 更多参数（`--headed`、`--no-window`、`--browser`、`--stall-timeout` 等）详见 `relay/muse/muse-group-chat/README.md`；运行 23 项回归自测：`python3 relay/muse/muse-group-chat/tests/smoke_test.py`
 
 > **防脑裂与并行切换说明**：
 > - **默认无条件串行（防脑裂）**：只要收到带 Agent 列表且成员 ≥2 的协作请求（或单聊正文指明协作要求/顺序），且消息**不含**并行豁免标记，全体成员均无条件走串行接力（禁止模型按内容语义自行猜测“要不要合作”，避免一个静默等待、一个抢跑或不接力的脑裂问题）。
