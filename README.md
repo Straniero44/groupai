@@ -6,7 +6,7 @@
 
 - **4 态互斥状态机协议（`SKILL.md`）**：入站先判定唯一身份（`WAIT` / `FIRST` / `MIDDLE` / `LAST`），每个位置的「必须做」与「严禁做」一表写死；群聊命中 ≥2 名名单内成员时默认**无条件串行（禁止语义猜测防脑裂）**，显式携带 `#并行` / `【并行】` / `#parallel` 时全员统一退出并行执行，配合固定工具调用模板与输出 `NO_REPLY` 前强制自检（Exit Gate）。
 - **唯一确定性顺位算法**：以平台 `@` 列表顺序（如 `[DingTalk Mentioned Bots]`）为唯一排序依据（正文中的称呼/别名不覆盖列表顺序）；仅正文点名未 `@` 者排在所有被 `@` 成员之后按出现先后排序；均无可分辨顺位时统一按 `~/shared/member.md` 表序兜底，消除多 Agent 顺位分歧。
-- **宿主层硬兜底插件（`plugin/groupai-guard/`）**：零外部依赖原生 OpenClaw 插件，基于 `message_received` / `llm_input`（只读）/ `before_tool_call` / `after_tool_call` / `agent_end` 钩子实现，兼容 `:group:` / `:channel:` / `:room:` 全渠道群会话且严格隔离私聊（`:direct:` / `:main`）：
+- **宿主层硬兜底插件（`plugin/openclaw/groupai-guard/`）**：零外部依赖原生 OpenClaw 插件，基于 `message_received` / `llm_input`（只读）/ `before_tool_call` / `after_tool_call` / `agent_end` 钩子实现，兼容 `:group:` / `:channel:` / `:room:` 全渠道群会话且严格隔离私聊（`:direct:` / `:main`）：
   - **`message` 漏传/小写 `target` 自动修复（或拦截）**：缓存入站原始大小写 `target`，每次调用 `message`（含纯文字、图文、纯语音 `asVoice=true`）漏传或误转小写时自动补齐还原，绝不反向降级混合大小写 ID；
   - **严格排队锁与并行豁免**：非当前轮次 `activeAgent` 试图发群消息或调用 `tts` 时直接硬拦截；命中 `parallelKeywords`（如 `#并行`）时自动跳过排队与生图锁；
   - **唯一生图权硬锁**：非本轮末位 `LAST`（`image_owner`）试图调用生图工具时直接硬拦截；
@@ -21,11 +21,12 @@
 groupai/
 ├── SKILL.md                          # 全局协作协议（4 态状态机 + 工具与 context.md 模板，放至 ~/.openclaw/skills/groupai/）
 ├── plugin/
-│   └── groupai-guard/                # 可选（强烈推荐）OpenClaw 原生 before_tool_call 硬校验插件（零依赖）
-│       ├── openclaw.plugin.json      # 插件清单、hook 激活声明与 configSchema
-│       ├── package.json              # OpenClaw 扩展入口声明
-│       ├── index.js                  # 钩子核心逻辑（排队锁 / 并行豁免 / target 自动修复 / 生图权与 A2A 校验）
-│       └── test.mjs                  # 本地自测脚本（node test.mjs，28 项断言）
+│   └── openclaw/
+│       └── groupai-guard/            # 可选（强烈推荐）OpenClaw 原生 before_tool_call 硬校验插件（零依赖）
+│           ├── openclaw.plugin.json  # 插件清单、hook 激活声明与 configSchema
+│           ├── package.json          # OpenClaw 扩展入口声明
+│           ├── index.js              # 钩子核心逻辑（排队锁 / 并行豁免 / target 自动修复 / 生图权与 A2A 校验）
+│           └── test.mjs              # 本地自测脚本（node test.mjs，28 项断言）
 └── shared/                           # 共享数据模板（复制到 ~/shared/ 使用）
     ├── member.md                     # 授权用户、协作 Agent 列表（含兜底顺位）与生图特征参考
     ├── context.md                    # 滚动共享上下文（FIRST/MIDDLE 追 1 条，LAST 覆写最终态并裁剪 ≤ 15 条）
@@ -80,7 +81,7 @@ cp shared/record.md ~/shared/record.md
 
 ```bash
 # 本地开发/直接链接目录安装
-openclaw plugins install --link /path/to/groupai/plugin/groupai-guard
+openclaw plugins install --link /path/to/groupai/plugin/openclaw/groupai-guard
 
 # 启用插件（如未自动启用）
 openclaw plugins enable groupai-guard
@@ -113,7 +114,7 @@ openclaw plugins enable groupai-guard
 }
 ```
 
-> 运行本地自测验证插件逻辑：`node plugin/groupai-guard/test.mjs`
+> 运行本地自测验证插件逻辑：`node plugin/openclaw/groupai-guard/test.mjs`
 
 > **防脑裂与并行切换说明**：
 > - **默认无条件串行（防脑裂）**：只要群聊同时命中 ≥2 个位于 `~/shared/member.md` 名单内的 Bot，且消息**不含**并行豁免标记，全体成员均无条件走 `groupai` 串行接力（禁止模型按内容语义自行猜测“要不要合作”，避免出现一个静默等待、一个抢跑或不接力的脑裂问题）。
