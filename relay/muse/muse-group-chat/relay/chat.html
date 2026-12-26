@@ -168,31 +168,37 @@
   }
   .sb-groups::-webkit-scrollbar { width: 5px; }
   .sb-groups::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 4px; }
-  .sb-group-item {
+  .sb-group-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 4px;
     width: 100%;
     border: 1px solid transparent;
     background: transparent;
     color: var(--muted);
-    padding: 8px 10px;
+    padding: 4px 6px 4px 10px;
     border-radius: 9px;
     font-size: 13px;
     cursor: pointer;
-    font-family: inherit;
-    text-align: left;
     transition: all .14s;
   }
-  .sb-group-item:hover {
+  .sb-group-row:hover {
     background: rgba(255, 255, 255, 0.05);
     color: var(--text);
   }
-  .sb-group-item.active {
+  .sb-group-row.active {
     background: rgba(255, 255, 255, 0.08);
     border-color: var(--border-strong);
     color: #fff;
     font-weight: 600;
+  }
+  .sb-group-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 0;
   }
   .sb-group-name {
     flex: 1;
@@ -216,6 +222,40 @@
     padding: 1px 6px;
     border-radius: 999px;
     flex-shrink: 0;
+  }
+  .sb-group-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+  .sb-group-act {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.42;
+    transition: all .14s;
+  }
+  .sb-group-row:hover .sb-group-act { opacity: 0.9; }
+  .sb-group-act:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+    opacity: 1;
+  }
+  .sb-group-act.danger:hover {
+    background: rgba(239, 68, 68, 0.22);
+    color: #fca5a5;
+    opacity: 1;
   }
   .sb-empty-groups {
     font-size: 12px;
@@ -428,6 +468,30 @@
     flex-direction: column;
     gap: 6px;
   }
+  .session-list.scrollable {
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+  .session-list.scrollable::-webkit-scrollbar { width: 5px; }
+  .session-list.scrollable::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 4px; }
+  .pool-more-btn {
+    margin-top: 8px;
+    width: 100%;
+    border: 1px dashed var(--border-strong);
+    background: rgba(255,255,255,0.03);
+    color: var(--muted);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all .14s;
+  }
+  .pool-more-btn:hover {
+    background: rgba(255,255,255,0.07);
+    color: var(--text);
+  }
   .session-row {
     display: flex;
     align-items: center;
@@ -460,73 +524,165 @@
     flex-wrap: wrap;
   }
 
-  /* Chat View: Member Chips + Drawer */
+  /* Chat View: Two-Column Split (Center Timeline + Right Inspector Panel) */
+  .chat-body-split {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
+  }
+  .chat-center {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .chat-right {
+    width: 326px;
+    flex-shrink: 0;
+    background: #121721;
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    padding: 12px 13px 18px;
+    gap: 14px;
+  }
+  .chat-right.hidden { display: none; }
+  .chat-right::-webkit-scrollbar { width: 5px; }
+  .chat-right::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 4px; }
+
+  .rp-section {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 11px 12px;
+  }
+  .rp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .rp-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .rp-sub {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 500;
+  }
+
+  /* Session Status Cards in Right Panel */
   #groupChips {
     display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-    align-items: center;
-    flex: 1;
-    min-width: 140px;
+    flex-direction: column;
+    gap: 7px;
   }
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: 999px;
+  .status-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 10px;
     border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--muted);
-    font-size: 12px;
+    background: var(--surface-2);
+    color: var(--text);
     cursor: pointer;
     font-family: inherit;
+    text-align: left;
     transition: all .14s;
   }
-  .chip .dot {
+  .status-card:hover { background: var(--surface-3); border-color: var(--border-strong); }
+  .status-card.on { border-color: rgba(34, 197, 94, 0.28); }
+  .status-card.busy {
+    background: rgba(59, 130, 246, 0.14);
+    border-color: rgba(59, 130, 246, 0.5);
+  }
+  .status-card.off { opacity: 0.68; }
+  .sc-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .sc-dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
     background: #556070;
+    flex-shrink: 0;
   }
-  .chip.on {
-    color: var(--text);
-    background: rgba(34, 197, 94, 0.11);
-    border-color: rgba(34, 197, 94, 0.34);
+  .status-card.on .sc-dot { background: var(--online); box-shadow: 0 0 6px rgba(34, 197, 94, 0.65); }
+  .status-card.busy .sc-dot { background: #60a5fa; animation: pulse 1s infinite; }
+  .sc-agent {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .chip.on .dot { background: var(--online); box-shadow: 0 0 6px rgba(34, 197, 94, 0.65); }
-  .chip.busy {
-    color: #fff;
-    background: rgba(59, 130, 246, 0.22);
-    border-color: rgba(59, 130, 246, 0.6);
+  .sc-state {
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.06);
+    color: var(--muted);
+    font-weight: 500;
+    flex-shrink: 0;
   }
-  .chip.busy .dot { background: #60a5fa; animation: pulse 1s infinite; }
-  .chip:hover { background: rgba(255, 255, 255, 0.1); }
-  .chip .state-tag { font-size: 10.5px; opacity: 0.78; }
+  .status-card.on .sc-state { background: rgba(34, 197, 94, 0.14); color: #86efac; }
+  .status-card.busy .sc-state { background: rgba(59, 130, 246, 0.26); color: #dbeafe; }
+  .sc-sess {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--muted);
+    padding-left: 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sc-detail {
+    font-size: 11px;
+    color: #93c5fd;
+    padding-left: 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rp-empty {
+    font-size: 12px;
+    color: var(--muted);
+    padding: 8px 4px;
+    text-align: center;
+  }
 
+  /* Session Manager Panel inside Right Column */
   .member-drawer {
     display: none;
     flex-direction: column;
-    gap: 10px;
-    padding: 12px 18px 14px;
-    background: #131822;
-    border-bottom: 1px solid var(--border);
-    max-height: 46vh;
-    overflow-y: auto;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
   }
   .member-drawer.open { display: flex; }
-  .md-title {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--text);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
   .md-hint {
-    font-size: 11.5px;
+    font-size: 11px;
     color: var(--muted);
-    font-weight: 400;
+    line-height: 1.45;
   }
   .member-list {
     display: flex;
@@ -535,57 +691,205 @@
   }
   .member-row {
     display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 11px;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 9px;
     border-radius: 9px;
     background: var(--surface-2);
     border: 1px solid var(--border);
-    flex-wrap: wrap;
+  }
+  .member-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
   }
   .member-name {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     font-weight: 600;
-    font-size: 13px;
-    min-width: 130px;
+    font-size: 12.5px;
+    min-width: 0;
   }
   .select {
     background: var(--surface);
     color: var(--text);
     border: 1px solid var(--border-strong);
     border-radius: 8px;
-    padding: 5px 10px;
-    font-size: 12.5px;
+    padding: 5px 8px;
+    font-size: 12px;
     font-family: inherit;
     outline: none;
+    width: 100%;
   }
   .select:focus { border-color: var(--accent); }
-  .member-row .select { flex: 1; min-width: 210px; max-width: 380px; }
 
   .add-member-bar {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 9px 11px;
+    flex-direction: column;
+    gap: 6px;
+    padding: 9px;
     border-radius: 9px;
     background: rgba(59, 130, 246, 0.07);
     border: 1px dashed rgba(59, 130, 246, 0.35);
-    flex-wrap: wrap;
   }
-  .add-member-bar .select { min-width: 170px; }
-  .add-member-bar .select.sess-sel { flex: 1; min-width: 200px; }
+  .add-member-actions {
+    display: flex;
+    gap: 6px;
+  }
+  .add-member-actions .btn { flex: 1; text-align: center; }
   .inline-err {
     display: none;
-    font-size: 12px;
+    font-size: 11.5px;
     color: #fca5a5;
     background: rgba(239, 68, 68, 0.12);
     border: 1px solid rgba(239, 68, 68, 0.3);
-    padding: 6px 10px;
+    padding: 6px 9px;
     border-radius: 8px;
   }
   .inline-err.show { display: block; }
+
+  /* Multi-Agent Collaboration Flowchart (Right Panel) */
+  #flowSection { display: none; }
+  #flowSection.active { display: flex; }
+  .flow-prompt {
+    font-size: 11.5px;
+    color: var(--muted);
+    background: rgba(255,255,255,0.03);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .flow-canvas {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+  .flow-pill {
+    align-self: center;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .flow-pill.done {
+    background: rgba(34, 197, 94, 0.14);
+    border-color: rgba(34, 197, 94, 0.34);
+    color: #86efac;
+  }
+  .flow-pill.cancelled {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.32);
+    color: #fca5a5;
+  }
+  .flow-pill.partial {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.35);
+    color: #fde68a;
+  }
+
+  .flow-node {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    transition: all .18s;
+  }
+  .flow-node.pending { opacity: 0.62; }
+  .flow-node.active {
+    background: rgba(59, 130, 246, 0.14);
+    border-color: rgba(59, 130, 246, 0.65);
+    box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.2);
+  }
+  .flow-node.done {
+    border-color: rgba(34, 197, 94, 0.42);
+    background: rgba(34, 197, 94, 0.06);
+  }
+  .flow-node.skipped {
+    border-color: rgba(239, 68, 68, 0.42);
+    background: rgba(239, 68, 68, 0.07);
+  }
+  .flow-node.cancelled { opacity: 0.52; }
+  .fn-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .fn-icon {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10.5px;
+    flex-shrink: 0;
+    background: rgba(255,255,255,0.08);
+    color: var(--muted);
+  }
+  .flow-node.active .fn-icon {
+    background: var(--accent);
+    color: #fff;
+    animation: pulse 1.1s infinite;
+  }
+  .flow-node.done .fn-icon { background: rgba(34, 197, 94, 0.22); color: #86efac; }
+  .flow-node.skipped .fn-icon { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
+  .fn-role {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fn-id {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.08);
+    color: #cbd5e1;
+    flex-shrink: 0;
+  }
+  .fn-id.last { background: rgba(168, 85, 247, 0.22); color: #e9d5ff; }
+  .fn-id.first { background: rgba(59, 130, 246, 0.22); color: #bfdbfe; }
+  .fn-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
+    padding-left: 22px;
+  }
+  .fn-sess {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fn-note {
+    font-size: 11px;
+    color: #93c5fd;
+    padding-left: 22px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .flow-node.done .fn-note { color: #86efac; }
+  .flow-node.skipped .fn-note { color: #fca5a5; }
+  .flow-node.pending .fn-note, .flow-node.cancelled .fn-note { color: var(--muted); }
 
   /* Messages Timeline */
   #msgs {
@@ -701,6 +1005,11 @@
     background: var(--accent);
     animation: pulse 1.2s infinite;
   }
+  .sys-pill.done {
+    color: #86efac;
+    background: rgba(34, 197, 94, 0.08);
+    border-color: rgba(34, 197, 94, 0.25);
+  }
   @keyframes pulse {
     0%, 100% { opacity: 1; transform: scale(1); }
     50% { opacity: 0.35; transform: scale(0.75); }
@@ -742,6 +1051,71 @@
   }
   #liveText { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #liveElapsed { color: #93c5fd; font-variant-numeric: tabular-nums; font-size: 12px; }
+
+  /* Queued Requests Tray (above composer) */
+  #queueTray {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    padding: 9px 18px 10px;
+    background: rgba(245, 158, 11, 0.08);
+    border-top: 1px solid rgba(245, 158, 11, 0.28);
+    max-height: 185px;
+    overflow-y: auto;
+  }
+  #queueTray.active { display: flex; }
+  .qt-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: #fcd34d;
+  }
+  .qt-head-hint { color: var(--muted); font-size: 11px; }
+  .qt-list { display: flex; flex-direction: column; gap: 6px; }
+  .qt-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.75);
+    border: 1px solid rgba(245, 158, 11, 0.22);
+  }
+  .qt-badge {
+    flex-shrink: 0;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(245, 158, 11, 0.16);
+    color: #fde68a;
+    border: 1px solid rgba(245, 158, 11, 0.3);
+    white-space: nowrap;
+  }
+  .qt-text {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--text);
+    line-height: 1.4;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    word-break: break-word;
+    cursor: pointer;
+    border-radius: 6px;
+    padding: 2px 4px;
+    transition: background .12s;
+  }
+  .qt-text:hover { background: rgba(255, 255, 255, 0.06); }
+  .qt-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .btn.amber {
+    background: rgba(245, 158, 11, 0.18);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: #fde68a;
+  }
+  .btn.amber:hover { background: rgba(245, 158, 11, 0.3); color: #fff; }
 
   /* Composer */
   footer {
@@ -823,6 +1197,609 @@
   }
   #lightbox.open { display: flex; }
   #lightbox img { max-width: 94vw; max-height: 92vh; border-radius: 10px; box-shadow: 0 12px 48px rgba(0,0,0,0.6); }
+
+  /* Unified Dark Modal Dialog */
+  #appModalMask {
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 8, 14, 0.72);
+    backdrop-filter: blur(4px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 11000;
+    padding: 20px;
+  }
+  #appModalMask.open { display: flex; animation: fadeIn .12s ease; }
+  .app-modal {
+    width: 100%;
+    max-width: 420px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .am-head {
+    padding: 14px 18px 10px;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .am-body {
+    padding: 14px 18px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.55;
+    white-space: pre-wrap;
+  }
+  .am-input {
+    width: 100%;
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    padding: 9px 12px;
+    color: var(--text);
+    font: 13.5px/1.45 inherit;
+    outline: none;
+    transition: border-color .14s;
+  }
+  .am-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2); }
+  .am-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+  }
+  .am-check input { accent-color: var(--danger); width: 15px; height: 15px; cursor: pointer; }
+  .am-foot {
+    padding: 11px 18px 14px;
+    border-top: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.02);
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  /* Unified Toast Notifications */
+  #toastWrap {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    z-index: 12000;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+    max-width: 340px;
+  }
+  .toast {
+    pointer-events: auto;
+    padding: 9px 14px;
+    border-radius: 10px;
+    background: #1c2433;
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    font-size: 12.5px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+    animation: fadeIn .15s ease;
+  }
+  .toast.ok { border-color: rgba(34, 197, 94, 0.45); color: #bbf7d0; }
+  .toast.err { border-color: rgba(239, 68, 68, 0.5); color: #fecaca; background: #29181d; }
+
+  /* Bot & Relay Template Management Views */
+  .placeholder-body {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .relay-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
+  }
+  .relay-sidebar {
+    width: 250px;
+    flex-shrink: 0;
+    border-right: 1px solid var(--border);
+    background: #121721;
+    padding: 12px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow-y: auto;
+  }
+  .rt-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 9px 10px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    text-align: left;
+    transition: all .14s;
+  }
+  .rt-item:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); }
+  .rt-item.selected {
+    background: var(--accent-soft);
+    border-color: rgba(59, 130, 246, 0.4);
+    color: #fff;
+  }
+  .rt-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .rt-item-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rt-item-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .relay-editor {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    padding: 16px 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .relay-editor::-webkit-scrollbar { width: 7px; }
+  .relay-editor::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 4px; }
+  .re-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .re-name-input {
+    flex: 1;
+    min-width: 200px;
+    max-width: 380px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    padding: 7px 11px;
+    color: var(--text);
+    font: 14px/1.4 inherit;
+    font-weight: 600;
+    outline: none;
+  }
+  .re-name-input:focus { border-color: var(--accent); }
+  .re-vars {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .var-chip {
+    border: 1px solid var(--border);
+    background: rgba(255,255,255,0.04);
+    color: #93c5fd;
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    cursor: pointer;
+    transition: all .12s;
+  }
+  .var-chip:hover { background: var(--accent-soft); border-color: rgba(59, 130, 246, 0.45); color: #fff; }
+  .re-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    min-height: 310px;
+  }
+  @media (max-width: 1020px) { .re-grid { grid-template-columns: 1fr; } }
+  .re-pane {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 11px 12px;
+  }
+  .re-pane-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .re-textarea {
+    flex: 1;
+    min-height: 270px;
+    resize: vertical;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 12px;
+    color: var(--text);
+    font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    outline: none;
+  }
+  .re-textarea:focus { border-color: var(--accent); }
+  .re-preview {
+    flex: 1;
+    min-height: 200px;
+    background: #10151f;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 12px;
+    color: #dbeafe;
+    font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-y: auto;
+    margin: 0;
+  }
+
+  /* Collaboration Manager DAG Editor & Right-Panel Binding */
+  .cm-sec-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--muted);
+    padding: 8px 6px 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+  }
+  .cm-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .dag-stage-wrap {
+    position: relative;
+    background: #10151f;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 44px 18px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 44px;
+    min-height: 180px;
+    overflow-x: auto;
+  }
+  .dag-svg {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 1;
+    pointer-events: none;
+    overflow: visible;
+  }
+  .dag-stage-row {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .dag-stage-tag {
+    flex-shrink: 0;
+    width: 34px;
+    height: 24px;
+    border-radius: 7px;
+    background: rgba(59, 130, 246, 0.16);
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    color: #93c5fd;
+    font-size: 11.5px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .dag-stage-nodes {
+    flex: 1;
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .dag-node-card {
+    min-width: 142px;
+    max-width: 210px;
+    flex: 0 1 auto;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1.5px solid var(--border-strong);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    transition: all .14s;
+    user-select: none;
+  }
+  .dag-node-card:hover { background: var(--surface-3); border-color: rgba(59, 130, 246, 0.5); }
+  .dag-node-card.selected {
+    background: rgba(59, 130, 246, 0.16);
+    border-color: #60a5fa;
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22);
+  }
+  .dag-node-card.link-src {
+    border-color: #f59e0b;
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35);
+  }
+  .dag-node-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .dag-node-sub {
+    font-size: 11px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .node-cfg-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 13px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .nc-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .nc-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+    min-width: 150px;
+  }
+  .nc-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .nc-input {
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 6px 9px;
+    color: var(--text);
+    font: 12.5px/1.4 inherit;
+    outline: none;
+    width: 100%;
+  }
+  .nc-input:focus { border-color: var(--accent); }
+  .nc-edge-list {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .edge-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: rgba(255,255,255,0.04);
+    color: var(--muted);
+    font-size: 11.5px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all .12s;
+  }
+  .edge-pill.on {
+    background: rgba(34, 197, 94, 0.16);
+    border-color: rgba(34, 197, 94, 0.5);
+    color: #bbf7d0;
+  }
+  .nc-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+  }
+  .nc-check input { accent-color: var(--accent); cursor: pointer; }
+  .var-help-btn {
+    margin-left: auto;
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: rgba(255,255,255,0.04);
+    color: var(--muted);
+    font-size: 11px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all .12s;
+  }
+  .var-help-btn:hover, .var-help-btn.active {
+    background: rgba(59, 130, 246, 0.16);
+    border-color: rgba(59, 130, 246, 0.45);
+    color: #bfdbfe;
+  }
+  .var-help-box {
+    display: none;
+    background: #10151f;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 6px 14px;
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+  .var-help-box.open { display: grid; }
+  .var-help-item {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    color: var(--muted);
+  }
+  .var-help-item code {
+    flex-shrink: 0;
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.28);
+    border-radius: 4px;
+    padding: 0 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+  }
+  .cb-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .cb-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .cb-bindings {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border);
+  }
+  .cb-bind-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .cb-bind-node {
+    font-size: 11.5px;
+    color: var(--text);
+    min-width: 92px;
+    max-width: 115px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cb-bind-item .select { flex: 1; min-width: 0; font-size: 11.5px; padding: 4px 7px; }
+  .cb-backup-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .cb-backup-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11px;
+    cursor: pointer;
+    font-family: inherit;
+    max-width: 100%;
+    transition: all .12s;
+  }
+  .cb-backup-pill:hover { border-color: rgba(59, 130, 246, 0.5); color: var(--text); }
+  .cb-backup-pill.on {
+    background: rgba(59, 130, 246, 0.16);
+    border-color: rgba(59, 130, 246, 0.55);
+    color: #bfdbfe;
+  }
+  .cb-backup-pill .cb-bk-cnt {
+    font-size: 10px;
+    opacity: 0.8;
+    flex-shrink: 0;
+  }
+  .flow-dag-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 36px;
+    padding: 8px 20px 8px 14px;
+  }
+  .flow-dag-row {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    gap: 10px;
+  }
+  .flow-dag-row .flow-node { flex: 1; min-width: 0; padding: 7px 8px; }
+  .flow-stage-chip {
+    position: absolute;
+    left: -14px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: #1b2436;
+    border: 1px solid var(--border-strong);
+    color: #93c5fd;
+    z-index: 3;
+  }
+  .flow-node.unbound {
+    border-style: dashed;
+    border-color: rgba(239, 68, 68, 0.55);
+    background: rgba(239, 68, 68, 0.08);
+  }
 </style>
 </head>
 <body>
@@ -838,13 +1815,17 @@
     <nav class="sb-nav">
       <button id="navPoolBtn" class="nav-item" type="button">
         <span class="nav-ico">🗂</span>
-        <span>号池</span>
+        <span>号池管理</span>
         <span id="navPoolBadge" class="nav-badge">0</span>
       </button>
-      <button id="navGroupsBtn" class="nav-item active" type="button">
-        <span class="nav-ico">💬</span>
-        <span>群聊</span>
-        <span id="navGroupsBadge" class="nav-badge">0</span>
+      <button id="navBotBtn" class="nav-item" type="button">
+        <span class="nav-ico">🤖</span>
+        <span>Bot 管理</span>
+      </button>
+      <button id="navRelayBtn" class="nav-item" type="button">
+        <span class="nav-ico">🔗</span>
+        <span>协作管理</span>
+        <span id="navRelayBadge" class="nav-badge">3</span>
       </button>
     </nav>
 
@@ -882,62 +1863,320 @@
       <div id="poolList" class="pool-body"></div>
     </section>
 
+    <!-- View 1.5: Bot Management (Reserved Placeholder) -->
+    <section id="botView" class="view">
+      <div class="topbar">
+        <div class="topbar-title">
+          <span>🤖 Bot 管理</span>
+          <span class="topbar-sub">规划中</span>
+        </div>
+      </div>
+      <div class="placeholder-body">
+        <div class="empty-state">
+          <b>🤖 Bot 管理（暂未开放）</b>
+          <div>此模块已预留入口，后续将用于统一配置各 Bot 的人设、能力与路由绑定。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- View 1.6: Collaboration Management (Main DAG / Backup Serial / Parallel) -->
+    <section id="relayView" class="view">
+      <div class="topbar">
+        <div class="topbar-title">
+          <span>🔗 协作管理</span>
+          <span id="relaySummary" class="topbar-sub">主 / 备 / 并行协作配置</span>
+        </div>
+        <div class="topbar-spacer"></div>
+        <button id="cmNewMainBtn" class="btn primary sm" type="button">+ 新建主协作</button>
+        <button id="cmNewBackupBtn" class="btn sm" type="button">+ 新建备协作</button>
+        <button id="cmNewParallelBtn" class="btn sm" type="button">+ 新建并行</button>
+      </div>
+      <div class="relay-body">
+        <div id="relayList" class="relay-sidebar"></div>
+        <div class="relay-editor">
+          <div class="re-head">
+            <input id="reNameInput" class="re-name-input" type="text" placeholder="协作配置名称">
+            <span id="cmTypeBadge" class="badge">主协作</span>
+            <span id="reDirtyTag" style="color:#fcd34d;font-size:12px;display:none;">● 未保存</span>
+            <div class="topbar-spacer"></div>
+            <button id="reResetBtn" class="btn sm" type="button" style="display:none;">恢复默认</button>
+            <button id="reDeleteBtn" class="btn sm danger" type="button" style="display:none;">删除配置</button>
+            <button id="reSaveBtn" class="btn sm primary" type="button">保存配置</button>
+          </div>
+
+          <!-- Parallel Config Editor (no node graph) -->
+          <div id="cmParallelPane" style="display:none;flex-direction:column;gap:12px;">
+            <div class="re-vars">
+              <span>可用变量（悬停看说明，点击插入）：</span>
+              <button class="var-chip cm-p-var" type="button" data-var="{role}" title="当前收到消息的 Agent 称呼（如 AgentA）">{role}</button>
+              <button class="var-chip cm-p-var" type="button" data-var="{user_msg}" title="用户本轮发送的原始消息正文（已剔除 @ 与 #并行 标记）">{user_msg}</button>
+              <button class="var-chip cm-p-var" type="button" data-var="{participants}" title="本轮参与并行回复的全部成员名单（如 AgentA, AgentB）">{participants}</button>
+              <button id="cmParVarHelpBtn" class="var-help-btn" type="button">📖 变量说明</button>
+            </div>
+            <div id="cmParVarHelp" class="var-help-box">
+              <div class="var-help-item"><code>{role}</code><span>当前收到此消息的 Agent 称呼（如 <b>AgentA</b>）</span></div>
+              <div class="var-help-item"><code>{user_msg}</code><span>用户本轮输入的消息正文（已去掉 @ 和 #并行 标记）</span></div>
+              <div class="var-help-item"><code>{participants}</code><span>本轮共同参与并行回复的所有成员名单（逗号分隔）</span></div>
+            </div>
+            <div class="re-grid">
+              <div class="re-pane">
+                <div class="re-pane-title"><span>并行节点接收的消息模板</span></div>
+                <textarea id="cmParPrompt" class="re-textarea" style="min-height:210px;" spellcheck="false"></textarea>
+                <div class="nc-row" style="margin-top:4px;">
+                  <label class="nc-check"><input id="cmParShowUser" type="checkbox" checked> 向用户展示回复正文</label>
+                  <label class="nc-check"><input id="cmParStripTag" type="checkbox" checked> 展示时剥离标记块</label>
+                </div>
+                <div class="nc-row">
+                  <div class="nc-field"><span class="nc-label">可选剥离起始标记</span><input id="cmParStartTag" class="nc-input" placeholder="如 [HANDOFF] 或留空"></div>
+                  <div class="nc-field"><span class="nc-label">可选剥离结束标记</span><input id="cmParEndTag" class="nc-input" placeholder="留空表示剥离至文末"></div>
+                </div>
+              </div>
+              <div class="re-pane">
+                <div class="re-pane-title"><span>并行消息实时预览</span></div>
+                <pre id="cmParPreview" class="re-preview"></pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- Main / Backup DAG Graph Editor -->
+          <div id="cmGraphPane" style="display:none;flex-direction:column;gap:12px;">
+            <div class="cm-toolbar">
+              <button id="cmAddNodeBtn" class="btn sm primary" type="button">+ 添加节点</button>
+              <button id="cmLinkModeBtn" class="btn sm" type="button" title="先点上游节点，再点更大序号节点即可连线或取消连线">🔗 连线模式：关</button>
+              <span id="cmGraphHint">同数字序号 = 同期并行（栅栏同步）；连线只能由低序号指向高序号；点击节点配置收发模板</span>
+            </div>
+
+            <div id="cmDagCanvas" class="dag-stage-wrap"></div>
+
+            <!-- Selected Node Configuration Panel -->
+            <div id="cmNodeCfg" class="node-cfg-box" style="display:none;">
+              <div class="nc-row" style="justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:8px;">
+                <span style="font-size:13px;font-weight:700;">⚙ 节点配置：<span id="ncTitleBadge"></span></span>
+                <button id="ncDeleteNodeBtn" class="btn xs danger" type="button">删除此节点</button>
+              </div>
+
+              <div class="nc-row">
+                <div class="nc-field" style="max-width:220px;">
+                  <span class="nc-label">节点名称（同配置内唯一）</span>
+                  <input id="ncName" class="nc-input" type="text">
+                </div>
+                <div class="nc-field" style="max-width:120px;">
+                  <span class="nc-label">阶段序号（≥1，同号并行）</span>
+                  <input id="ncStage" class="nc-input" type="number" min="1" max="99">
+                </div>
+                <div class="nc-field">
+                  <span class="nc-label">输出连线目标（指向更高序号的下游节点）</span>
+                  <div id="ncEdgePills" class="nc-edge-list"></div>
+                </div>
+              </div>
+
+              <div class="re-vars" id="ncVarBar"></div>
+              <div id="ncVarHelp" class="var-help-box"></div>
+
+              <div class="re-grid">
+                <div class="re-pane">
+                  <div class="re-pane-title"><span>该节点收到的消息模板（Prompt）</span></div>
+                  <textarea id="ncPrompt" class="re-textarea" style="min-height:245px;" spellcheck="false"></textarea>
+                </div>
+                <div class="re-pane">
+                  <div class="re-pane-title"><span>该节点实际发出消息预览</span></div>
+                  <pre id="ncPreview" class="re-preview" style="min-height:245px;"></pre>
+                </div>
+              </div>
+
+              <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:9px;">
+                <div class="nc-row">
+                  <span class="nc-label" style="color:var(--text);">中继如何处理该节点返回的信息</span>
+                  <label class="nc-check" style="margin-left:auto;"><input id="ncShowUser" type="checkbox" checked> 将正文展示在群聊时间线</label>
+                </div>
+                <div class="nc-row">
+                  <div class="nc-field">
+                    <span class="nc-label">输出提取模式</span>
+                    <select id="ncOutMode" class="select">
+                      <option value="full_text">全文传递（不剥离，原文传给下游）</option>
+                      <option value="extract_block">区块提取（按起止标记剥离并传给下游）</option>
+                      <option value="final_only">终结收口（仅展示，不向下游传递）</option>
+                    </select>
+                  </div>
+                  <div class="nc-field">
+                    <span class="nc-label">节点失败策略</span>
+                    <select id="ncFailPolicy" class="select">
+                      <option value="skip">跳过继续下游</option>
+                      <option value="abort">中止本轮协作</option>
+                      <option value="takeover">由上一个成功成员接管</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div id="ncBlockOpts" style="display:none;flex-direction:column;gap:8px;">
+                  <div class="nc-row">
+                    <div class="nc-field">
+                      <span class="nc-label">起始标记（如 [HANDOFF] 或 &lt;handoff&gt;）</span>
+                      <input id="ncStartTag" class="nc-input" type="text" placeholder="[HANDOFF]">
+                    </div>
+                    <div class="nc-field">
+                      <span class="nc-label">结束标记（留空表示提取到文末）</span>
+                      <input id="ncEndTag" class="nc-input" type="text" placeholder="如 [/HANDOFF] 或留空">
+                    </div>
+                  </div>
+                  <div class="nc-row">
+                    <label class="nc-check"><input id="ncStripTag" type="checkbox" checked> 展示给用户时剥离该区块</label>
+                    <label id="ncParseKvWrap" class="nc-check"><input id="ncParseKv" type="checkbox"> 解析 key: value 字段（供上游字段变量引用）</label>
+                  </div>
+                  <div id="ncMissingRow" class="nc-row">
+                    <div class="nc-field" style="max-width:220px;">
+                      <span class="nc-label">未匹配到区块时的兜底策略</span>
+                      <select id="ncMissingPolicy" class="select">
+                        <option value="fallback_full">降级为全文传递（推荐）</option>
+                        <option value="retry_once">自动静默追问补发 1 次</option>
+                        <option value="fail">严格判定该节点失败</option>
+                      </select>
+                    </div>
+                    <div class="nc-field">
+                      <span class="nc-label">可选格式提示尾注（自动附在消息末尾，留空不附）</span>
+                      <input id="ncFormatHint" class="nc-input" type="text" placeholder="例如：回复末尾请附 <handoff>...</handoff>">
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- View 2: Group Chat -->
     <section id="chatView" class="view active">
       <div class="topbar">
         <div class="topbar-title">
           <span id="chatGroupTitle">默认群聊</span>
           <button id="renameGroupBtn" class="btn xs" type="button" title="重命名当前群聊">✎</button>
-          <span id="chatSummary" class="topbar-sub">0 成员</span>
         </div>
-        <div id="groupChips"></div>
-        <button id="memberToggleBtn" class="btn" type="button">👥 管理成员</button>
+        <div class="topbar-spacer"></div>
         <button id="resetBtn" class="btn" type="button" title="清空当前群聊历史记录">清空历史</button>
-        <button id="deleteGroupBtn" class="btn danger" type="button" title="删除当前群聊">删除群聊</button>
+        <button id="rightPanelToggleBtn" class="btn active" type="button" title="展开/收起右侧状态与流程面板">◧ 侧栏</button>
       </div>
 
-      <div id="memberDrawer" class="member-drawer">
-        <div class="md-title">
-          <span>当前群聊成员（已绑定的账号会话）</span>
-          <span class="md-hint">同一群聊禁止添加同一账号的不同会话；如需切换请直接更改下方下拉框</span>
-        </div>
-        <div id="memberList" class="member-list"></div>
-        <div class="add-member-bar">
-          <select id="addAccSelect" class="select" title="从号池选择尚未加入本群的账号"></select>
-          <select id="addSessSelect" class="select sess-sel" title="选择该账号的可发送会话"></select>
-          <button id="addMemberNewSessBtn" class="btn sm" type="button" title="为所选账号立即新建一个旁路会话">+ 新建会话</button>
-          <button id="addMemberBtn" class="btn sm primary" type="button">+ 添加到群聊</button>
-        </div>
-        <div id="memberErr" class="inline-err"></div>
-      </div>
+      <div class="chat-body-split">
+        <div class="chat-center">
+          <div id="msgs"></div>
 
-      <div id="msgs"></div>
-
-      <div id="liveBar">
-        <span class="pulse"></span>
-        <span id="liveText"></span>
-        <span id="liveElapsed"></span>
-        <button id="cancelBtn" class="btn sm danger" type="button" title="立即中断当前群聊进行中的任务">■ 中断</button>
-      </div>
-
-      <footer id="chatFooter">
-        <div class="composer-box">
-          <textarea id="text" rows="2" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"></textarea>
-          <div class="actions">
-            <button id="parallelBtn" class="btn sm" type="button" title="插入 #并行 豁免标记">#并行</button>
-            <button id="send" class="btn primary" type="button">发送</button>
+          <div id="liveBar">
+            <span class="pulse"></span>
+            <span id="liveText"></span>
+            <span id="liveElapsed"></span>
+            <button id="cancelBtn" class="btn sm danger" type="button" title="立即中断当前群聊进行中的任务">■ 中断</button>
           </div>
+
+          <div id="queueTray">
+            <div class="qt-head">
+              <span id="queueTrayTitle">⏳ 待发送队列</span>
+              <span class="qt-head-hint">等待锁解除后自动发送，也可取消或立即发出</span>
+            </div>
+            <div id="queueTrayList" class="qt-list"></div>
+          </div>
+
+          <footer id="chatFooter">
+            <div class="composer-box">
+              <textarea id="text" rows="2" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"></textarea>
+              <div class="actions">
+                <button id="parallelBtn" class="btn sm" type="button" disabled title="请先为群聊绑定并行协作配置">#并行</button>
+                <button id="send" class="btn primary" type="button">发送</button>
+              </div>
+            </div>
+            <div class="hint-bar">
+              <span>@单个 = 单聊 · 多个或不 @ = 走绑定协作 · #并行 = 独立并行</span>
+              <span id="chatHintRight">同一账号可在不同群聊使用不同会话</span>
+            </div>
+          </footer>
         </div>
-        <div class="hint-bar">
-          <span>@单个 = 单聊 · @多个或不 @ = 串行接力 · #并行 = 独立并行</span>
-          <span id="chatHintRight">同一账号可在不同群聊使用不同会话</span>
-        </div>
-      </footer>
+
+        <aside id="chatRight" class="chat-right">
+          <div class="rp-section">
+            <div class="rp-head">
+              <div class="rp-title">
+                <span>📡 会话状态</span>
+                <span id="chatSummary" class="rp-sub">0/0 在线</span>
+              </div>
+              <button id="memberToggleBtn" class="btn xs" type="button">⚙ 管理会话</button>
+            </div>
+            <div id="groupChips"></div>
+            <div id="memberDrawer" class="member-drawer">
+              <div class="md-hint">同一群聊禁止同一账号多会话；已加入其他群聊的会话不可重复绑定。</div>
+              <div id="memberList" class="member-list"></div>
+              <div class="add-member-bar">
+                <select id="addAccSelect" class="select" title="从号池选择尚未加入本群的账号"></select>
+                <select id="addSessSelect" class="select sess-sel" title="选择该账号的可发送会话"></select>
+                <div class="add-member-actions">
+                  <button id="addMemberNewSessBtn" class="btn sm" type="button" title="为所选账号立即新建一个旁路会话">+ 新建会话</button>
+                  <button id="addMemberBtn" class="btn sm primary" type="button">+ 添加到群聊</button>
+                </div>
+              </div>
+              <div id="memberErr" class="inline-err"></div>
+            </div>
+          </div>
+
+          <div id="groupCollabSection" class="rp-section">
+            <div class="rp-head">
+              <div class="rp-title"><span>🔗 协作配置</span></div>
+              <button id="goCollabMgrBtn" class="btn xs" type="button" title="前往协作管理编辑模板">管理模板</button>
+            </div>
+            <div class="cb-row">
+              <span class="cb-label">主协作（任意 DAG · 默认不 @ 触发）</span>
+              <select id="grpMainCollabSel" class="select"></select>
+            </div>
+            <div id="grpNodeBindings" class="cb-bindings" style="display:none;"></div>
+            <div class="cb-row">
+              <span class="cb-label">备协作（可多选 · 按 @ 人数择优匹配）</span>
+              <div id="grpBackupList" class="cb-backup-list"></div>
+            </div>
+            <div class="cb-row">
+              <span class="cb-label">并行协作（#并行 标记使用）</span>
+              <select id="grpParallelCollabSel" class="select"></select>
+            </div>
+            <div id="grpCollabErr" class="inline-err"></div>
+          </div>
+
+          <div id="flowSection" class="rp-section">
+            <div class="rp-head">
+              <div class="rp-title">
+                <span>🔀 协作流程</span>
+              </div>
+              <span id="flowStatusBadge" class="badge">进行中</span>
+            </div>
+            <div id="flowPrompt" class="flow-prompt"></div>
+            <div id="flowCanvas" class="flow-canvas"></div>
+          </div>
+        </aside>
+      </div>
     </section>
   </main>
 </div>
 
 <div id="lightbox"><img id="lightboxImg" alt=""></div>
+
+<div id="appModalMask">
+  <div class="app-modal" role="dialog" aria-modal="true">
+    <div class="am-head">
+      <span id="amTitle">提示</span>
+    </div>
+    <div class="am-body">
+      <div id="amMsg"></div>
+      <input id="amInput" class="am-input" type="text" style="display:none;">
+      <label id="amCheckWrap" class="am-check" style="display:none;">
+        <input id="amCheck" type="checkbox">
+        <span id="amCheckLabel"></span>
+      </label>
+    </div>
+    <div class="am-foot">
+      <button id="amCancelBtn" class="btn sm" type="button">取消</button>
+      <button id="amOkBtn" class="btn sm primary" type="button">确定</button>
+    </div>
+  </div>
+</div>
+
+<div id="toastWrap"></div>
+
 <div id="colorPopover">
   <div class="cp-title"><span id="cpName">选择颜色</span></div>
   <div id="cpSwatches" class="cp-swatches"></div>
@@ -955,13 +2194,16 @@ const connDot = document.getElementById("connDot");
 const connText = document.getElementById("connText");
 const hostBadge = document.getElementById("hostBadge");
 const navPoolBtn = document.getElementById("navPoolBtn");
-const navGroupsBtn = document.getElementById("navGroupsBtn");
+const navBotBtn = document.getElementById("navBotBtn");
+const navRelayBtn = document.getElementById("navRelayBtn");
 const navPoolBadge = document.getElementById("navPoolBadge");
-const navGroupsBadge = document.getElementById("navGroupsBadge");
+const navRelayBadge = document.getElementById("navRelayBadge");
 const sbNewGroupBtn = document.getElementById("sbNewGroupBtn");
 const sbGroupList = document.getElementById("sbGroupList");
 
 const poolView = document.getElementById("poolView");
+const botView = document.getElementById("botView");
+const relayView = document.getElementById("relayView");
 const chatView = document.getElementById("chatView");
 const poolSummary = document.getElementById("poolSummary");
 const poolLoginBtn = document.getElementById("poolLoginBtn");
@@ -970,13 +2212,83 @@ const loginBannerMsg = document.getElementById("loginBannerMsg");
 const loginCancelBtn = document.getElementById("loginCancelBtn");
 const poolList = document.getElementById("poolList");
 
+const relaySummary = document.getElementById("relaySummary");
+const cmNewMainBtn = document.getElementById("cmNewMainBtn");
+const cmNewBackupBtn = document.getElementById("cmNewBackupBtn");
+const cmNewParallelBtn = document.getElementById("cmNewParallelBtn");
+const relayList = document.getElementById("relayList");
+const reNameInput = document.getElementById("reNameInput");
+const cmTypeBadge = document.getElementById("cmTypeBadge");
+const reResetBtn = document.getElementById("reResetBtn");
+const reDeleteBtn = document.getElementById("reDeleteBtn");
+const reSaveBtn = document.getElementById("reSaveBtn");
+const reDirtyTag = document.getElementById("reDirtyTag");
+
+const cmParallelPane = document.getElementById("cmParallelPane");
+const cmParPrompt = document.getElementById("cmParPrompt");
+const cmParShowUser = document.getElementById("cmParShowUser");
+const cmParStripTag = document.getElementById("cmParStripTag");
+const cmParStartTag = document.getElementById("cmParStartTag");
+const cmParEndTag = document.getElementById("cmParEndTag");
+const cmParPreview = document.getElementById("cmParPreview");
+const cmParVarHelpBtn = document.getElementById("cmParVarHelpBtn");
+const cmParVarHelp = document.getElementById("cmParVarHelp");
+
+const cmGraphPane = document.getElementById("cmGraphPane");
+const cmAddNodeBtn = document.getElementById("cmAddNodeBtn");
+const cmLinkModeBtn = document.getElementById("cmLinkModeBtn");
+const cmGraphHint = document.getElementById("cmGraphHint");
+const cmDagCanvas = document.getElementById("cmDagCanvas");
+const cmNodeCfg = document.getElementById("cmNodeCfg");
+const ncTitleBadge = document.getElementById("ncTitleBadge");
+const ncDeleteNodeBtn = document.getElementById("ncDeleteNodeBtn");
+const ncName = document.getElementById("ncName");
+const ncStage = document.getElementById("ncStage");
+const ncEdgePills = document.getElementById("ncEdgePills");
+const ncVarBar = document.getElementById("ncVarBar");
+const ncVarHelp = document.getElementById("ncVarHelp");
+const ncPrompt = document.getElementById("ncPrompt");
+const ncPreview = document.getElementById("ncPreview");
+const ncShowUser = document.getElementById("ncShowUser");
+const ncOutMode = document.getElementById("ncOutMode");
+const ncFailPolicy = document.getElementById("ncFailPolicy");
+const ncBlockOpts = document.getElementById("ncBlockOpts");
+const ncStartTag = document.getElementById("ncStartTag");
+const ncEndTag = document.getElementById("ncEndTag");
+const ncStripTag = document.getElementById("ncStripTag");
+const ncParseKvWrap = document.getElementById("ncParseKvWrap");
+const ncParseKv = document.getElementById("ncParseKv");
+const ncMissingRow = document.getElementById("ncMissingRow");
+const ncMissingPolicy = document.getElementById("ncMissingPolicy");
+const ncFormatHint = document.getElementById("ncFormatHint");
+
+const goCollabMgrBtn = document.getElementById("goCollabMgrBtn");
+const grpMainCollabSel = document.getElementById("grpMainCollabSel");
+const grpNodeBindings = document.getElementById("grpNodeBindings");
+const grpBackupList = document.getElementById("grpBackupList");
+const grpParallelCollabSel = document.getElementById("grpParallelCollabSel");
+const grpCollabErr = document.getElementById("grpCollabErr");
+const parallelBtn = document.getElementById("parallelBtn");
+
+const appModalMask = document.getElementById("appModalMask");
+const amTitle = document.getElementById("amTitle");
+const amMsg = document.getElementById("amMsg");
+const amInput = document.getElementById("amInput");
+const amCheckWrap = document.getElementById("amCheckWrap");
+const amCheck = document.getElementById("amCheck");
+const amCheckLabel = document.getElementById("amCheckLabel");
+const amCancelBtn = document.getElementById("amCancelBtn");
+const amOkBtn = document.getElementById("amOkBtn");
+const toastWrap = document.getElementById("toastWrap");
+
 const chatGroupTitle = document.getElementById("chatGroupTitle");
 const renameGroupBtn = document.getElementById("renameGroupBtn");
 const chatSummary = document.getElementById("chatSummary");
 const groupChips = document.getElementById("groupChips");
 const memberToggleBtn = document.getElementById("memberToggleBtn");
 const resetBtn = document.getElementById("resetBtn");
-const deleteGroupBtn = document.getElementById("deleteGroupBtn");
+const rightPanelToggleBtn = document.getElementById("rightPanelToggleBtn");
+const chatRight = document.getElementById("chatRight");
 const memberDrawer = document.getElementById("memberDrawer");
 const memberList = document.getElementById("memberList");
 const addAccSelect = document.getElementById("addAccSelect");
@@ -984,10 +2296,17 @@ const addSessSelect = document.getElementById("addSessSelect");
 const addMemberNewSessBtn = document.getElementById("addMemberNewSessBtn");
 const addMemberBtn = document.getElementById("addMemberBtn");
 const memberErr = document.getElementById("memberErr");
+const flowSection = document.getElementById("flowSection");
+const flowStatusBadge = document.getElementById("flowStatusBadge");
+const flowPrompt = document.getElementById("flowPrompt");
+const flowCanvas = document.getElementById("flowCanvas");
 const msgs = document.getElementById("msgs");
 const liveBar = document.getElementById("liveBar");
 const liveText = document.getElementById("liveText");
 const liveElapsed = document.getElementById("liveElapsed");
+const queueTray = document.getElementById("queueTray");
+const queueTrayTitle = document.getElementById("queueTrayTitle");
+const queueTrayList = document.getElementById("queueTrayList");
 const chatFooter = document.getElementById("chatFooter");
 const text = document.getElementById("text");
 const lightbox = document.getElementById("lightbox");
@@ -1001,18 +2320,33 @@ const PRESET_COLORS = [
   "#6366f1", "#8b5cf6", "#a855f7", "#d946ef",
 ];
 
-let activeTab = "groups"; // "pool" | "groups"
+let activeTab = "groups"; // "pool" | "bot" | "relay" | "groups"
 let activeGroupId = "";
 try { activeGroupId = localStorage.getItem(ACTIVE_GROUP_KEY) || ""; } catch {}
 let memberDrawerOpen = false;
+let rightPanelOpen = true;
 let autoInitDone = false;
 
 let lastOnlineMap = {};
 let lastStatusMap = {};
+let lastQueuesMap = {};
+let lastQueueSig = "";
+let lastFlowsMap = {};
+let lastFlowSig = "";
+let lastCollabs = [];
+let selectedCollabId = "";
+let collabDraft = null;          // deep copy of currently edited collab + dirty flag
+let selectedNodeId = "";
+let linkMode = false;
+let linkSrcNodeId = "";
+let lastCollabListSig = "";
+let lastGrpCollabSig = "";
 let lastSnap = { accounts: [], groups: [], login: { active: false } };
+const expandedPoolAccounts = new Set();
+const POOL_SESS_PREVIEW_CAP = 5;
 const messagesByGroup = {}; // group_id -> [ev]
 const seenIds = new Set();
-let activeWaitPill = null;
+const waitingPillsByRole = new Map(); // lower role -> pill element
 let lastPoolSig = "";
 let lastMemberSig = "";
 let lastChipsSig = "";
@@ -1032,6 +2366,91 @@ try {
 hostBadge.textContent = location.host || "127.0.0.1";
 lightbox.onclick = () => lightbox.classList.remove("open");
 
+/* Unified Styled Modal Dialogs & Toast Notifications */
+function uiToast(message, type = "info", durationMs = 2800) {
+  const el = document.createElement("div");
+  el.className = "toast" + (type === "ok" ? " ok" : (type === "err" ? " err" : ""));
+  el.textContent = String(message || "");
+  toastWrap.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transition = "opacity .2s";
+    setTimeout(() => el.remove(), 220);
+  }, durationMs);
+}
+
+let activeModalResolver = null;
+function closeActiveModal(result) {
+  appModalMask.classList.remove("open");
+  const res = activeModalResolver;
+  activeModalResolver = null;
+  if (res) res(result);
+}
+
+function openStyledModal(opts) {
+  return new Promise((resolve) => {
+    if (activeModalResolver) closeActiveModal(null);
+    activeModalResolver = resolve;
+    amTitle.textContent = opts.title || "提示";
+    amMsg.textContent = opts.message || "";
+    amMsg.style.display = opts.message ? "" : "none";
+
+    const isInput = Boolean(opts.input);
+    amInput.style.display = isInput ? "" : "none";
+    if (isInput) {
+      amInput.value = opts.value != null ? String(opts.value) : "";
+      amInput.placeholder = opts.placeholder || "";
+    }
+
+    const hasCheck = Boolean(opts.checkboxLabel);
+    amCheckWrap.style.display = hasCheck ? "inline-flex" : "none";
+    if (hasCheck) {
+      amCheck.checked = Boolean(opts.checkboxDefault);
+      amCheckLabel.textContent = opts.checkboxLabel;
+    }
+
+    amCancelBtn.textContent = opts.cancelText || "取消";
+    amOkBtn.textContent = opts.confirmText || "确定";
+    amOkBtn.className = "btn sm " + (opts.danger ? "danger" : "primary");
+
+    const finishOk = () => {
+      if (isInput) closeActiveModal(amInput.value);
+      else if (hasCheck) closeActiveModal({ ok: true, checked: amCheck.checked });
+      else closeActiveModal(true);
+    };
+    const finishCancel = () => {
+      if (isInput) closeActiveModal(null);
+      else if (hasCheck) closeActiveModal({ ok: false, checked: false });
+      else closeActiveModal(false);
+    };
+
+    amOkBtn.onclick = finishOk;
+    amCancelBtn.onclick = finishCancel;
+    appModalMask.onclick = (e) => { if (e.target === appModalMask) finishCancel(); };
+    amInput.onkeydown = (e) => {
+      if (e.key === "Enter") { e.preventDefault(); finishOk(); }
+      else if (e.key === "Escape") { e.preventDefault(); finishCancel(); }
+    };
+
+    appModalMask.classList.add("open");
+    setTimeout(() => {
+      if (isInput) { amInput.focus(); amInput.select(); }
+      else amOkBtn.focus();
+    }, 20);
+  });
+}
+
+function uiPrompt({ title, message = "", value = "", placeholder = "", confirmText = "确定" }) {
+  return openStyledModal({ title, message, input: true, value, placeholder, confirmText });
+}
+
+function uiConfirm({ title, message = "", confirmText = "确定", danger = false, checkboxLabel = "", checkboxDefault = false }) {
+  return openStyledModal({ title, message, confirmText, danger, checkboxLabel, checkboxDefault });
+}
+
+let stateEpoch = 0;
+let refreshInFlight = false;
+
 async function postJson(url, body) {
   const resp = await fetch(url, {
     method: "POST",
@@ -1043,6 +2462,7 @@ async function postJson(url, body) {
   if (!resp.ok || data.ok === false) {
     throw new Error(data.error || `HTTP ${resp.status}`);
   }
+  stateEpoch++;
   return data;
 }
 
@@ -1053,10 +2473,13 @@ function defaultAvatarColor(name) {
   return palette[h % palette.length];
 }
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
 function avatarColor(name) {
   const key = String(name || "");
-  if (Object.prototype.hasOwnProperty.call(customColors, key) && customColors[key]) {
-    return customColors[key];
+  if (Object.prototype.hasOwnProperty.call(customColors, key)) {
+    const raw = String(customColors[key] || "").trim();
+    if (HEX_COLOR_RE.test(raw)) return raw;
   }
   return defaultAvatarColor(key);
 }
@@ -1144,27 +2567,66 @@ cpReset.onclick = (e) => {
 colorPopover.onclick = (e) => e.stopPropagation();
 document.addEventListener("click", () => colorPopover.classList.remove("open"));
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") colorPopover.classList.remove("open");
+  if (e.key === "Escape") {
+    colorPopover.classList.remove("open");
+    if (activeModalResolver) amCancelBtn.click();
+  }
 });
 
 /* Navigation */
+async function confirmDiscardDirtyCollab(actionLabel = "切换") {
+  if (!collabDraft || !collabDraft._dirty) return true;
+  const ok = await uiConfirm({
+    title: "放弃未保存修改？",
+    message: `当前协作配置「${collabDraft.name || collabDraft.id}」有未保存的改动，${actionLabel}后会丢失这些未保存内容。`,
+    confirmText: `放弃并${actionLabel}`,
+    danger: true,
+  });
+  if (ok && collabDraft) collabDraft._dirty = false;
+  return ok;
+}
+
+window.addEventListener("beforeunload", (e) => {
+  if (collabDraft && collabDraft._dirty) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
+
 function setTab(tab) {
   activeTab = tab;
   navPoolBtn.classList.toggle("active", tab === "pool");
-  navGroupsBtn.classList.toggle("active", tab === "groups");
+  navBotBtn.classList.toggle("active", tab === "bot");
+  navRelayBtn.classList.toggle("active", tab === "relay");
   poolView.classList.toggle("active", tab === "pool");
+  botView.classList.toggle("active", tab === "bot");
+  relayView.classList.toggle("active", tab === "relay");
   chatView.classList.toggle("active", tab === "groups");
   renderSidebarGroups();
   if (tab === "groups") {
     renderChatHeaderAndMembers(true);
     renderTimeline();
     renderLiveStatus();
-  } else {
+    renderQueueTray(true);
+    renderFlowPanel(true);
+  } else if (tab === "pool") {
     renderPool(true);
+  } else if (tab === "relay") {
+    renderRelayView(true);
   }
 }
 
-function selectGroup(gid) {
+async function switchTabGuarded(tab) {
+  if (activeTab === "relay" && tab !== "relay") {
+    if (!(await confirmDiscardDirtyCollab("离开"))) return;
+  }
+  setTab(tab);
+}
+
+async function selectGroup(gid) {
+  if (activeTab === "relay") {
+    if (!(await confirmDiscardDirtyCollab("离开"))) return;
+  }
   const prev = activeGroupId;
   activeGroupId = gid;
   try { localStorage.setItem(ACTIVE_GROUP_KEY, gid); } catch {}
@@ -1178,8 +2640,9 @@ function selectGroup(gid) {
   setTab("groups");
 }
 
-navPoolBtn.onclick = () => setTab("pool");
-navGroupsBtn.onclick = () => setTab("groups");
+navPoolBtn.onclick = () => switchTabGuarded("pool");
+navBotBtn.onclick = () => switchTabGuarded("bot");
+navRelayBtn.onclick = () => switchTabGuarded("relay");
 
 function getGroups() {
   return Array.isArray(lastSnap.groups) ? lastSnap.groups : [];
@@ -1213,54 +2676,94 @@ function showMemberErr(msg) {
 
 /* Group Actions */
 async function createNewGroupFlow() {
-  const name = prompt("新建群聊名称（留空自动命名）：", "");
+  const name = await uiPrompt({
+    title: "新建群聊",
+    message: "输入新群聊名称（留空则自动命名）：",
+    value: "",
+    placeholder: "例如：深夜小群 / 研发讨论组",
+    confirmText: "创建",
+  });
   if (name === null) return;
   try {
     const res = await postJson("/groups/create", { name: name.trim() });
     if (res.group && res.group.id) {
+      stateEpoch++;
+      if (!Array.isArray(lastSnap.groups)) lastSnap.groups = [];
+      if (!lastSnap.groups.some((g) => g.id === res.group.id)) {
+        lastSnap.groups.push(res.group);
+      }
       activeGroupId = res.group.id;
       memberDrawerOpen = true;
       try { localStorage.setItem(ACTIVE_GROUP_KEY, activeGroupId); } catch {}
       setTab("groups");
+      uiToast(`已创建群聊「${res.group.name}」`, "ok");
     }
   } catch (err) {
-    alert(err.message);
+    uiToast(err.message, "err");
   }
 }
 
 sbNewGroupBtn.onclick = createNewGroupFlow;
 
-renameGroupBtn.onclick = async () => {
-  const grp = getCurrentGroup();
-  if (!grp) return;
-  const next = prompt("修改群聊名称：", grp.name || "");
+async function renameGroupById(grp) {
+  if (!grp || !grp.id) return;
+  const next = await uiPrompt({
+    title: "重命名群聊",
+    message: `为群聊「${grp.name || grp.id}」设置新名称：`,
+    value: grp.name || "",
+    placeholder: "输入新的群聊名称",
+    confirmText: "保存",
+  });
   if (!next || !next.trim() || next.trim() === grp.name) return;
   try {
     await postJson("/groups/rename", { group_id: grp.id, name: next.trim() });
+    uiToast(`已重命名为「${next.trim()}」`, "ok");
   } catch (err) {
-    alert(err.message);
+    uiToast(err.message, "err");
   }
-};
+}
 
-deleteGroupBtn.onclick = async () => {
-  const grp = getCurrentGroup();
-  if (!grp) return;
-  if (!confirm(`确定删除群聊「${grp.name}」及其聊天记录吗？`)) return;
+renameGroupBtn.onclick = () => renameGroupById(getCurrentGroup());
+
+async function deleteGroupById(grp) {
+  if (!grp || !grp.id) return;
+  const ok = await uiConfirm({
+    title: "删除群聊",
+    message: `确定删除群聊「${grp.name || grp.id}」及其全部聊天记录吗？删除后无法恢复。`,
+    confirmText: "确认删除",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await postJson("/groups/delete", { group_id: grp.id });
+    stateEpoch++;
+    for (const ev of (messagesByGroup[grp.id] || [])) seenIds.delete(ev.id);
     delete messagesByGroup[grp.id];
-    activeGroupId = "";
+    delete lastFlowsMap[grp.id];
+    delete lastQueuesMap[grp.id];
+    if (Array.isArray(lastSnap.groups)) {
+      lastSnap.groups = lastSnap.groups.filter((g) => g.id !== grp.id);
+    }
+    if (activeGroupId === grp.id) activeGroupId = "";
     renderAll(true);
+    uiToast(`已删除群聊「${grp.name || grp.id}」`, "ok");
   } catch (err) {
-    alert(err.message);
+    uiToast(err.message, "err");
   }
-};
+}
 
 memberToggleBtn.onclick = () => {
   memberDrawerOpen = !memberDrawerOpen;
   memberDrawer.classList.toggle("open", memberDrawerOpen);
   memberToggleBtn.classList.toggle("active", memberDrawerOpen);
   if (memberDrawerOpen) renderMemberDrawer(true);
+};
+
+rightPanelToggleBtn.onclick = () => {
+  rightPanelOpen = !rightPanelOpen;
+  chatRight.classList.toggle("hidden", !rightPanelOpen);
+  rightPanelToggleBtn.classList.toggle("active", rightPanelOpen);
+  if (rightPanelOpen) renderFlowPanel(true);
 };
 
 /* Account Login Actions */
@@ -1284,7 +2787,6 @@ function renderSidebarGroups() {
   const groups = getGroups();
   const onlineAccs = accounts.filter((a) => a.status === "online").length;
   navPoolBadge.textContent = accounts.length ? `${onlineAccs}/${accounts.length}` : "0";
-  navGroupsBadge.textContent = String(groups.length);
 
   // Determine which groups currently have busy agents
   const busyGroups = new Set();
@@ -1308,9 +2810,11 @@ function renderSidebarGroups() {
     return;
   }
   for (const g of groups) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "sb-group-item" + (activeTab === "groups" && g.id === activeGroupId ? " active" : "");
+    const row = document.createElement("div");
+    row.className = "sb-group-row" + (activeTab === "groups" && g.id === activeGroupId ? " active" : "");
+
+    const main = document.createElement("div");
+    main.className = "sb-group-main";
     const ico = document.createElement("span");
     ico.textContent = "#";
     ico.style.opacity = "0.55";
@@ -1318,20 +2822,48 @@ function renderSidebarGroups() {
     nameSpan.className = "sb-group-name";
     nameSpan.textContent = g.name || g.id;
     nameSpan.title = g.name || g.id;
-    btn.appendChild(ico);
-    btn.appendChild(nameSpan);
+    main.appendChild(ico);
+    main.appendChild(nameSpan);
     if (busyGroups.has(g.id)) {
       const bdot = document.createElement("span");
       bdot.className = "sb-group-busy";
       bdot.title = "有成员正在回复";
-      btn.appendChild(bdot);
+      main.appendChild(bdot);
     }
     const cnt = document.createElement("span");
     cnt.className = "sb-group-cnt";
     cnt.textContent = String((g.members || []).length);
-    btn.appendChild(cnt);
-    btn.onclick = () => selectGroup(g.id);
-    sbGroupList.appendChild(btn);
+    main.appendChild(cnt);
+    main.onclick = () => selectGroup(g.id);
+
+    const acts = document.createElement("div");
+    acts.className = "sb-group-actions";
+
+    const renBtn = document.createElement("button");
+    renBtn.type = "button";
+    renBtn.className = "sb-group-act";
+    renBtn.textContent = "✎";
+    renBtn.title = `重命名群聊「${g.name || g.id}」`;
+    renBtn.onclick = (e) => {
+      e.stopPropagation();
+      renameGroupById(g);
+    };
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "sb-group-act danger";
+    delBtn.textContent = "✕";
+    delBtn.title = `删除群聊「${g.name || g.id}」`;
+    delBtn.onclick = (e) => {
+      e.stopPropagation();
+      deleteGroupById(g);
+    };
+
+    acts.appendChild(renBtn);
+    acts.appendChild(delBtn);
+    row.appendChild(main);
+    row.appendChild(acts);
+    sbGroupList.appendChild(row);
   }
 }
 
@@ -1367,6 +2899,7 @@ function renderPool(force = false) {
   const sig = JSON.stringify([
     accounts.map((a) => [
       a.id, a.role, a.status, a.status_detail, avatarColor(a.role || ""),
+      expandedPoolAccounts.has(a.id),
       (a.sessions || []).map((s) => [s.session_id, s.title, s.is_primary, s.can_send_messages !== false]),
     ]),
     sessionUsage,
@@ -1450,11 +2983,18 @@ function renderPool(force = false) {
     newSessBtn.type = "button";
     newSessBtn.textContent = "+ 新建会话";
     newSessBtn.onclick = async () => {
-      const title = prompt(`为 @${acc.role} 新建 Muse 会话（可留空使用默认名称）：`, "");
+      const title = await uiPrompt({
+        title: `新建 Muse 会话（@${acc.role}）`,
+        message: "输入新会话名称（可留空使用默认名称）：",
+        value: "",
+        placeholder: "例如：群聊旁路",
+        confirmText: "创建",
+      });
       if (title === null) return;
       try {
         await postJson("/accounts/create-session", { account_id: acc.id, title });
-      } catch (err) { alert(err.message); }
+        uiToast(`已为 @${acc.role} 新建会话`, "ok");
+      } catch (err) { uiToast(err.message, "err"); }
     };
 
     const renBtn = document.createElement("button");
@@ -1469,8 +3009,10 @@ function renderPool(force = false) {
     refBtn.textContent = "↻ 刷新/重连";
     refBtn.onclick = async () => {
       refBtn.disabled = true;
-      try { await postJson("/accounts/refresh", { account_id: acc.id }); }
-      catch (err) { alert(err.message); }
+      try {
+        await postJson("/accounts/refresh", { account_id: acc.id });
+        uiToast(`@${acc.role} 会话已刷新`, "ok");
+      } catch (err) { uiToast(err.message, "err"); }
       finally { refBtn.disabled = false; }
     };
 
@@ -1479,7 +3021,7 @@ function renderPool(force = false) {
     reloginBtn.type = "button";
     reloginBtn.textContent = "重登";
     reloginBtn.onclick = () => {
-      postJson("/accounts/relogin", { account_id: acc.id }).catch((err) => alert(err.message));
+      postJson("/accounts/relogin", { account_id: acc.id }).catch((err) => uiToast(err.message, "err"));
     };
 
     const delBtn = document.createElement("button");
@@ -1487,11 +3029,19 @@ function renderPool(force = false) {
     delBtn.type = "button";
     delBtn.textContent = "删除账号";
     delBtn.onclick = async () => {
-      if (!confirm(`确定从号池删除账号 @${acc.role} 吗？\n删除后会自动将该账号从所有群聊中移出。`)) return;
-      const wipe = confirm("是否同时删除该账号的本地登录缓存目录（profiles）？\n点「确定」彻底清除，点「取消」仅移出号池。");
+      const res = await uiConfirm({
+        title: `删除账号 @${acc.role}`,
+        message: `确定从号池删除账号 @${acc.role} 吗？\n删除后会自动将该账号从所有群聊中移出。`,
+        confirmText: "确认删除",
+        danger: true,
+        checkboxLabel: "同时彻底删除本地登录缓存目录（profiles）",
+        checkboxDefault: false,
+      });
+      if (!res || !res.ok) return;
       try {
-        await postJson("/accounts/remove", { account_id: acc.id, delete_profile: wipe });
-      } catch (err) { alert(err.message); }
+        await postJson("/accounts/remove", { account_id: acc.id, delete_profile: Boolean(res.checked) });
+        uiToast(`已移除账号 @${acc.role}`, "ok");
+      } catch (err) { uiToast(err.message, "err"); }
     };
 
     ops.appendChild(newSessBtn);
@@ -1512,15 +3062,19 @@ function renderPool(force = false) {
     sHead.textContent = `会话列表（共 ${sessions.length} 个，可发送 ${writableCnt} 个）`;
     sessWrap.appendChild(sHead);
 
+    const isExpanded = expandedPoolAccounts.has(acc.id);
+    const hasMore = sessions.length > POOL_SESS_PREVIEW_CAP;
+    const shownSessions = (hasMore && !isExpanded) ? sessions.slice(0, POOL_SESS_PREVIEW_CAP) : sessions;
+
     const sList = document.createElement("div");
-    sList.className = "session-list";
+    sList.className = "session-list" + (isExpanded && hasMore ? " scrollable" : "");
     if (!sessions.length) {
       const none = document.createElement("div");
       none.style.cssText = "font-size:12px;color:var(--muted);padding:4px 2px;";
       none.textContent = "暂无会话，可点击右上角「+ 新建会话」或「↻ 刷新/重连」拉取。";
       sList.appendChild(none);
     } else {
-      for (const s of sessions) {
+      for (const s of shownSessions) {
         const readonly = s.can_send_messages === false;
         const row = document.createElement("div");
         row.className = "session-row" + (readonly ? " readonly" : "");
@@ -1555,17 +3109,38 @@ function renderPool(force = false) {
       }
     }
     sessWrap.appendChild(sList);
+    if (hasMore) {
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "pool-more-btn";
+      moreBtn.textContent = isExpanded
+        ? `收起（仅显示前 ${POOL_SESS_PREVIEW_CAP} 个会话）`
+        : `展开全部 ${sessions.length} 个会话（还有 ${sessions.length - POOL_SESS_PREVIEW_CAP} 个）`;
+      moreBtn.onclick = () => {
+        if (expandedPoolAccounts.has(acc.id)) expandedPoolAccounts.delete(acc.id);
+        else expandedPoolAccounts.add(acc.id);
+        renderPool(true);
+      };
+      sessWrap.appendChild(moreBtn);
+    }
     card.appendChild(sessWrap);
     poolList.appendChild(card);
   }
 }
 
 async function renameAccountFlow(acc) {
-  const next = prompt("修改该账号在群聊中的 @ 称呼：", acc.role || "");
+  const next = await uiPrompt({
+    title: "修改账号称呼",
+    message: `修改 @${acc.role || acc.id} 在群聊中的 @ 称呼：`,
+    value: acc.role || "",
+    placeholder: "例如：April / Anne",
+    confirmText: "保存",
+  });
   if (!next || !next.trim() || next.trim() === acc.role) return;
   try {
     await postJson("/accounts/rename", { account_id: acc.id, role: next.trim() });
-  } catch (err) { alert(err.message); }
+    uiToast(`称呼已更新为 @${next.trim()}`, "ok");
+  } catch (err) { uiToast(err.message, "err"); }
 }
 
 /* Group Chat Header, Chips & Member Drawer */
@@ -1573,16 +3148,17 @@ function renderChatHeaderAndMembers(force = false) {
   const grp = getCurrentGroup();
   const hasGroup = Boolean(grp);
   renameGroupBtn.style.display = hasGroup ? "" : "none";
-  memberToggleBtn.style.display = hasGroup ? "" : "none";
   resetBtn.style.display = hasGroup ? "" : "none";
-  deleteGroupBtn.style.display = hasGroup ? "" : "none";
+  rightPanelToggleBtn.style.display = hasGroup ? "" : "none";
   chatFooter.style.display = hasGroup ? "" : "none";
+  chatRight.classList.toggle("hidden", !hasGroup || !rightPanelOpen);
 
   if (!hasGroup) {
     chatGroupTitle.textContent = "未选择群聊";
-    chatSummary.textContent = "0 成员";
+    chatSummary.textContent = "0/0 在线";
     groupChips.innerHTML = "";
     memberDrawer.classList.remove("open");
+    flowSection.classList.remove("active");
     return;
   }
 
@@ -1590,68 +3166,121 @@ function renderChatHeaderAndMembers(force = false) {
   const onlineMembers = members.filter((m) => m.status === "online" && lastOnlineMap[m.role]).length;
   chatGroupTitle.textContent = grp.name || grp.id;
   chatSummary.textContent = `${onlineMembers}/${members.length} 在线`;
-  memberToggleBtn.textContent = `👥 管理成员 (${members.length})`;
+  memberToggleBtn.textContent = memberDrawerOpen ? "✕ 收起管理" : "⚙ 管理会话";
   memberDrawer.classList.toggle("open", memberDrawerOpen);
   memberToggleBtn.classList.toggle("active", memberDrawerOpen);
 
-  // Render group member chips (clickable @ mentions)
+  function getRoleBusyInfoInGroup(role, gid) {
+    for (const [k, info] of Object.entries(lastStatusMap || {})) {
+      if (!info) continue;
+      const infoRole = info.role || k.split("@")[0];
+      if (infoRole === role && (info.group_id || "default") === gid) return info;
+    }
+    return null;
+  }
+
+  // Render right-panel session status cards (showing BOTH Agent name + Session name!)
   const chipsSig = JSON.stringify([
     grp.id,
-    members.map((m) => [
-      m.account_id, m.role, m.status, Boolean(lastOnlineMap[m.role]),
-      Boolean(lastStatusMap[m.role] && (lastStatusMap[m.role].group_id || "default") === grp.id),
-      avatarColor(m.role || ""),
-    ]),
+    members.map((m) => {
+      const bi = getRoleBusyInfoInGroup(m.role, grp.id);
+      return [
+        m.account_id, m.role, m.status, m.session_id, m.session_title,
+        Boolean(lastOnlineMap[m.role]),
+        Boolean(bi), bi ? bi.detail : "",
+        avatarColor(m.role || ""),
+      ];
+    }),
   ]);
   if (force || chipsSig !== lastChipsSig) {
     lastChipsSig = chipsSig;
     groupChips.innerHTML = "";
-    for (const m of members) {
-      const on = m.status === "online" && Boolean(lastOnlineMap[m.role]);
-      const stInfo = lastStatusMap[m.role];
-      const busyHere = Boolean(stInfo && (stInfo.group_id || "default") === grp.id);
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "chip" + (busyHere ? " busy" : on ? " on" : "");
-      chip.title = busyHere
-        ? stInfo.detail
-        : (on ? `会话：${m.session_title}（点击插入 @${m.role}）` : `${m.role} 当前离线`);
+    if (!members.length) {
+      const empty = document.createElement("div");
+      empty.className = "rp-empty";
+      empty.textContent = "暂未添加会话，点击上方「⚙ 管理会话」添加。";
+      groupChips.appendChild(empty);
+    } else {
+      for (const m of members) {
+        const on = m.status === "online" && Boolean(lastOnlineMap[m.role]);
+        const busyInfo = getRoleBusyInfoInGroup(m.role, grp.id);
+        const busyHere = Boolean(busyInfo);
 
-      const dot = document.createElement("span");
-      dot.className = "dot";
-      const cdot = document.createElement("span");
-      cdot.className = "color-dot";
-      cdot.style.cssText = `width:9px;height:9px;background:${avatarColor(m.role || "")};`;
-      cdot.title = `点击设置 ${m.role} 的颜色`;
-      cdot.onclick = (e) => {
-        e.stopPropagation();
-        openColorPicker(m.role, cdot);
-      };
-      const nameSpan = document.createElement("span");
-      nameSpan.textContent = "@" + m.role;
-      const tagSpan = document.createElement("span");
-      tagSpan.className = "state-tag";
-      tagSpan.textContent = busyHere ? "回复中…" : (on ? "在线" : "离线");
-      chip.appendChild(dot);
-      chip.appendChild(cdot);
-      chip.appendChild(nameSpan);
-      chip.appendChild(tagSpan);
-      chip.onclick = () => {
-        const cur = text.value;
-        const prefix = cur && !cur.endsWith(" ") ? cur + " " : cur;
-        text.value = prefix + "@" + m.role + " ";
-        text.focus();
-      };
-      groupChips.appendChild(chip);
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "status-card " + (busyHere ? "busy" : on ? "on" : "off");
+        card.title = `点击插入 @${m.role}（会话：${m.session_title || m.session_id.slice(0, 8)}）`;
+
+        const top = document.createElement("div");
+        top.className = "sc-top";
+        const dot = document.createElement("span");
+        dot.className = "sc-dot";
+        const cdot = document.createElement("span");
+        cdot.className = "color-dot";
+        cdot.style.width = "9px";
+        cdot.style.height = "9px";
+        cdot.style.background = avatarColor(m.role || "");
+        cdot.title = `点击设置 @${m.role} 的颜色`;
+        cdot.onclick = (e) => {
+          e.stopPropagation();
+          openColorPicker(m.role, cdot);
+        };
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "sc-agent";
+        nameSpan.textContent = "@" + m.role;
+        const stTag = document.createElement("span");
+        stTag.className = "sc-state";
+        stTag.textContent = busyHere ? "回复中…" : (on ? "在线" : "离线");
+        top.appendChild(dot);
+        top.appendChild(cdot);
+        top.appendChild(nameSpan);
+        top.appendChild(stTag);
+        card.appendChild(top);
+
+        const sessLine = document.createElement("div");
+        sessLine.className = "sc-sess";
+        sessLine.textContent = `💬 ${m.session_title || m.session_id.slice(0, 8)}`;
+        sessLine.title = `${m.session_title || ""} (${m.session_id})`;
+        card.appendChild(sessLine);
+
+        if (busyHere && busyInfo.detail) {
+          const det = document.createElement("div");
+          det.className = "sc-detail";
+          det.textContent = busyInfo.detail;
+          det.title = busyInfo.detail;
+          card.appendChild(det);
+        }
+
+        card.onclick = () => {
+          const cur = text.value;
+          const prefix = cur && !cur.endsWith(" ") ? cur + " " : cur;
+          text.value = prefix + "@" + m.role + " ";
+          text.focus();
+        };
+        groupChips.appendChild(card);
+      }
     }
   }
 
   if (memberDrawerOpen) {
     renderMemberDrawer(force);
   }
+  renderGroupCollabPanel(force);
+}
+
+function getSessionOwnerGroup(accountId, sessionId, excludeGroupId = "") {
+  for (const g of getGroups()) {
+    if (excludeGroupId && g.id === excludeGroupId) continue;
+    for (const m of (g.members || [])) {
+      if (m.account_id === accountId && m.session_id === sessionId) return g;
+    }
+  }
+  return null;
 }
 
 function populateAddSessionOptions() {
+  const grp = getCurrentGroup();
+  const curGid = grp ? grp.id : "";
   const aid = addAccSelect.value;
   const acc = getAccounts().find((a) => a.id === aid);
   addSessSelect.innerHTML = "";
@@ -1675,14 +3304,31 @@ function populateAddSessionOptions() {
     addMemberBtn.disabled = true;
     return;
   }
+  let firstFreeVal = "";
   for (const s of writable) {
+    const owner = getSessionOwnerGroup(aid, s.session_id, curGid);
     const opt = document.createElement("option");
     opt.value = s.session_id;
-    const prefix = s.is_primary ? "★ " : "";
+    const prefix = owner ? `[已在「${owner.name || owner.id}」] ` : (s.is_primary ? "★ " : "");
     const label = s.title || s.snippet || s.session_id.slice(0, 8);
     opt.textContent = `${prefix}${label} (${s.session_id.slice(0, 6)})`;
+    if (owner) {
+      opt.disabled = true;
+    } else if (!firstFreeVal) {
+      firstFreeVal = s.session_id;
+    }
     addSessSelect.appendChild(opt);
   }
+  if (!firstFreeVal) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "（该账号会话均已被其他群聊占用，请点「+ 新建会话」）";
+    opt.selected = true;
+    addSessSelect.insertBefore(opt, addSessSelect.firstChild);
+    addMemberBtn.disabled = true;
+    return;
+  }
+  addSessSelect.value = firstFreeVal;
   addMemberBtn.disabled = false;
 }
 
@@ -1695,7 +3341,13 @@ addMemberNewSessBtn.onclick = async () => {
   const aid = addAccSelect.value;
   const acc = getAccounts().find((a) => a.id === aid);
   if (!acc) return;
-  const title = prompt(`为 @${acc.role} 新建 Muse 会话（可留空使用默认名称）：`, "");
+  const title = await uiPrompt({
+    title: `新建 Muse 会话（@${acc.role}）`,
+    message: "输入新会话名称（可留空使用默认名称）：",
+    value: "",
+    placeholder: "例如：群聊旁路",
+    confirmText: "创建",
+  });
   if (title === null) return;
   try {
     const res = await postJson("/accounts/create-session", { account_id: aid, title });
@@ -1705,6 +3357,7 @@ addMemberNewSessBtn.onclick = async () => {
       populateAddSessionOptions();
       addSessSelect.value = res.session.session_id;
     }
+    uiToast(`已为 @${acc.role} 新建会话`, "ok");
   } catch (err) {
     showMemberErr(err.message);
   }
@@ -1741,6 +3394,7 @@ function renderMemberDrawer(force = false) {
 
   const sig = JSON.stringify([
     grp.id,
+    getGroups().map((g) => [g.id, g.name, (g.members || []).map((m) => [m.account_id, m.session_id])]),
     members.map((m) => [m.account_id, m.role, m.status, m.session_id, m.session_title]),
     accounts.map((a) => [
       a.id, a.role, a.status, avatarColor(a.role || ""),
@@ -1757,13 +3411,16 @@ function renderMemberDrawer(force = false) {
     empty.style.cssText = "font-size:12.5px;color:var(--muted);padding:4px 2px;";
     empty.textContent = accounts.length
       ? "当前群聊还没有成员，请从下方选择号池账号及会话添加。"
-      : "号池中还没有 Muse 账号，请先切换到左侧「号池」添加账号。";
+      : "号池中还没有 Muse 账号，请先切换到左侧「号池管理」添加账号。";
     memberList.appendChild(empty);
   } else {
     for (const m of members) {
       const acc = accounts.find((a) => a.id === m.account_id);
       const row = document.createElement("div");
       row.className = "member-row";
+
+      const rowTop = document.createElement("div");
+      rowTop.className = "member-row-top";
 
       const nameWrap = document.createElement("span");
       nameWrap.className = "member-name";
@@ -1779,7 +3436,24 @@ function renderMemberDrawer(force = false) {
       nameWrap.appendChild(cdot);
       nameWrap.appendChild(rSpan);
       nameWrap.appendChild(badge);
-      row.appendChild(nameWrap);
+
+      const rmBtn = document.createElement("button");
+      rmBtn.className = "btn xs danger";
+      rmBtn.type = "button";
+      rmBtn.textContent = "移出";
+      rmBtn.title = `将 @${m.role} 移出当前群聊`;
+      rmBtn.onclick = async () => {
+        showMemberErr("");
+        try {
+          await postJson("/groups/members/remove", { group_id: grp.id, account_id: m.account_id });
+        } catch (err) {
+          showMemberErr(err.message);
+        }
+      };
+
+      rowTop.appendChild(nameWrap);
+      rowTop.appendChild(rmBtn);
+      row.appendChild(rowTop);
 
       const sel = document.createElement("select");
       sel.className = "select";
@@ -1795,14 +3469,17 @@ function renderMemberDrawer(force = false) {
         for (const s of sessions) {
           const opt = document.createElement("option");
           const readonly = s.can_send_messages === false;
+          const owner = getSessionOwnerGroup(m.account_id, s.session_id, grp.id);
           opt.value = s.session_id;
-          const prefix = readonly ? "[只读] " : (s.is_primary ? "★ " : "");
+          const prefix = readonly
+            ? "[只读] "
+            : (owner ? `[已在「${owner.name || owner.id}」] ` : (s.is_primary ? "★ " : ""));
           const label = s.title || s.snippet || s.session_id.slice(0, 8);
           opt.textContent = `${prefix}${label} (${s.session_id.slice(0, 6)})`;
           if (s.session_id === m.session_id) {
             opt.selected = true;
             hasSelected = true;
-          } else if (readonly) {
+          } else if (readonly || owner) {
             opt.disabled = true;
           }
           sel.appendChild(opt);
@@ -1816,6 +3493,7 @@ function renderMemberDrawer(force = false) {
         }
       }
       sel.onchange = async () => {
+        sel.blur();
         showMemberErr("");
         try {
           await postJson("/groups/members/update", {
@@ -1829,20 +3507,6 @@ function renderMemberDrawer(force = false) {
         }
       };
       row.appendChild(sel);
-
-      const rmBtn = document.createElement("button");
-      rmBtn.className = "btn sm danger";
-      rmBtn.type = "button";
-      rmBtn.textContent = "移出群聊";
-      rmBtn.onclick = async () => {
-        showMemberErr("");
-        try {
-          await postJson("/groups/members/remove", { group_id: grp.id, account_id: m.account_id });
-        } catch (err) {
-          showMemberErr(err.message);
-        }
-      };
-      row.appendChild(rmBtn);
       memberList.appendChild(row);
     }
   }
@@ -1890,35 +3554,97 @@ function fmtTime(ts) {
   return d.toTimeString().slice(0, 5);
 }
 
-function clearWaitingPulse() {
-  if (activeWaitPill) {
-    activeWaitPill.classList.remove("waiting");
-    const p = activeWaitPill.querySelector(".pulse");
-    if (p) p.remove();
-    activeWaitPill = null;
-  }
+function stopWaitPillPulse(pill) {
+  if (!pill) return;
+  pill.classList.remove("waiting");
+  const p = pill.querySelector(".pulse");
+  if (p) p.remove();
 }
 
-function buildMessageRow(ev) {
+function clearWaitingPulse(role = "") {
+  const key = String(role || "").trim().toLowerCase();
+  if (key) {
+    const pill = waitingPillsByRole.get(key);
+    if (pill) {
+      stopWaitPillPulse(pill);
+      waitingPillsByRole.delete(key);
+    }
+    return;
+  }
+  for (const pill of waitingPillsByRole.values()) {
+    stopWaitPillPulse(pill);
+  }
+  waitingPillsByRole.clear();
+}
+
+function markWaitPillDone(role) {
+  const cleanRole = String(role || "").trim();
+  const key = cleanRole.toLowerCase();
+  const pill = waitingPillsByRole.get(key);
+  if (!pill) return;
+  stopWaitPillPulse(pill);
+  pill.classList.add("done");
+  const span = pill.querySelector(".sys-pill-text");
+  if (span) span.textContent = `✓ ${cleanRole} 回复完毕`;
+  waitingPillsByRole.delete(key);
+}
+
+function escapeRe(s) {
+  return String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isRoleBusyInGroup(role, gid) {
+  const rLow = String(role || "").trim().toLowerCase();
+  if (!rLow) return false;
+  for (const [k, info] of Object.entries(lastStatusMap || {})) {
+    if (!info || (info.group_id || "default") !== (gid || "default")) continue;
+    const ir = String(info.role || k.split("@")[0] || "").trim().toLowerCase();
+    if (ir === rLow) return true;
+  }
+  return false;
+}
+
+function buildMessageRow(ev, opts = {}) {
   const kind = ev.kind || "agent";
-  if (kind !== "system" || !/^等待\s+.+\s+回复/.test(ev.text || "")) {
-    clearWaitingPulse();
+  if (kind === "agent" && ev.who) {
+    markWaitPillDone(ev.who);
+  } else if (kind === "system") {
+    const txt = ev.text || "";
+    const waitMatch = /^等待\s+(.+?)\s+回复/.exec(txt);
+    if (!waitMatch) {
+      if (/已手动中断|已终止当前冲突任务|协作已中止/.test(txt)) {
+        clearWaitingPulse();
+      } else {
+        for (const [k, pill] of [...waitingPillsByRole.entries()]) {
+          const rName = pill.dataset.waitRole || "";
+          if (rName && new RegExp("^" + escapeRe(rName) + "(?:\\s|（|\\(|$)", "i").test(txt)) {
+            stopWaitPillPulse(pill);
+            waitingPillsByRole.delete(k);
+          }
+        }
+      }
+    }
   }
   const row = document.createElement("div");
   row.className = "row " + kind;
 
   if (kind === "system") {
     const pill = document.createElement("div");
-    const isWait = /^等待\s+.+\s+回复/.test(ev.text || "");
+    const waitMatch = /^等待\s+(.+?)\s+回复/.exec(ev.text || "");
+    const waitRole = waitMatch ? waitMatch[1].trim() : "";
+    const isWait = Boolean(waitMatch) && (!opts.isReplay || isRoleBusyInGroup(waitRole, ev.group_id || activeGroupId));
     pill.className = "sys-pill" + (isWait ? " waiting" : "");
     if (isWait) {
-      clearWaitingPulse();
+      const key = waitRole.toLowerCase();
+      clearWaitingPulse(key);
+      pill.dataset.waitRole = waitRole;
       const dot = document.createElement("span");
       dot.className = "pulse";
       pill.appendChild(dot);
-      activeWaitPill = pill;
+      waitingPillsByRole.set(key, pill);
     }
     const span = document.createElement("span");
+    span.className = "sys-pill-text";
     span.textContent = ev.text;
     pill.appendChild(span);
     row.appendChild(pill);
@@ -1963,7 +3689,7 @@ function buildMessageRow(ev) {
     const mList = document.createElement("div");
     mList.className = "media-list";
     for (const m of ev.media) {
-      if (!m || typeof m.url !== "string" || !m.url.startsWith("/media/")) continue;
+      if (!m || typeof m.url !== "string" || !/^\/media\/[^/\\?#]+$/.test(m.url)) continue;
       if (m.kind === "image") {
         const img = document.createElement("img");
         img.className = "media-img";
@@ -1989,6 +3715,7 @@ function buildMessageRow(ev) {
         a.href = m.url;
         a.textContent = "📎 " + (m.name || "附件");
         a.target = "_blank";
+        a.rel = "noopener noreferrer";
         mList.appendChild(a);
       }
     }
@@ -2032,8 +3759,8 @@ function renderTimeline() {
     b.textContent = `${grp.name} · 准备就绪`;
     const d = document.createElement("div");
     d.textContent = (grp.members || []).length
-      ? "点击顶部绿色成员徽章可插入 @名字；不 @ 任何人则让当前群聊的全部在线成员依次串行接力，带 #并行 可同时独立回复。"
-      : "当前群聊尚未添加成员，请在上方「管理成员」面板中添加号池账号的会话。";
+      ? "点击右侧「会话状态」卡片可插入 @名字；在右侧绑定协作配置后，不 @ 默认执行主协作，手动 @ 多个按主/备协作执行，带 #并行 则走并行协作。"
+      : "当前群聊尚未添加会话，请在右侧「⚙ 管理会话」面板中添加号池账号的会话。";
     empty.appendChild(b);
     empty.appendChild(d);
     msgs.appendChild(empty);
@@ -2041,7 +3768,7 @@ function renderTimeline() {
   }
 
   for (const ev of list) {
-    msgs.appendChild(buildMessageRow(ev));
+    msgs.appendChild(buildMessageRow(ev, { isReplay: true }));
   }
   msgs.scrollTop = msgs.scrollHeight;
 }
@@ -2078,6 +3805,1759 @@ function renderLiveStatus() {
   liveBar.classList.add("active");
 }
 
+function renderQueueTray(force = false) {
+  const grp = getCurrentGroup();
+  const gid = grp ? grp.id : "";
+  const items = (gid && Array.isArray(lastQueuesMap[gid])) ? lastQueuesMap[gid] : [];
+  const sig = JSON.stringify([gid, items]);
+  if (!force && sig === lastQueueSig) return;
+  lastQueueSig = sig;
+  if (!gid || !items.length) {
+    queueTray.classList.remove("active");
+    queueTrayList.innerHTML = "";
+    return;
+  }
+  queueTrayTitle.textContent = `⏳ 待发送队列（${items.length}）`;
+  queueTrayList.innerHTML = "";
+  for (const it of items) {
+    const row = document.createElement("div");
+    row.className = "qt-item";
+
+    const badge = document.createElement("span");
+    badge.className = "qt-badge";
+    const blockers = Array.isArray(it.blocked_by) && it.blocked_by.length ? it.blocked_by.join("/") : "";
+    badge.textContent = blockers ? `等 ${blockers}` : "排队中";
+
+    const txt = document.createElement("div");
+    txt.className = "qt-text";
+    txt.textContent = it.text || "";
+    txt.title = "点击撤销排队并回到输入框修改：\n" + (it.text || "");
+
+    const actions = document.createElement("div");
+    actions.className = "qt-actions";
+
+    const editQBtn = document.createElement("button");
+    editQBtn.type = "button";
+    editQBtn.className = "btn xs";
+    editQBtn.textContent = "✎ 修改";
+    editQBtn.title = "撤销此条排队并放回输入框继续编辑";
+
+    const sendNowBtn = document.createElement("button");
+    sendNowBtn.type = "button";
+    sendNowBtn.className = "btn xs amber";
+    sendNowBtn.textContent = "⚡ 立即发出";
+    sendNowBtn.title = "终止当前冲突请求并立即发送此条消息";
+
+    const cancelQBtn = document.createElement("button");
+    cancelQBtn.type = "button";
+    cancelQBtn.className = "btn xs danger";
+    cancelQBtn.textContent = "✕ 取消";
+    cancelQBtn.title = "取消此条排队消息";
+
+    let rowBusy = false;
+    const setRowDisabled = (v) => {
+      rowBusy = v;
+      editQBtn.disabled = v;
+      sendNowBtn.disabled = v;
+      cancelQBtn.disabled = v;
+    };
+
+    const recallToComposer = async () => {
+      if (rowBusy) return;
+      setRowDisabled(true);
+      try {
+        const res = await postJson("/queue/cancel", { group_id: gid, queue_id: it.id });
+        if (res.cancelled) {
+          const curDraft = text.value.trim();
+          text.value = curDraft ? `${it.text || ""}\n${curDraft}` : (it.text || "");
+          text.style.height = "auto";
+          text.style.height = Math.min(text.scrollHeight, 140) + "px";
+          text.focus();
+          text.setSelectionRange(text.value.length, text.value.length);
+          uiToast("已撤回至输入框，可修改后重新发送", "ok", 2000);
+        } else {
+          setRowDisabled(false);
+          uiToast("该消息已开始发送，无法撤回修改", "info");
+        }
+      } catch (err) {
+        setRowDisabled(false);
+        uiToast(err.message, "err");
+      }
+    };
+
+    txt.onclick = recallToComposer;
+    editQBtn.onclick = recallToComposer;
+
+    sendNowBtn.onclick = async () => {
+      if (rowBusy) return;
+      setRowDisabled(true);
+      try {
+        await postJson("/queue/send-now", { group_id: gid, queue_id: it.id });
+      } catch (err) {
+        setRowDisabled(false);
+        uiToast(err.message, "err");
+      }
+    };
+
+    cancelQBtn.onclick = async () => {
+      if (rowBusy) return;
+      setRowDisabled(true);
+      try {
+        await postJson("/queue/cancel", { group_id: gid, queue_id: it.id });
+      } catch (err) {
+        setRowDisabled(false);
+        uiToast(err.message, "err");
+      }
+    };
+
+    actions.appendChild(editQBtn);
+    actions.appendChild(sendNowBtn);
+    actions.appendChild(cancelQBtn);
+    row.appendChild(badge);
+    row.appendChild(txt);
+    row.appendChild(actions);
+    queueTrayList.appendChild(row);
+  }
+  queueTray.classList.add("active");
+}
+
+/* Shared SVG DAG Edge Renderer (Obstacle-Aware Routing + Crisp Geometric Arrowheads) */
+function buildRoundedOrthPath(pts, radius = 8) {
+  if (!pts || pts.length < 2) return "";
+  const clean = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const prev = clean[clean.length - 1];
+    if (Math.hypot(pts[i].x - prev.x, pts[i].y - prev.y) > 0.5) clean.push(pts[i]);
+  }
+  if (clean.length < 2) return "";
+  let d = `M ${clean[0].x.toFixed(1)} ${clean[0].y.toFixed(1)}`;
+  for (let i = 1; i < clean.length - 1; i++) {
+    const p0 = clean[i - 1], p1 = clean[i], p2 = clean[i + 1];
+    const d1 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+    const d2 = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const r = Math.min(radius, d1 / 2, d2 / 2);
+    if (r < 0.5) {
+      d += ` L ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+      continue;
+    }
+    const ax = p1.x - ((p1.x - p0.x) / d1) * r;
+    const ay = p1.y - ((p1.y - p0.y) / d1) * r;
+    const bx = p1.x + ((p2.x - p1.x) / d2) * r;
+    const by = p1.y + ((p2.y - p1.y) / d2) * r;
+    d += ` L ${ax.toFixed(1)} ${ay.toFixed(1)} Q ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} ${bx.toFixed(1)} ${by.toFixed(1)}`;
+  }
+  const last = clean[clean.length - 1];
+  d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+  return d;
+}
+
+function drawSvgDagArrows(container, svg, edges, attrName, edgeClassFn) {
+  requestAnimationFrame(() => {
+    if (!container.isConnected || !svg.isConnected) return;
+    const ns = "http://www.w3.org/2000/svg";
+    const strokeColors = {
+      default: "#64748b",
+      passed: "#22c55e",
+      active: "#60a5fa",
+      skipped: "#f59e0b",
+    };
+
+    const measureBoxes = () => {
+      const cRect = container.getBoundingClientRect();
+      const originX = cRect.left + (container.clientLeft || 0) - (container.scrollLeft || 0);
+      const originY = cRect.top + (container.clientTop || 0) - (container.scrollTop || 0);
+      const rectById = new Map();
+      const allRects = [];
+      for (const el of container.querySelectorAll(`[${attrName}]`)) {
+        const id = el.getAttribute(attrName);
+        const r = el.getBoundingClientRect();
+        if (!id || r.width <= 0 || r.height <= 0) continue;
+        const box = {
+          id,
+          left: r.left - originX,
+          right: r.right - originX,
+          top: r.top - originY,
+          bottom: r.bottom - originY,
+          width: r.width,
+          height: r.height,
+          cx: r.left - originX + r.width / 2,
+        };
+        rectById.set(id, box);
+        allRects.push(box);
+      }
+      return { rectById, allRects };
+    };
+
+    // Reset any prior dynamic padding before measuring
+    container.style.paddingRight = "";
+    let { rectById, allRects } = measureBoxes();
+    const validEdges = (edges || []).filter((e) => rectById.has(e.from) && rectById.has(e.to));
+    svg.innerHTML = "";
+    if (!validEdges.length) return;
+
+    // Pass 1: Classify direct vs obstacle-bypass edges (re-run if paddingRight shifts layout)
+    const classifyEdges = () => {
+      const eInfo = new Map();
+      const bypasses = [];
+      for (const e of validEdges) {
+        const sb = rectById.get(e.from);
+        const db = rectById.get(e.to);
+        const blockers = allRects.filter(
+          (b) => b.id !== sb.id && b.id !== db.id && b.bottom > sb.bottom + 4 && b.top < db.top - 4
+        );
+        const xMin = Math.min(sb.cx, db.cx) - 12;
+        const xMax = Math.max(sb.cx, db.cx) + 12;
+        const hitBlockers = blockers.filter((b) => b.right >= xMin && b.left <= xMax);
+        const isBypass = hitBlockers.length > 0 && (db.top - sb.bottom) > 20;
+        const info = {
+          edge: e,
+          isBypass,
+          span: db.top - sb.bottom,
+          blockers,
+          lane: -1,
+        };
+        eInfo.set(e, info);
+        if (isBypass) bypasses.push(info);
+      }
+      bypasses.sort((a, b) => {
+        if (a.span !== b.span) return a.span - b.span;
+        return rectById.get(a.edge.from).bottom - rectById.get(b.edge.from).bottom;
+      });
+      bypasses.forEach((info, i) => { info.lane = i; });
+      return { edgeInfo: eInfo, rightBypasses: bypasses };
+    };
+
+    let { edgeInfo, rightBypasses } = classifyEdges();
+
+    // Ensure enough right padding so every bypass lane has its own dedicated non-overlapping corridor
+    if (rightBypasses.length > 0) {
+      const neededRight = 22 + rightBypasses.length * 12;
+      const curPadRight = parseFloat(getComputedStyle(container).paddingRight) || 0;
+      if (neededRight > curPadRight) {
+        container.style.paddingRight = neededRight + "px";
+        ({ rectById, allRects } = measureBoxes());
+        ({ edgeInfo, rightBypasses } = classifyEdges());
+      }
+    }
+
+    const w = Math.max(1, Math.round(container.scrollWidth));
+    const h = Math.max(1, Math.round(container.scrollHeight));
+    svg.style.width = w + "px";
+    svg.style.height = h + "px";
+    svg.setAttribute("width", String(w));
+    svg.setAttribute("height", String(h));
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+
+    // Pass 2: Distribute ports cleanly — right-bypasses ALWAYS take rightmost ports in nested order!
+    const outGroups = new Map();
+    const inGroups = new Map();
+    for (const e of validEdges) {
+      if (!outGroups.has(e.from)) outGroups.set(e.from, []);
+      outGroups.get(e.from).push(e);
+      if (!inGroups.has(e.to)) inGroups.set(e.to, []);
+      inGroups.get(e.to).push(e);
+    }
+    for (const list of outGroups.values()) {
+      list.sort((a, b) => {
+        const ia = edgeInfo.get(a), ib = edgeInfo.get(b);
+        if (ia.isBypass !== ib.isBypass) return ia.isBypass ? 1 : -1;
+        if (ia.isBypass && ib.isBypass) return ia.lane - ib.lane; // shorter inner-left, longer outer-right
+        return (rectById.get(a.to).cx - rectById.get(b.to).cx) || (rectById.get(a.to).top - rectById.get(b.to).top);
+      });
+    }
+    for (const list of inGroups.values()) {
+      list.sort((a, b) => {
+        const ia = edgeInfo.get(a), ib = edgeInfo.get(b);
+        if (ia.isBypass !== ib.isBypass) return ia.isBypass ? 1 : -1;
+        if (ia.isBypass && ib.isBypass) return ia.lane - ib.lane; // shorter inner-left, longer outer-right
+        return (rectById.get(a.from).cx - rectById.get(b.from).cx) || (rectById.get(b.from).bottom - rectById.get(a.from).bottom);
+      });
+    }
+    const portX = (box, list, edge) => {
+      if (!list || list.length <= 1) return box.cx;
+      const idx = list.indexOf(edge);
+      const frac = idx / (list.length - 1);
+      const span = Math.min(box.width * 0.62, Math.max(26, (list.length - 1) * 20));
+      return box.cx - span / 2 + frac * span;
+    };
+
+    // Pass 3: Group non-vertical direct edges by vertical gap to stagger midY (prevents overlapping S-curves)
+    const directCorridors = new Map();
+    for (const e of validEdges) {
+      const info = edgeInfo.get(e);
+      if (info.isBypass) continue;
+      const sb = rectById.get(e.from);
+      const db = rectById.get(e.to);
+      const x1 = portX(sb, outGroups.get(e.from), e);
+      const x2 = portX(db, inGroups.get(e.to), e);
+      if (Math.abs(x2 - x1) < 1) continue;
+      const key = `${Math.round(sb.bottom / 14)}_${Math.round(db.top / 14)}`;
+      if (!directCorridors.has(key)) directCorridors.set(key, []);
+      directCorridors.get(key).push(e);
+    }
+    const directMidFrac = new Map();
+    for (const list of directCorridors.values()) {
+      list.sort((a, b) => (rectById.get(a.from).cx + rectById.get(a.to).cx) - (rectById.get(b.from).cx + rectById.get(b.to).cx));
+      const n = list.length;
+      list.forEach((e, i) => {
+        directMidFrac.set(e, n <= 1 ? 0.5 : (0.32 + (i / (n - 1)) * 0.36));
+      });
+    }
+
+    // Track per-source-row & per-target-row bypass turn depths so horizontal legs NEVER overlap
+    const srcBypassLists = new Map();
+    const dstBypassLists = new Map();
+    for (const info of rightBypasses) {
+      const sKey = Math.round(rectById.get(info.edge.from).bottom / 14);
+      const dKey = Math.round(rectById.get(info.edge.to).top / 14);
+      if (!srcBypassLists.has(sKey)) srcBypassLists.set(sKey, []);
+      srcBypassLists.get(sKey).push(info);
+      if (!dstBypassLists.has(dKey)) dstBypassLists.set(dKey, []);
+      dstBypassLists.get(dKey).push(info);
+    }
+    // At source row: outer (higher lane) turns RIGHT FIRST (smaller yDrop) so inner lines pass cleanly underneath
+    for (const list of srcBypassLists.values()) list.sort((a, b) => b.lane - a.lane);
+    // At target row: inner (lower lane) turns LEFT FIRST (smaller yRise) so outer lines pass cleanly underneath
+    for (const list of dstBypassLists.values()) list.sort((a, b) => a.lane - b.lane);
+
+    const maxNodeRight = Math.max(...allRects.map((b) => b.right));
+
+    for (const e of validEdges) {
+      const info = edgeInfo.get(e);
+      const sb = rectById.get(e.from);
+      const db = rectById.get(e.to);
+      const x1 = portX(sb, outGroups.get(e.from), e);
+      const y1 = sb.bottom + 2;
+      const x2 = portX(db, inGroups.get(e.to), e);
+      const y2 = db.top - 2; // Exact arrow tip, 2px clear of target border
+      const yEnd = y2 - 6.5; // Line terminates inside arrowhead base
+
+      let dStr = "";
+      if (info.isBypass) {
+        const sKey = Math.round(sb.bottom / 14);
+        const dKey = Math.round(db.top / 14);
+        const sList = srcBypassLists.get(sKey) || [info];
+        const dList = dstBypassLists.get(dKey) || [info];
+        const sIdx = Math.max(0, sList.indexOf(info));
+        const dIdx = Math.max(0, dList.indexOf(info));
+        const stepS = Math.min(7, 18 / Math.max(1, sList.length));
+        const stepD = Math.min(7, 18 / Math.max(1, dList.length));
+        const nextRowTop = info.blockers.length ? Math.min(...info.blockers.map((b) => b.top)) : db.top;
+        const prevRowBottom = info.blockers.length ? Math.max(...info.blockers.map((b) => b.bottom)) : sb.bottom;
+        const maxYDrop = Math.max(y1 + 4, nextRowTop - 4);
+        const minYRise = Math.min(yEnd - 4, prevRowBottom + 4);
+        const yDrop = Math.min(maxYDrop, y1 + 6 + sIdx * stepS);
+        const yRise = Math.max(minYRise, yEnd - 6 - (dList.length - 1 - dIdx) * stepD);
+        const routeX = maxNodeRight + 14 + info.lane * 12;
+        dStr = buildRoundedOrthPath([
+          { x: x1, y: y1 },
+          { x: x1, y: yDrop },
+          { x: routeX, y: yDrop },
+          { x: routeX, y: Math.max(yDrop + 6, yRise) },
+          { x: x2, y: Math.max(yDrop + 6, yRise) },
+          { x: x2, y: yEnd },
+        ], 7);
+      } else if (Math.abs(x2 - x1) < 1) {
+        dStr = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${yEnd.toFixed(1)}`;
+      } else {
+        const frac = directMidFrac.has(e) ? directMidFrac.get(e) : 0.5;
+        const midY = y1 + (yEnd - y1) * frac;
+        dStr = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${x1.toFixed(1)} ${midY.toFixed(1)}, ${x2.toFixed(1)} ${midY.toFixed(1)}, ${x2.toFixed(1)} ${yEnd.toFixed(1)}`;
+      }
+
+      const cls = edgeClassFn ? (edgeClassFn(e) || "default") : "default";
+      const col = strokeColors[cls] || strokeColors.default;
+      const sw = (cls === "active" || cls === "passed") ? 2 : 1.6;
+
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("d", dStr);
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", col);
+      path.setAttribute("stroke-width", String(sw));
+      path.setAttribute("stroke-linecap", "round");
+      path.setAttribute("stroke-linejoin", "round");
+      if (cls === "skipped") path.setAttribute("stroke-dasharray", "4 3");
+      svg.appendChild(path);
+
+      // Crisp geometric downward arrowhead (immune to markerUnits / aspect-ratio distortion)
+      const head = document.createElementNS(ns, "path");
+      const hw = 4.4;
+      const hh = 7.2;
+      head.setAttribute(
+        "d",
+        `M ${(x2 - hw).toFixed(1)} ${(y2 - hh).toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)} L ${(x2 + hw).toFixed(1)} ${(y2 - hh).toFixed(1)} L ${x2.toFixed(1)} ${(y2 - hh + 1.8).toFixed(1)} Z`
+      );
+      head.setAttribute("fill", col);
+      svg.appendChild(head);
+    }
+  });
+}
+
+let dagResizeTimer = null;
+function scheduleDagRedraw() {
+  if (dagResizeTimer) clearTimeout(dagResizeTimer);
+  dagResizeTimer = setTimeout(() => {
+    dagResizeTimer = null;
+    if (activeTab === "relay" && collabDraft && collabDraft.type !== "parallel") {
+      renderDagEditor();
+    } else if (activeTab === "groups" && rightPanelOpen) {
+      renderFlowPanel(true);
+    }
+  }, 80);
+}
+window.addEventListener("resize", scheduleDagRedraw);
+if (typeof ResizeObserver !== "undefined") {
+  const dagRo = new ResizeObserver(scheduleDagRedraw);
+  dagRo.observe(cmDagCanvas);
+  dagRo.observe(flowCanvas);
+}
+
+/* Group Collaboration Binding Panel (Right Inspector) */
+function showGrpCollabErr(msg) {
+  if (!msg) {
+    grpCollabErr.textContent = "";
+    grpCollabErr.classList.remove("show");
+  } else {
+    grpCollabErr.textContent = msg;
+    grpCollabErr.classList.add("show");
+  }
+}
+
+goCollabMgrBtn.onclick = () => setTab("relay");
+
+async function saveGroupCollabPatch(patch) {
+  const grp = getCurrentGroup();
+  if (!grp) return;
+  showGrpCollabErr("");
+  try {
+    const res = await postJson("/groups/collab", { group_id: grp.id, ...patch });
+    if (res.group && res.group.collab) {
+      grp.collab = res.group.collab;
+    }
+    lastGrpCollabSig = "";
+    lastFlowSig = "";
+    renderGroupCollabPanel(true);
+    renderFlowPanel(true);
+  } catch (err) {
+    showGrpCollabErr(err.message);
+    renderGroupCollabPanel(true);
+  }
+}
+
+grpMainCollabSel.onchange = () => {
+  grpMainCollabSel.blur();
+  saveGroupCollabPatch({ main_id: grpMainCollabSel.value || "" });
+};
+grpParallelCollabSel.onchange = () => {
+  grpParallelCollabSel.blur();
+  saveGroupCollabPatch({ parallel_id: grpParallelCollabSel.value || "" });
+};
+
+function getGroupBackupIds(gc) {
+  if (!gc) return [];
+  if (Array.isArray(gc.backup_ids)) return gc.backup_ids.filter(Boolean);
+  return gc.backup_id ? [gc.backup_id] : [];
+}
+
+function renderGroupCollabPanel(force = false) {
+  const grp = getCurrentGroup();
+  if (!grp) {
+    parallelBtn.disabled = true;
+    parallelBtn.title = "请先选择群聊并绑定并行协作配置";
+    return;
+  }
+  const gc = grp.collab || { main_id: "", backup_id: "", backup_ids: [], parallel_id: "", node_bindings: {} };
+  const hasPar = Boolean(gc.parallel_id && lastCollabs.some((c) => c.id === gc.parallel_id && c.type === "parallel"));
+  parallelBtn.disabled = !hasPar;
+  parallelBtn.title = hasPar
+    ? "插入 #并行 豁免标记（按当前群聊绑定的并行协作执行）"
+    : "当前群聊未绑定并行协作配置，请在右侧「协作配置」中选择后再使用 #并行";
+
+  const focused = document.activeElement;
+  if (!force && focused && (
+    focused === grpMainCollabSel || focused === grpParallelCollabSel ||
+    grpNodeBindings.contains(focused)
+  )) {
+    return;
+  }
+
+  const members = Array.isArray(grp.members) ? grp.members : [];
+  const mains = lastCollabs.filter((c) => c.type === "main");
+  const backups = lastCollabs.filter((c) => c.type === "backup");
+  const parallels = lastCollabs.filter((c) => c.type === "parallel");
+  const boundBackupIds = getGroupBackupIds(gc);
+  const sig = JSON.stringify([
+    grp.id, gc.main_id, boundBackupIds, gc.parallel_id, gc.node_bindings,
+    members.map((m) => [m.account_id, m.role, m.session_title]),
+    mains.map((c) => [c.id, c.name, (c.nodes || []).map((n) => [n.id, n.name, n.stage])]),
+    backups.map((c) => [c.id, c.name, (c.nodes || []).length]),
+    parallels.map((c) => [c.id, c.name]),
+  ]);
+  if (!force && sig === lastGrpCollabSig) return;
+  lastGrpCollabSig = sig;
+
+  const fillSel = (sel, items, curVal, emptyText) => {
+    sel.innerHTML = "";
+    const opt0 = document.createElement("option");
+    opt0.value = "";
+    opt0.textContent = emptyText;
+    sel.appendChild(opt0);
+    for (const c of items) {
+      const o = document.createElement("option");
+      o.value = c.id;
+      o.textContent = c.name || c.id;
+      sel.appendChild(o);
+    }
+    sel.value = items.some((c) => c.id === curVal) ? curVal : "";
+  };
+
+  fillSel(grpMainCollabSel, mains, gc.main_id || "", "— 未绑定主协作 —");
+  fillSel(grpParallelCollabSel, parallels, gc.parallel_id || "", "— 未绑定并行配置 —");
+
+  // Multi-select Backup Collab pills (auto-selects closest node count to @ mentions)
+  grpBackupList.innerHTML = "";
+  if (!backups.length) {
+    const empty = document.createElement("span");
+    empty.style.cssText = "font-size:11px;color:var(--muted);";
+    empty.textContent = "暂无备协作配置，请点右上角「管理模板」新建";
+    grpBackupList.appendChild(empty);
+  } else {
+    const boundSet = new Set(boundBackupIds);
+    for (const b of backups) {
+      const isOn = boundSet.has(b.id);
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = "cb-backup-pill" + (isOn ? " on" : "");
+      pill.title = `点击${isOn ? "取消绑定" : "绑定"}备协作「${b.name}」（${(b.nodes || []).length} 个串行节点）`;
+      const nm = document.createElement("span");
+      nm.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      nm.textContent = (isOn ? "✓ " : "+ ") + (b.name || b.id);
+      const cnt = document.createElement("span");
+      cnt.className = "cb-bk-cnt";
+      cnt.textContent = `${(b.nodes || []).length}节点`;
+      pill.appendChild(nm);
+      pill.appendChild(cnt);
+      pill.onclick = () => {
+        const curGrp = getCurrentGroup();
+        const curIds = getGroupBackupIds(curGrp && curGrp.collab);
+        const nextIds = curIds.includes(b.id)
+          ? curIds.filter((id) => id !== b.id)
+          : [...curIds, b.id];
+        saveGroupCollabPatch({ backup_ids: nextIds });
+      };
+      grpBackupList.appendChild(pill);
+    }
+  }
+
+  const mainCfg = mains.find((c) => c.id === gc.main_id) || null;
+  if (!mainCfg || !Array.isArray(mainCfg.nodes) || !mainCfg.nodes.length) {
+    grpNodeBindings.style.display = "none";
+    grpNodeBindings.innerHTML = "";
+    return;
+  }
+
+  const bindings = { ...(gc.node_bindings || {}) };
+  const sortedNodes = [...mainCfg.nodes].sort((a, b) => (a.stage - b.stage) || String(a.id).localeCompare(String(b.id)));
+  grpNodeBindings.style.display = "";
+  grpNodeBindings.innerHTML = "";
+
+  const hdr = document.createElement("div");
+  hdr.className = "cb-label";
+  hdr.textContent = "主协作节点绑定（同序号节点禁止绑定同一会话）";
+  grpNodeBindings.appendChild(hdr);
+
+  const collectBindingsFromDom = () => {
+    const map = {};
+    for (const sEl of grpNodeBindings.querySelectorAll("select[data-bind-node]")) {
+      const nid = sEl.getAttribute("data-bind-node");
+      if (nid && sEl.value) map[nid] = sEl.value;
+    }
+    return map;
+  };
+
+  for (const nd of sortedNodes) {
+    const row = document.createElement("div");
+    row.className = "cb-bind-item";
+    const lbl = document.createElement("span");
+    lbl.className = "cb-bind-node";
+    lbl.textContent = `#${nd.stage} ${nd.name}`;
+    lbl.title = `阶段 #${nd.stage} · ${nd.name}`;
+
+    const sel = document.createElement("select");
+    sel.className = "select";
+    sel.setAttribute("data-bind-node", nd.id);
+    sel.setAttribute("data-bind-stage", String(nd.stage));
+    const curAid = bindings[nd.id] || "";
+    const sameStageUsed = new Set();
+    for (const other of sortedNodes) {
+      if (other.id !== nd.id && Number(other.stage) === Number(nd.stage) && bindings[other.id]) {
+        sameStageUsed.add(bindings[other.id]);
+      }
+    }
+
+    const opt0 = document.createElement("option");
+    opt0.value = "";
+    opt0.textContent = members.length ? "— 选择群内会话 —" : "（群内暂无会话）";
+    sel.appendChild(opt0);
+    for (const m of members) {
+      const o = document.createElement("option");
+      o.value = m.account_id;
+      const blocked = sameStageUsed.has(m.account_id);
+      o.disabled = blocked;
+      const sLabel = m.session_title ? ` (${m.session_title})` : "";
+      o.textContent = blocked ? `@${m.role}（同阶段已占用）` : `@${m.role}${sLabel}`;
+      sel.appendChild(o);
+    }
+    sel.value = members.some((m) => m.account_id === curAid) ? curAid : "";
+    sel.onchange = () => {
+      sel.blur();
+      const nextMap = collectBindingsFromDom();
+      saveGroupCollabPatch({ node_bindings: nextMap });
+    };
+
+    row.appendChild(lbl);
+    row.appendChild(sel);
+    grpNodeBindings.appendChild(row);
+  }
+}
+
+/* Right-Panel Stage-Layered DAG Flowchart (Live Run + Bound Main Topology) */
+function updateFlowElapsedTimers() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const el of flowCanvas.querySelectorAll("[data-elapsed-start]")) {
+    const st = parseInt(el.getAttribute("data-elapsed-start") || "0", 10);
+    if (st > 0) el.textContent = `${Math.max(0, nowSec - st)}s`;
+  }
+}
+
+function renderFlowPanel(force = false) {
+  const grp = getCurrentGroup();
+  const gid = grp ? grp.id : "";
+  const liveFlow = (gid && lastFlowsMap[gid]) ? lastFlowsMap[gid] : null;
+
+  const liveByRole = {};
+  for (const [k, info] of Object.entries(lastStatusMap || {})) {
+    if (!info || (info.group_id || "default") !== gid) continue;
+    const r = (info.role || k.split("@")[0]).toLowerCase();
+    liveByRole[r] = info;
+  }
+  const hasActiveNonCollabTurn = !liveFlow && Object.keys(liveByRole).length > 0;
+
+  let fl = liveFlow;
+  let isStaticPreview = false;
+  if (!fl && grp && !hasActiveNonCollabTurn) {
+    const gc = grp.collab || {};
+    const mainCfg = gc.main_id ? lastCollabs.find((c) => c.id === gc.main_id && c.type === "main") : null;
+    if (mainCfg && Array.isArray(mainCfg.nodes) && mainCfg.nodes.length) {
+      isStaticPreview = true;
+      const memByAid = {};
+      for (const m of (grp.members || [])) memByAid[m.account_id] = m;
+      const bindings = gc.node_bindings || {};
+      const sorted = [...mainCfg.nodes].sort((a, b) => (a.stage - b.stage) || String(a.id).localeCompare(String(b.id)));
+      fl = {
+        active: false,
+        status: "preview",
+        collab_name: mainCfg.name,
+        user_msg: "",
+        nodes: sorted.map((n) => {
+          const m = bindings[n.id] ? memByAid[bindings[n.id]] : null;
+          return {
+            id: n.id,
+            name: n.name,
+            stage: Number(n.stage) || 1,
+            role: m ? m.role : "",
+            session_title: m ? (m.session_title || "") : "",
+            identity: `#${n.stage}`,
+            state: m ? "pending" : "unbound",
+            note: m ? "" : "未绑定会话",
+          };
+        }),
+        edges: (mainCfg.edges || []).map((e) => ({ from: e.from, to: e.to })),
+      };
+    }
+  }
+
+  if (!gid || !fl || !Array.isArray(fl.nodes) || !fl.nodes.length) {
+    if (lastFlowSig !== "") {
+      lastFlowSig = "";
+      flowSection.classList.remove("active");
+      flowCanvas.innerHTML = "";
+    }
+    return;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const sig = JSON.stringify([
+    gid, isStaticPreview, fl,
+    fl.active ? Object.entries(liveByRole).map(([r, i]) => [r, i.detail]) : [],
+    fl.nodes.map((n) => avatarColor(n.role || "")),
+  ]);
+  if (!force && sig === lastFlowSig) {
+    updateFlowElapsedTimers();
+    return;
+  }
+  lastFlowSig = sig;
+
+  flowSection.classList.add("active");
+  const allBound = fl.nodes.every((n) => n.state !== "unbound");
+  const statusMap = {
+    running: ["进行中", "connecting"],
+    completed: ["已完成", "online"],
+    partial: ["部分跳过", "readonly"],
+    cancelled: ["已中断", "error"],
+    preview: allBound ? ["主协作就绪", "online"] : ["待绑定节点", "readonly"],
+  };
+  const [stLabel, stCls] = statusMap[fl.status] || ["进行中", "connecting"];
+  flowStatusBadge.className = "badge " + stCls;
+  flowStatusBadge.textContent = stLabel;
+
+  flowPrompt.textContent = isStaticPreview
+    ? `已绑定：${fl.collab_name || "主协作"}`
+    : (fl.user_msg ? `${fl.collab_name ? fl.collab_name + " · " : ""}${fl.user_msg}` : (fl.collab_name || "多 Agent 协作"));
+  flowPrompt.title = fl.user_msg || fl.collab_name || "";
+
+  flowCanvas.innerHTML = "";
+  const dagWrap = document.createElement("div");
+  dagWrap.id = "flowDagWrap";
+  dagWrap.className = "flow-dag-wrap";
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.className.baseVal = "dag-svg";
+  dagWrap.appendChild(svg);
+
+  // Group nodes by stage number
+  const stageMap = new Map();
+  const nodeKeyByObj = new Map();
+  fl.nodes.forEach((nd, i) => {
+    const key = nd.id || `idx_${i}_${nd.role || "node"}`;
+    nodeKeyByObj.set(nd, key);
+    const s = Number(nd.stage) || 1;
+    if (!stageMap.has(s)) stageMap.set(s, []);
+    stageMap.get(s).push(nd);
+  });
+  const stages = [...stageMap.keys()].sort((a, b) => a - b);
+  const nodeById = {};
+  for (const nd of fl.nodes) nodeById[nodeKeyByObj.get(nd)] = nd;
+
+  for (const st of stages) {
+    const row = document.createElement("div");
+    row.className = "flow-dag-row";
+    const chip = document.createElement("span");
+    chip.className = "flow-stage-chip";
+    chip.textContent = `#${st}`;
+    row.appendChild(chip);
+
+    for (const nd of stageMap.get(st)) {
+      const nid = nodeKeyByObj.get(nd);
+      const card = document.createElement("div");
+      card.className = "flow-node " + (nd.state || "pending");
+      card.setAttribute("data-flow-node", nid);
+
+      const top = document.createElement("div");
+      top.className = "fn-top";
+      const icon = document.createElement("span");
+      icon.className = "fn-icon";
+      icon.textContent = nd.state === "done" ? "✓"
+        : (nd.state === "active" ? "●"
+          : (nd.state === "skipped" ? "✕"
+            : (nd.state === "cancelled" ? "■"
+              : (nd.state === "unbound" ? "!" : "○"))));
+      top.appendChild(icon);
+
+      if (nd.role) {
+        const cdot = document.createElement("span");
+        cdot.className = "color-dot";
+        cdot.style.width = "8px";
+        cdot.style.height = "8px";
+        cdot.style.cursor = "default";
+        cdot.style.background = avatarColor(nd.role);
+        top.appendChild(cdot);
+      }
+
+      const rEl = document.createElement("span");
+      rEl.className = "fn-role";
+      rEl.textContent = nd.role ? `@${nd.role}` : (nd.name || "未绑定");
+      top.appendChild(rEl);
+
+      const idPill = document.createElement("span");
+      const isLast = Boolean(nd.image_owner) || String(nd.identity || "").startsWith("LAST");
+      idPill.className = "fn-id" + (isLast ? " last" : (nd.identity === "FIRST" ? " first" : ""));
+      idPill.textContent = nd.name || nd.identity || `#${st}`;
+      top.appendChild(idPill);
+      card.appendChild(top);
+
+      const meta = document.createElement("div");
+      meta.className = "fn-meta";
+      const sessEl = document.createElement("span");
+      sessEl.className = "fn-sess";
+      sessEl.textContent = nd.session_title ? `💬 ${nd.session_title}` : "";
+      const rightMeta = document.createElement("span");
+      if (nd.state === "active" && nd.started_at) {
+        const elSpan = document.createElement("span");
+        elSpan.setAttribute("data-elapsed-start", String(nd.started_at));
+        elSpan.textContent = `${Math.max(0, nowSec - nd.started_at)}s`;
+        rightMeta.appendChild(elSpan);
+        if (nd.media_count > 0) {
+          rightMeta.appendChild(document.createTextNode(` · 📎×${nd.media_count}`));
+        }
+      } else {
+        const metaParts = [];
+        if (typeof nd.elapsed_s === "number") metaParts.push(`${nd.elapsed_s}s`);
+        if (nd.media_count > 0) metaParts.push(`📎×${nd.media_count}`);
+        rightMeta.textContent = metaParts.join(" · ");
+      }
+      meta.appendChild(sessEl);
+      meta.appendChild(rightMeta);
+      card.appendChild(meta);
+
+      const liveInfo = nd.state === "active" ? liveByRole[(nd.role || "").toLowerCase()] : null;
+      const noteText = (liveInfo && liveInfo.detail) ? liveInfo.detail : (nd.note || "");
+      if (noteText) {
+        const noteEl = document.createElement("div");
+        noteEl.className = "fn-note";
+        noteEl.textContent = noteText;
+        noteEl.title = noteText;
+        card.appendChild(noteEl);
+      }
+      row.appendChild(card);
+    }
+    dagWrap.appendChild(row);
+  }
+  flowCanvas.appendChild(dagWrap);
+
+  // Infer sequential edges only if legacy flow payload has no edges array
+  let edges = Array.isArray(fl.edges) ? fl.edges : [];
+  if (!edges.length && fl.nodes.length >= 2 && !isStaticPreview) {
+    edges = [];
+    for (let i = 0; i < fl.nodes.length - 1; i++) {
+      edges.push({ from: nodeKeyByObj.get(fl.nodes[i]), to: nodeKeyByObj.get(fl.nodes[i + 1]) });
+    }
+  }
+  drawSvgDagArrows(dagWrap, svg, edges, "data-flow-node", (e) => {
+    const src = nodeById[e.from];
+    const dst = nodeById[e.to];
+    if (!src || !dst) return "default";
+    if (src.state === "done" && (dst.state === "done" || dst.state === "active")) return "passed";
+    if (src.state === "skipped") return "skipped";
+    if (dst.state === "active") return "active";
+    return "default";
+  });
+
+  if (!isStaticPreview && !fl.active) {
+    const endPill = document.createElement("div");
+    endPill.className = "flow-pill " + (fl.status === "completed" ? "done" : (fl.status === "cancelled" ? "cancelled" : "partial"));
+    const totalSec = (fl.ended_at && fl.started_at) ? `（${Math.max(0, fl.ended_at - fl.started_at)}s）` : "";
+    endPill.textContent = fl.status === "completed"
+      ? `✅ 本轮协作收口完成${totalSec}`
+      : (fl.status === "cancelled" ? `■ 本轮协作已中断${totalSec}` : `⚠ 本轮协作结束（含跳过）${totalSec}`);
+    flowCanvas.appendChild(endPill);
+  }
+}
+
+/* Collaboration Management (Main DAG / Backup Serial / Parallel) */
+const COLLAB_TYPE_LABELS = { main: "主协作 · DAG", backup: "备协作 · 串行", parallel: "并行协作" };
+const OUT_MODE_LABELS = { full_text: "全文传递", extract_block: "区块提取", final_only: "终结收口" };
+const VAR_DOCS = {
+  "{user_msg}": "用户本轮发送的原始消息正文（已去掉 @ 提及与并行标记）",
+  "{role}": "当前执行该节点的 Agent 称呼（如 AgentA / AgentB）",
+  "{node_name}": "当前节点的名称（如 FIRST / MIDDLE / LAST）",
+  "{stage}": "当前节点所在的阶段数字序号（如 1 / 2 / 3）",
+  "{participants}": "本轮参与协作的全部成员名单（逗号分隔）",
+  "{queue}": "当前节点之后的后续待执行成员列表（如 [AgentB, AgentC]，末位为 NONE）",
+  "{next_queue}": "再下一跳剩余待执行成员列表（去掉紧邻的下一位后剩余名单，无则为 NONE）",
+  "{next_nodes}": "由当前节点连线指向的下游节点名称列表（无则为 NONE）",
+  "{upstream_outputs}": "所有连入该节点的上游节点提取结果汇总（单上游直接输出，多上游自动带节点标题拼接）",
+  "{upstream_fields}": "上游开启「解析 key: value 字段」时合并后的结构化字段块（未开启时自动回退为上游原文）",
+  "{fault_note}": "若上游有节点超时或失败跳过，此处自动注入故障提示（无故障时整行自动省略）",
+};
+let ncVarHelpOpen = false;
+
+cmParVarHelpBtn.onclick = () => {
+  const open = !cmParVarHelp.classList.contains("open");
+  cmParVarHelp.classList.toggle("open", open);
+  cmParVarHelpBtn.classList.toggle("active", open);
+};
+
+function renderNodePreviewText(nd) {
+  if (!nd || !collabDraft) return "";
+  const sampleRoles = ["AgentA", "AgentB", "AgentC", "AgentD", "AgentE", "AgentF"];
+  const sorted = [...(collabDraft.nodes || [])].sort(
+    (a, b) => (Number(a.stage) - Number(b.stage)) || String(a.id).localeCompare(String(b.id))
+  );
+  const roleById = {};
+  sorted.forEach((n, i) => { roleById[n.id] = sampleRoles[i % sampleRoles.length]; });
+  const myStage = Number(nd.stage) || 1;
+  const myRole = roleById[nd.id] || "AgentA";
+  const allRoles = [...new Set(sorted.map((n) => roleById[n.id]))];
+
+  const edges = Array.isArray(collabDraft.edges) ? collabDraft.edges : [];
+  const incomingNodes = edges
+    .filter((e) => e.to === nd.id)
+    .map((e) => getDraftNode(e.from))
+    .filter(Boolean);
+  const outgoingNodes = edges
+    .filter((e) => e.from === nd.id)
+    .map((e) => getDraftNode(e.to))
+    .filter(Boolean);
+
+  const laterRoles = [];
+  for (const n of sorted) {
+    if (Number(n.stage) > myStage && !laterRoles.includes(roleById[n.id])) {
+      laterRoles.push(roleById[n.id]);
+    }
+  }
+  const qRoles = laterRoles.length ? laterRoles : outgoingNodes.map((n) => roleById[n.id]);
+  const queueStr = qRoles.length ? `[${qRoles.join(", ")}]` : "NONE";
+  const nextQueueStr = qRoles.length > 1 ? `[${qRoles.slice(1).join(", ")}]` : "NONE";
+  const nextNodesStr = outgoingNodes.length ? outgoingNodes.map((n) => n.name).join(", ") : "NONE";
+
+  const upSamples = incomingNodes.map((u) => {
+    const ur = roleById[u.id] || "AgentA";
+    const summaryVal = `${ur} 已完成「${u.name}」阶段的回应要点`;
+    const handoffVal = `请承接「${u.name}」的结论继续补充`;
+    return {
+      name: u.name,
+      role: ur,
+      extracted: `summary: ${summaryVal}\nhandoff: ${handoffVal}`,
+      fields: { summary: summaryVal, handoff: handoffVal },
+    };
+  });
+
+  let upstreamOutputs = "";
+  let upstreamFields = "";
+  if (upSamples.length === 1) {
+    upstreamOutputs = upSamples[0].extracted;
+    upstreamFields = upSamples[0].extracted;
+  } else if (upSamples.length > 1) {
+    upstreamOutputs = upSamples.map((u) => `[${u.name} (@${u.role})]\n${u.extracted}`).join("\n\n");
+    upstreamFields = `summary: ${upSamples.map((u) => `[${u.name}] ${u.fields.summary}`).join("；")}\nhandoff: 请综合前序各路结论收口`;
+  }
+
+  const vars = {
+    user_msg: "大家一起聊聊今天的安排吧",
+    role: myRole,
+    node_name: nd.name || nd.id,
+    stage: String(myStage),
+    participants: allRoles.join(", "),
+    queue: queueStr,
+    next_queue: nextQueueStr,
+    next_nodes: nextNodesStr,
+    upstream_outputs: upstreamOutputs,
+    upstream_fields: upstreamFields,
+    carried_block: upstreamFields,
+    fault_note: "",
+  };
+  const optionalLines = new Set(["{upstream_outputs}", "{upstream_fields}", "{carried_block}", "{fault_note}"]);
+  const outLines = [];
+  for (const rawLine of String(nd.prompt_template || "").split("\n")) {
+    const trimmed = rawLine.trim();
+    if (optionalLines.has(trimmed)) {
+      const val = vars[trimmed.slice(1, -1)] || "";
+      if (!val) continue;
+      outLines.push(val);
+      continue;
+    }
+    let line = rawLine;
+    for (const [k, v] of Object.entries(vars)) {
+      line = line.split("{" + k + "}").join(v);
+    }
+    line = line.replace(/\{upstream\.([^.{}\n]+)(?:\.([^.{}\n]+))?\}/g, (m, uName, fName) => {
+      const found = upSamples.find((u) => u.name === uName);
+      if (!found) return `（示例：上游节点 ${uName} 的${fName ? ` ${fName} 字段` : "输出"}）`;
+      if (fName) return found.fields[fName.toLowerCase()] || `（${uName} 的 ${fName} 字段值）`;
+      return found.extracted;
+    });
+    outLines.push(line);
+  }
+  let rendered = outLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  const outMode = (nd.output && nd.output.mode) || "full_text";
+  const hint = outMode !== "full_text" ? (nd.output && nd.output.format_hint || "").trim() : "";
+  if (hint) rendered = rendered ? `${rendered}\n\n${hint}` : hint;
+  return rendered;
+}
+
+function markCollabDirty() {
+  if (!collabDraft) return;
+  collabDraft._dirty = true;
+  reDirtyTag.style.display = "";
+}
+
+function getDraftNode(nid) {
+  if (!collabDraft || !Array.isArray(collabDraft.nodes)) return null;
+  return collabDraft.nodes.find((n) => n.id === nid) || null;
+}
+
+function renderParallelPreviewText(tplText) {
+  const vars = {
+    role: "AgentA",
+    user_msg: "大家一起聊聊今天的安排吧",
+    participants: "AgentA, AgentB",
+  };
+  let out = String(tplText || "");
+  for (const [k, v] of Object.entries(vars)) out = out.split("{" + k + "}").join(v);
+  return out;
+}
+
+function normalizeDraftEdgesForStageChange() {
+  if (!collabDraft || !Array.isArray(collabDraft.nodes)) return 0;
+  const stageById = {};
+  for (const n of collabDraft.nodes) stageById[n.id] = Number(n.stage) || 1;
+  const before = (collabDraft.edges || []).length;
+  collabDraft.edges = (collabDraft.edges || []).filter(
+    (e) => stageById[e.from] !== undefined && stageById[e.to] !== undefined && stageById[e.from] < stageById[e.to]
+  );
+  return before - collabDraft.edges.length;
+}
+
+function rebuildBackupLinearEdges() {
+  if (!collabDraft || collabDraft.type !== "backup") return;
+  const sorted = [...(collabDraft.nodes || [])].sort((a, b) => (a.stage - b.stage) || String(a.id).localeCompare(String(b.id)));
+  collabDraft.edges = [];
+  for (let i = 0; i < sorted.length - 1; i++) {
+    collabDraft.edges.push({ from: sorted[i].id, to: sorted[i + 1].id });
+  }
+}
+
+function toggleDraftEdge(fromId, toId) {
+  if (!collabDraft || !fromId || !toId || fromId === toId) return;
+  const src = getDraftNode(fromId);
+  const dst = getDraftNode(toId);
+  if (!src || !dst) return;
+  if (Number(src.stage) >= Number(dst.stage)) {
+    uiToast(`连线方向必须由低阶段指向高阶段（当前 #${src.stage} → #${dst.stage} 无效）`, "err");
+    return;
+  }
+  const idx = (collabDraft.edges || []).findIndex((e) => e.from === fromId && e.to === toId);
+  if (idx >= 0) collabDraft.edges.splice(idx, 1);
+  else collabDraft.edges.push({ from: fromId, to: toId });
+  markCollabDirty();
+  renderDagEditor();
+  renderNodeConfigPanel();
+}
+
+function insertTokenIntoTextarea(ta, token, onChange) {
+  const s = ta.selectionStart || 0;
+  const e = ta.selectionEnd || s;
+  const val = ta.value;
+  ta.value = val.slice(0, s) + token + val.slice(e);
+  ta.focus();
+  ta.setSelectionRange(s + token.length, s + token.length);
+  if (onChange) onChange(ta.value);
+}
+
+function renderDagEditor() {
+  if (!collabDraft || collabDraft.type === "parallel") return;
+  const isBackup = collabDraft.type === "backup";
+  cmLinkModeBtn.style.display = isBackup ? "none" : "";
+  cmLinkModeBtn.classList.toggle("active", linkMode);
+  cmLinkModeBtn.textContent = linkMode
+    ? (linkSrcNodeId ? "🔗 请点击目标下游节点…" : "🔗 连线模式：开（点上游）")
+    : "🔗 连线模式：关";
+  cmGraphHint.textContent = isBackup
+    ? "备协作固定为单链串行（每个阶段序号仅 1 个节点，自动串联）；点击节点配置收发模板"
+    : "同数字序号 = 同期并行（栅栏同步）；连线仅允许由低序号指向高序号；点击节点配置收发模板";
+
+  cmDagCanvas.innerHTML = "";
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.className.baseVal = "dag-svg";
+  cmDagCanvas.appendChild(svg);
+
+  const nodes = Array.isArray(collabDraft.nodes) ? collabDraft.nodes : [];
+  const stageMap = new Map();
+  for (const nd of nodes) {
+    const st = Number(nd.stage) || 1;
+    if (!stageMap.has(st)) stageMap.set(st, []);
+    stageMap.get(st).push(nd);
+  }
+  const stages = [...stageMap.keys()].sort((a, b) => a - b);
+
+  for (const st of stages) {
+    const row = document.createElement("div");
+    row.className = "dag-stage-row";
+    const tag = document.createElement("span");
+    tag.className = "dag-stage-tag";
+    tag.textContent = `#${st}`;
+    row.appendChild(tag);
+
+    const nWrap = document.createElement("div");
+    nWrap.className = "dag-stage-nodes";
+    for (const nd of stageMap.get(st)) {
+      const card = document.createElement("div");
+      card.className = "dag-node-card"
+        + (nd.id === selectedNodeId ? " selected" : "")
+        + (linkMode && nd.id === linkSrcNodeId ? " link-src" : "");
+      card.setAttribute("data-dag-node", nd.id);
+
+      const top = document.createElement("div");
+      top.className = "dag-node-top";
+      const nm = document.createElement("span");
+      nm.textContent = nd.name || nd.id;
+      const modeSpan = document.createElement("span");
+      modeSpan.className = "badge";
+      modeSpan.style.fontSize = "10px";
+      const outMode = (nd.output && nd.output.mode) || "full_text";
+      modeSpan.textContent = OUT_MODE_LABELS[outMode] || outMode;
+      top.appendChild(nm);
+      top.appendChild(modeSpan);
+
+      const sub = document.createElement("div");
+      sub.className = "dag-node-sub";
+      const tagStr = (outMode !== "full_text" && nd.output && nd.output.start_tag)
+        ? `标记: ${nd.output.start_tag}`
+        : "无标记剥离";
+      sub.textContent = `${nd.output && nd.output.show_to_user === false ? "隐藏正文" : "展示正文"} · ${tagStr}`;
+
+      card.appendChild(top);
+      card.appendChild(sub);
+      card.onclick = () => {
+        if (linkMode && !isBackup) {
+          if (!linkSrcNodeId) {
+            linkSrcNodeId = nd.id;
+            renderDagEditor();
+          } else if (linkSrcNodeId === nd.id) {
+            linkSrcNodeId = "";
+            renderDagEditor();
+          } else {
+            const srcId = linkSrcNodeId;
+            linkSrcNodeId = "";
+            toggleDraftEdge(srcId, nd.id);
+          }
+          return;
+        }
+        selectedNodeId = nd.id;
+        renderDagEditor();
+        renderNodeConfigPanel();
+      };
+      nWrap.appendChild(card);
+    }
+    row.appendChild(nWrap);
+    cmDagCanvas.appendChild(row);
+  }
+
+  drawSvgDagArrows(cmDagCanvas, svg, collabDraft.edges || [], "data-dag-node", () => "default");
+}
+
+function renderNodeConfigPanel() {
+  if (!collabDraft || collabDraft.type === "parallel") {
+    cmNodeCfg.style.display = "none";
+    return;
+  }
+  const nd = getDraftNode(selectedNodeId) || (collabDraft.nodes || [])[0];
+  if (!nd) {
+    cmNodeCfg.style.display = "none";
+    return;
+  }
+  selectedNodeId = nd.id;
+  if (!nd.output) nd.output = { show_to_user: true, mode: "full_text", start_tag: "", end_tag: "", strip_tag: true, parse_kv: false, missing_policy: "fallback_full", fail_policy: "skip", format_hint: "" };
+
+  cmNodeCfg.style.display = "";
+  ncTitleBadge.textContent = `#${nd.stage} ${nd.name}`;
+  ncDeleteNodeBtn.disabled = (collabDraft.nodes || []).length <= 1;
+
+  if (ncName.value !== (nd.name || "")) ncName.value = nd.name || "";
+  if (Number(ncStage.value) !== Number(nd.stage)) ncStage.value = String(nd.stage || 1);
+
+  // Outgoing edge toggle pills (for main DAG; backup is auto-serial)
+  ncEdgePills.innerHTML = "";
+  if (collabDraft.type === "backup") {
+    const s = document.createElement("span");
+    s.style.cssText = "font-size:11.5px;color:var(--muted);";
+    s.textContent = "备协作自动按阶段序号串联下一节点";
+    ncEdgePills.appendChild(s);
+  } else {
+    const targets = (collabDraft.nodes || [])
+      .filter((o) => Number(o.stage) > Number(nd.stage))
+      .sort((a, b) => (a.stage - b.stage) || String(a.id).localeCompare(String(b.id)));
+    if (!targets.length) {
+      const s = document.createElement("span");
+      s.style.cssText = "font-size:11.5px;color:var(--muted);";
+      s.textContent = "无更高阶段的下游节点（当前为末阶段）";
+      ncEdgePills.appendChild(s);
+    } else {
+      for (const t of targets) {
+        const linked = (collabDraft.edges || []).some((e) => e.from === nd.id && e.to === t.id);
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.className = "edge-pill" + (linked ? " on" : "");
+        pill.textContent = (linked ? "✓ → " : "+ → ") + `#${t.stage} ${t.name}`;
+        pill.onclick = () => toggleDraftEdge(nd.id, t.id);
+        ncEdgePills.appendChild(pill);
+      }
+    }
+  }
+
+  // Variable chips (base + upstream node names connected to this node) + hover tooltips + help drawer
+  ncVarBar.innerHTML = "";
+  const lbl = document.createElement("span");
+  lbl.textContent = "可用变量（悬停看说明，点击插入）：";
+  ncVarBar.appendChild(lbl);
+  const baseVars = [
+    "{user_msg}", "{role}", "{node_name}", "{stage}", "{participants}",
+    "{queue}", "{next_queue}", "{next_nodes}", "{upstream_outputs}", "{upstream_fields}", "{fault_note}",
+  ];
+  const incomingIds = (collabDraft.edges || []).filter((e) => e.to === nd.id).map((e) => e.from);
+  const upstreamVars = [];
+  for (const uid of incomingIds) {
+    const up = getDraftNode(uid);
+    if (up && up.name) upstreamVars.push({ tok: `{upstream.${up.name}}`, name: up.name });
+  }
+  for (const tok of baseVars) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "var-chip";
+    chip.textContent = tok;
+    chip.title = VAR_DOCS[tok] || "";
+    chip.onclick = () => {
+      insertTokenIntoTextarea(ncPrompt, tok, (v) => {
+        nd.prompt_template = v;
+        ncPreview.textContent = renderNodePreviewText(nd);
+        markCollabDirty();
+      });
+    };
+    ncVarBar.appendChild(chip);
+  }
+  for (const uv of upstreamVars) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "var-chip";
+    chip.textContent = uv.tok;
+    chip.title = `精准引用上游节点「${uv.name}」的提取输出（也可写 {upstream.${uv.name}.字段名} 引用单个字段）`;
+    chip.onclick = () => {
+      insertTokenIntoTextarea(ncPrompt, uv.tok, (v) => {
+        nd.prompt_template = v;
+        ncPreview.textContent = renderNodePreviewText(nd);
+        markCollabDirty();
+      });
+    };
+    ncVarBar.appendChild(chip);
+  }
+  const helpBtn = document.createElement("button");
+  helpBtn.type = "button";
+  helpBtn.className = "var-help-btn" + (ncVarHelpOpen ? " active" : "");
+  helpBtn.textContent = "📖 变量说明";
+  helpBtn.onclick = () => {
+    ncVarHelpOpen = !ncVarHelpOpen;
+    helpBtn.classList.toggle("active", ncVarHelpOpen);
+    ncVarHelp.classList.toggle("open", ncVarHelpOpen);
+  };
+  ncVarBar.appendChild(helpBtn);
+
+  ncVarHelp.classList.toggle("open", ncVarHelpOpen);
+  ncVarHelp.innerHTML = "";
+  const allDocItems = baseVars.map((t) => [t, VAR_DOCS[t] || ""]);
+  for (const uv of upstreamVars) {
+    allDocItems.push([uv.tok, `精准引用上游节点「${uv.name}」的提取输出`]);
+    allDocItems.push([`{upstream.${uv.name}.字段名}`, `引用上游「${uv.name}」解析出的单个 key: value 字段（如 summary / handoff）`]);
+  }
+  for (const [tok, desc] of allDocItems) {
+    const item = document.createElement("div");
+    item.className = "var-help-item";
+    const c = document.createElement("code");
+    c.textContent = tok;
+    const s = document.createElement("span");
+    s.textContent = desc;
+    item.appendChild(c);
+    item.appendChild(s);
+    ncVarHelp.appendChild(item);
+  }
+
+  if (ncPrompt.value !== (nd.prompt_template || "")) ncPrompt.value = nd.prompt_template || "";
+  ncPreview.textContent = renderNodePreviewText(nd);
+  ncShowUser.checked = nd.output.show_to_user !== false;
+  ncOutMode.value = nd.output.mode || "full_text";
+  ncFailPolicy.value = nd.output.fail_policy || "skip";
+  ncStartTag.value = nd.output.start_tag || "";
+  ncEndTag.value = nd.output.end_tag || "";
+  ncStripTag.checked = nd.output.strip_tag !== false;
+  ncParseKv.checked = Boolean(nd.output.parse_kv);
+  ncMissingPolicy.value = nd.output.missing_policy || "fallback_full";
+  ncFormatHint.value = nd.output.format_hint || "";
+
+  const mode = ncOutMode.value;
+  ncBlockOpts.style.display = (mode === "extract_block" || mode === "final_only") ? "flex" : "none";
+  ncParseKvWrap.style.display = mode === "extract_block" ? "inline-flex" : "none";
+  ncMissingRow.style.display = mode === "extract_block" ? "flex" : "none";
+}
+
+function syncCollabEditor() {
+  if (!collabDraft) return;
+  const isBuiltin = Boolean(collabDraft.builtin);
+  reNameInput.value = collabDraft.name || "";
+  cmTypeBadge.textContent = COLLAB_TYPE_LABELS[collabDraft.type] || collabDraft.type;
+  cmTypeBadge.className = "badge " + (collabDraft.type === "main" ? "online" : (collabDraft.type === "backup" ? "connecting" : "in-group"));
+  reResetBtn.style.display = isBuiltin ? "" : "none";
+  reDeleteBtn.style.display = isBuiltin ? "none" : "";
+  reDirtyTag.style.display = collabDraft._dirty ? "" : "none";
+
+  if (collabDraft.type === "parallel") {
+    cmParallelPane.style.display = "flex";
+    cmGraphPane.style.display = "none";
+    const out = collabDraft.output || (collabDraft.output = { show_to_user: true, strip_tag: true, start_tag: "", end_tag: "" });
+    if (cmParPrompt.value !== (collabDraft.prompt_template || "")) cmParPrompt.value = collabDraft.prompt_template || "";
+    cmParShowUser.checked = out.show_to_user !== false;
+    cmParStripTag.checked = out.strip_tag !== false;
+    cmParStartTag.value = out.start_tag || "";
+    cmParEndTag.value = out.end_tag || "";
+    cmParPreview.textContent = renderParallelPreviewText(cmParPrompt.value);
+  } else {
+    cmParallelPane.style.display = "none";
+    cmGraphPane.style.display = "flex";
+    if (!getDraftNode(selectedNodeId) && Array.isArray(collabDraft.nodes) && collabDraft.nodes.length) {
+      selectedNodeId = collabDraft.nodes[0].id;
+    }
+    renderDagEditor();
+    renderNodeConfigPanel();
+  }
+}
+
+function loadCollabDraft(cid, force = false) {
+  const found = lastCollabs.find((c) => c.id === cid) || lastCollabs[0];
+  if (!found) {
+    collabDraft = null;
+    cmParallelPane.style.display = "none";
+    cmGraphPane.style.display = "none";
+    return;
+  }
+  selectedCollabId = found.id;
+  const rawJson = JSON.stringify(found);
+  const switchingCollab = !collabDraft || collabDraft.id !== found.id;
+  const serverChanged = !switchingCollab && collabDraft._sourceJson !== rawJson;
+
+  if (force || switchingCollab) {
+    const prevNodeId = switchingCollab ? "" : selectedNodeId;
+    collabDraft = JSON.parse(rawJson);
+    collabDraft._dirty = false;
+    collabDraft._sourceJson = rawJson;
+    linkMode = false;
+    linkSrcNodeId = "";
+    const nodes = Array.isArray(collabDraft.nodes) ? collabDraft.nodes : [];
+    selectedNodeId = (prevNodeId && nodes.some((n) => n.id === prevNodeId))
+      ? prevNodeId
+      : (nodes.length ? nodes[0].id : "");
+    syncCollabEditor();
+    return true;
+  }
+
+  if (serverChanged && !collabDraft._dirty) {
+    const prevNodeId = selectedNodeId;
+    collabDraft = JSON.parse(rawJson);
+    collabDraft._dirty = false;
+    collabDraft._sourceJson = rawJson;
+    const nodes = Array.isArray(collabDraft.nodes) ? collabDraft.nodes : [];
+    if (!nodes.some((n) => n.id === prevNodeId)) {
+      selectedNodeId = nodes.length ? nodes[0].id : "";
+    }
+    if (linkSrcNodeId && !nodes.some((n) => n.id === linkSrcNodeId)) {
+      linkSrcNodeId = "";
+    }
+    syncCollabEditor();
+    return true;
+  }
+  return false;
+}
+
+function renderRelayView(force = false) {
+  navRelayBadge.textContent = String(lastCollabs.length || 0);
+  const mains = lastCollabs.filter((c) => c.type === "main");
+  const backups = lastCollabs.filter((c) => c.type === "backup");
+  const parallels = lastCollabs.filter((c) => c.type === "parallel");
+  relaySummary.textContent = `主协作 ${mains.length} · 备协作 ${backups.length} · 并行 ${parallels.length}`;
+
+  if (!lastCollabs.length) {
+    lastCollabListSig = "";
+    relayList.innerHTML = "";
+    collabDraft = null;
+    cmParallelPane.style.display = "none";
+    cmGraphPane.style.display = "none";
+    return;
+  }
+  if (collabDraft && collabDraft._dirty && !lastCollabs.some((c) => c.id === collabDraft.id)) {
+    uiToast(`当前正在编辑的协作「${collabDraft.name || collabDraft.id}」已被删除，已切换至可用配置`, "err");
+    collabDraft._dirty = false;
+  }
+  if (!lastCollabs.some((c) => c.id === selectedCollabId)) {
+    selectedCollabId = lastCollabs[0].id;
+  }
+
+  const sig = JSON.stringify([
+    selectedCollabId,
+    lastCollabs.map((c) => [c.id, c.name, c.type, c.builtin, (c.nodes || []).length, (c.edges || []).length]),
+  ]);
+  if (force || sig !== lastCollabListSig) {
+    lastCollabListSig = sig;
+    relayList.innerHTML = "";
+    const sections = [
+      ["主协作（DAG）", mains],
+      ["备协作（串行）", backups],
+      ["并行协作", parallels],
+    ];
+    for (const [secTitle, items] of sections) {
+      const hdr = document.createElement("div");
+      hdr.className = "cm-sec-title";
+      hdr.textContent = secTitle;
+      relayList.appendChild(hdr);
+      for (const c of items) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "rt-item" + (c.id === selectedCollabId ? " selected" : "");
+        const top = document.createElement("div");
+        top.className = "rt-item-top";
+        const nm = document.createElement("span");
+        nm.className = "rt-item-name";
+        nm.textContent = c.name || c.id;
+        nm.title = c.name || c.id;
+        top.appendChild(nm);
+        if (c.builtin) {
+          const b = document.createElement("span");
+          b.className = "badge";
+          b.textContent = "内置";
+          top.appendChild(b);
+        }
+        const meta = document.createElement("div");
+        meta.className = "rt-item-meta";
+        meta.textContent = c.type === "parallel"
+          ? "并行提示词模板"
+          : `${(c.nodes || []).length} 个节点 · ${(c.edges || []).length} 条连线`;
+        btn.appendChild(top);
+        btn.appendChild(meta);
+        btn.onclick = async () => {
+          if (collabDraft && collabDraft._dirty && collabDraft.id !== c.id) {
+            if (!(await confirmDiscardDirtyCollab("切换"))) return;
+          }
+          loadCollabDraft(c.id, true);
+          renderRelayView(false);
+        };
+        relayList.appendChild(btn);
+      }
+    }
+  }
+  const synced = loadCollabDraft(selectedCollabId, false);
+  if (force && !synced && collabDraft && collabDraft.type !== "parallel") {
+    renderDagEditor();
+  }
+}
+
+/* Collaboration Editor Input Bindings */
+reNameInput.addEventListener("input", () => {
+  if (!collabDraft) return;
+  collabDraft.name = reNameInput.value;
+  markCollabDirty();
+});
+
+cmParPrompt.addEventListener("input", () => {
+  if (!collabDraft || collabDraft.type !== "parallel") return;
+  collabDraft.prompt_template = cmParPrompt.value;
+  cmParPreview.textContent = renderParallelPreviewText(cmParPrompt.value);
+  markCollabDirty();
+});
+cmParShowUser.onchange = () => {
+  if (!collabDraft || collabDraft.type !== "parallel") return;
+  (collabDraft.output = collabDraft.output || {}).show_to_user = cmParShowUser.checked;
+  markCollabDirty();
+};
+cmParStripTag.onchange = () => {
+  if (!collabDraft || collabDraft.type !== "parallel") return;
+  (collabDraft.output = collabDraft.output || {}).strip_tag = cmParStripTag.checked;
+  markCollabDirty();
+};
+cmParStartTag.addEventListener("input", () => {
+  if (!collabDraft || collabDraft.type !== "parallel") return;
+  (collabDraft.output = collabDraft.output || {}).start_tag = cmParStartTag.value;
+  markCollabDirty();
+});
+cmParEndTag.addEventListener("input", () => {
+  if (!collabDraft || collabDraft.type !== "parallel") return;
+  (collabDraft.output = collabDraft.output || {}).end_tag = cmParEndTag.value;
+  markCollabDirty();
+});
+for (const chip of document.querySelectorAll(".cm-p-var")) {
+  chip.onclick = () => {
+    if (!collabDraft || collabDraft.type !== "parallel") return;
+    const tok = chip.getAttribute("data-var") || "";
+    insertTokenIntoTextarea(cmParPrompt, tok, (v) => {
+      collabDraft.prompt_template = v;
+      cmParPreview.textContent = renderParallelPreviewText(v);
+      markCollabDirty();
+    });
+  };
+}
+
+cmAddNodeBtn.onclick = () => {
+  if (!collabDraft || collabDraft.type === "parallel") return;
+  const nodes = collabDraft.nodes || (collabDraft.nodes = []);
+  const maxStage = nodes.reduce((mx, n) => Math.max(mx, Number(n.stage) || 1), 0);
+  const newStage = maxStage + 1;
+  const nid = "n_" + Math.random().toString(36).slice(2, 7);
+  const existingNames = new Set(nodes.map((n) => n.name));
+  let idx = nodes.length + 1;
+  let name = `节点${idx}`;
+  while (existingNames.has(name)) { idx++; name = `节点${idx}`; }
+  const prevLastNodes = nodes.filter((n) => Number(n.stage) === maxStage);
+  nodes.push({
+    id: nid,
+    name,
+    stage: newStage,
+    prompt_template: "你是 {role}（节点：{node_name}）。\n用户请求：{user_msg}\n\n上游传递信息：\n{upstream_outputs}\n{fault_note}",
+    output: { show_to_user: true, mode: "full_text", start_tag: "", end_tag: "", strip_tag: true, parse_kv: false, missing_policy: "fallback_full", fail_policy: "skip", format_hint: "" },
+  });
+  collabDraft.edges = collabDraft.edges || [];
+  if (collabDraft.type === "backup") {
+    rebuildBackupLinearEdges();
+  } else {
+    for (const p of prevLastNodes) collabDraft.edges.push({ from: p.id, to: nid });
+  }
+  selectedNodeId = nid;
+  markCollabDirty();
+  renderDagEditor();
+  renderNodeConfigPanel();
+};
+
+cmLinkModeBtn.onclick = () => {
+  if (!collabDraft || collabDraft.type !== "main") return;
+  linkMode = !linkMode;
+  linkSrcNodeId = "";
+  renderDagEditor();
+};
+
+ncDeleteNodeBtn.onclick = () => {
+  if (!collabDraft || !Array.isArray(collabDraft.nodes) || collabDraft.nodes.length <= 1) return;
+  const nid = selectedNodeId;
+  if (linkSrcNodeId === nid) linkSrcNodeId = "";
+  collabDraft.nodes = collabDraft.nodes.filter((n) => n.id !== nid);
+  collabDraft.edges = (collabDraft.edges || []).filter((e) => e.from !== nid && e.to !== nid);
+  if (collabDraft.type === "backup") rebuildBackupLinearEdges();
+  selectedNodeId = collabDraft.nodes[0].id;
+  markCollabDirty();
+  renderDagEditor();
+  renderNodeConfigPanel();
+};
+
+ncName.addEventListener("input", () => {
+  const nd = getDraftNode(selectedNodeId);
+  if (!nd) return;
+  const cleaned = ncName.value.replace(/[.{}\r\n]/g, "");
+  if (cleaned !== ncName.value) {
+    ncName.value = cleaned;
+    uiToast("节点名称不可包含 . { } 字符", "info", 1800);
+  }
+  const oldName = nd.name || "";
+  nd.name = cleaned;
+  if (oldName && cleaned && oldName !== cleaned && collabDraft && Array.isArray(collabDraft.nodes)) {
+    const oldExact = `{upstream.${oldName}}`;
+    const newExact = `{upstream.${cleaned}}`;
+    const oldPref = `{upstream.${oldName}.`;
+    const newPref = `{upstream.${cleaned}.`;
+    for (const other of collabDraft.nodes) {
+      if (other.id !== nd.id && typeof other.prompt_template === "string" && other.prompt_template.includes(`{upstream.${oldName}`)) {
+        other.prompt_template = other.prompt_template
+          .split(oldExact).join(newExact)
+          .split(oldPref).join(newPref);
+      }
+    }
+  }
+  ncTitleBadge.textContent = `#${nd.stage} ${nd.name}`;
+  ncPreview.textContent = renderNodePreviewText(nd);
+  markCollabDirty();
+  renderDagEditor();
+});
+
+ncStage.addEventListener("change", () => {
+  const nd = getDraftNode(selectedNodeId);
+  if (!nd) return;
+  const val = Math.max(1, Math.min(99, parseInt(ncStage.value, 10) || 1));
+  if (collabDraft.type === "backup" && collabDraft.nodes.some((o) => o.id !== nd.id && Number(o.stage) === val)) {
+    uiToast(`备协作仅支持严格串行，阶段序号 #${val} 已被其他节点使用`, "err");
+    ncStage.value = String(nd.stage);
+    return;
+  }
+  nd.stage = val;
+  ncStage.value = String(val);
+  if (collabDraft.type === "backup") {
+    rebuildBackupLinearEdges();
+  } else {
+    const pruned = normalizeDraftEdgesForStageChange();
+    if (pruned > 0) uiToast(`阶段调整后已自动移除 ${pruned} 条不合规连线`, "info", 2400);
+  }
+  markCollabDirty();
+  renderDagEditor();
+  renderNodeConfigPanel();
+});
+
+ncPrompt.addEventListener("input", () => {
+  const nd = getDraftNode(selectedNodeId);
+  if (!nd) return;
+  nd.prompt_template = ncPrompt.value;
+  ncPreview.textContent = renderNodePreviewText(nd);
+  markCollabDirty();
+});
+ncShowUser.onchange = () => {
+  const nd = getDraftNode(selectedNodeId);
+  if (!nd) return;
+  nd.output.show_to_user = ncShowUser.checked;
+  markCollabDirty();
+  renderDagEditor();
+};
+ncOutMode.onchange = () => {
+  const nd = getDraftNode(selectedNodeId);
+  if (!nd) return;
+  nd.output.mode = ncOutMode.value;
+  markCollabDirty();
+  renderDagEditor();
+  renderNodeConfigPanel();
+};
+ncFailPolicy.onchange = () => {
+  const nd = getDraftNode(selectedNodeId);
+  if (!nd) return;
+  nd.output.fail_policy = ncFailPolicy.value;
+  markCollabDirty();
+};
+ncStartTag.addEventListener("input", () => {
+  const nd = getDraftNode(selectedNodeId);
+  if (!nd) return;
+  nd.output.start_tag = ncStartTag.value;
+  markCollabDirty();
+  renderDagEditor();
+});
+ncEndTag.addEventListener("input", () => {
+  const nd = getDraftNode(selectedNodeId);
+  if (!nd) return;
+  nd.output.end_tag = ncEndTag.value;
+  markCollabDirty();
+});
+ncStripTag.onchange = () => {
+  const nd = getDraftNode(selectedNodeId);
+  if (!nd) return;
+  nd.output.strip_tag = ncStripTag.checked;
+  markCollabDirty();
+};
+ncParseKv.onchange = () => {
+  const nd = getDraftNode(selectedNodeId);
+  if (!nd) return;
+  nd.output.parse_kv = ncParseKv.checked;
+  markCollabDirty();
+};
+ncMissingPolicy.onchange = () => {
+  const nd = getDraftNode(selectedNodeId);
+  if (!nd) return;
+  nd.output.missing_policy = ncMissingPolicy.value;
+  markCollabDirty();
+};
+ncFormatHint.addEventListener("input", () => {
+  const nd = getDraftNode(selectedNodeId);
+  if (!nd) return;
+  nd.output.format_hint = ncFormatHint.value;
+  ncPreview.textContent = renderNodePreviewText(nd);
+  markCollabDirty();
+});
+
+async function createCollabFlow(ctype) {
+  if (!(await confirmDiscardDirtyCollab("新建"))) return;
+  const label = { main: "主协作（DAG）", backup: "备协作（串行）", parallel: "并行协作" }[ctype];
+  const name = await uiPrompt({
+    title: `新建${label}`,
+    message: `输入新${label}名称（留空则自动命名，并附带默认起步模板）：`,
+    value: "",
+    placeholder: ctype === "main" ? "例如：双路调研+汇总" : (ctype === "backup" ? "例如：三人串行兜底" : "例如：自由并行回答"),
+    confirmText: "创建",
+  });
+  if (name === null) return;
+  try {
+    const res = await postJson("/collabs/create", { type: ctype, name: name.trim() });
+    if (res.collabs) lastCollabs = res.collabs;
+    if (res.collab && res.collab.id) selectedCollabId = res.collab.id;
+    loadCollabDraft(selectedCollabId, true);
+    renderRelayView(false);
+    uiToast(`已创建${label}「${res.collab.name}」`, "ok");
+  } catch (err) {
+    uiToast(err.message, "err");
+  }
+}
+
+cmNewMainBtn.onclick = () => createCollabFlow("main");
+cmNewBackupBtn.onclick = () => createCollabFlow("backup");
+cmNewParallelBtn.onclick = () => createCollabFlow("parallel");
+
+reSaveBtn.onclick = async () => {
+  if (!collabDraft) return;
+  const cleanName = (collabDraft.name || "").trim();
+  if (!cleanName) {
+    uiToast("协作配置名称不能为空", "err");
+    reNameInput.focus();
+    return;
+  }
+  const savingId = collabDraft.id;
+  const payload = JSON.parse(JSON.stringify(collabDraft));
+  delete payload._dirty;
+  delete payload._sourceJson;
+  payload.name = cleanName;
+  reSaveBtn.disabled = true;
+  try {
+    const res = await postJson("/collabs/save", payload);
+    if (res.collabs) lastCollabs = res.collabs;
+    loadCollabDraft(savingId, true);
+    renderRelayView(false);
+    uiToast("协作配置已保存", "ok");
+  } catch (err) {
+    uiToast(err.message, "err");
+  } finally {
+    reSaveBtn.disabled = false;
+  }
+};
+
+reResetBtn.onclick = async () => {
+  if (!collabDraft || !collabDraft.builtin) return;
+  const targetId = collabDraft.id;
+  const ok = await uiConfirm({
+    title: "恢复内置默认模板",
+    message: `确定将「${collabDraft.name}」恢复为出厂默认配置吗？`,
+    confirmText: "恢复默认",
+    danger: true,
+  });
+  if (!ok) return;
+  reResetBtn.disabled = true;
+  try {
+    const res = await postJson("/collabs/reset-defaults", { id: targetId });
+    if (res.collabs) lastCollabs = res.collabs;
+    loadCollabDraft(targetId, true);
+    renderRelayView(false);
+    uiToast("已恢复内置默认配置", "ok");
+  } catch (err) {
+    uiToast(err.message, "err");
+  } finally {
+    reResetBtn.disabled = false;
+  }
+};
+
+reDeleteBtn.onclick = async () => {
+  if (!collabDraft || collabDraft.builtin) return;
+  const targetId = collabDraft.id;
+  const ok = await uiConfirm({
+    title: "删除协作配置",
+    message: `确定删除「${collabDraft.name}」吗？绑定了该配置的群聊会自动解绑。`,
+    confirmText: "确认删除",
+    danger: true,
+  });
+  if (!ok) return;
+  reDeleteBtn.disabled = true;
+  try {
+    const res = await postJson("/collabs/delete", { id: targetId });
+    if (res.collabs) lastCollabs = res.collabs;
+    selectedCollabId = lastCollabs.length ? lastCollabs[0].id : "";
+    loadCollabDraft(selectedCollabId, true);
+    renderRelayView(false);
+    uiToast("协作配置已删除", "ok");
+  } catch (err) {
+    uiToast(err.message, "err");
+  } finally {
+    reDeleteBtn.disabled = false;
+  }
+};
+
+function extractCollabsList(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (payload && Array.isArray(payload.collabs)) return payload.collabs;
+  return [];
+}
+
 function renderAll(force = false) {
   if (!autoInitDone && (getAccounts().length > 0 || getGroups().length > 0)) {
     autoInitDone = true;
@@ -2088,12 +5568,17 @@ function renderAll(force = false) {
     }
   }
   renderSidebarGroups();
+  navRelayBadge.textContent = String(lastCollabs.length || 0);
   if (activeTab === "pool") {
     renderPool(force);
-  } else {
+  } else if (activeTab === "relay") {
+    renderRelayView(force);
+  } else if (activeTab === "groups") {
     renderChatHeaderAndMembers(force);
     renderLiveStatus();
-    if (force) renderTimeline();
+    renderQueueTray(force);
+    renderFlowPanel(force);
+    if (force || msgs.childElementCount === 0 || msgs.querySelector(".empty-state")) renderTimeline();
   }
 }
 
@@ -2111,6 +5596,7 @@ es.onmessage = (e) => {
   try { ingestEvent(JSON.parse(e.data)); } catch {}
 };
 es.addEventListener("reset", (e) => {
+  stateEpoch++;
   let gid = "";
   try { gid = (JSON.parse(e.data) || {}).group_id || ""; } catch {}
   if (gid) {
@@ -2126,24 +5612,68 @@ es.addEventListener("reset", (e) => {
 });
 es.addEventListener("status", (e) => {
   try {
+    stateEpoch++;
     lastStatusMap = JSON.parse(e.data) || {};
     renderSidebarGroups();
     renderChatHeaderAndMembers();
     renderLiveStatus();
+    renderFlowPanel();
   } catch {}
 });
 es.addEventListener("online", (e) => {
   try {
+    stateEpoch++;
     lastOnlineMap = JSON.parse(e.data) || {};
     renderChatHeaderAndMembers();
   } catch {}
 });
+es.addEventListener("queue", (e) => {
+  try {
+    stateEpoch++;
+    lastQueuesMap = JSON.parse(e.data) || {};
+    renderQueueTray();
+  } catch {}
+});
+es.addEventListener("flow", (e) => {
+  try {
+    stateEpoch++;
+    lastFlowsMap = JSON.parse(e.data) || {};
+    const curFl = activeGroupId ? lastFlowsMap[activeGroupId] : null;
+    if (curFl && Array.isArray(curFl.nodes)) {
+      if (!curFl.active) {
+        clearWaitingPulse();
+      } else {
+        for (const nd of curFl.nodes) {
+          if (nd.role && (nd.state === "done" || nd.state === "skipped" || nd.state === "cancelled")) {
+            clearWaitingPulse(nd.role);
+          }
+        }
+      }
+    }
+    renderFlowPanel(true);
+  } catch {}
+});
+es.addEventListener("collabs", (e) => {
+  try {
+    stateEpoch++;
+    lastCollabs = extractCollabsList(JSON.parse(e.data));
+    navRelayBadge.textContent = String(lastCollabs.length || 0);
+    if (activeTab === "relay") renderRelayView(false);
+    if (activeTab === "groups") {
+      renderGroupCollabPanel(false);
+      renderFlowPanel(false);
+    }
+  } catch {}
+});
 es.addEventListener("accounts", (e) => {
   try {
+    stateEpoch++;
     const prevGid = activeGroupId;
     lastSnap = JSON.parse(e.data) || { accounts: [], groups: [], login: { active: false } };
     const groups = getGroups();
-    if (groups.length && !groups.some((g) => g.id === activeGroupId)) {
+    if (!groups.length) {
+      activeGroupId = "";
+    } else if (!groups.some((g) => g.id === activeGroupId)) {
       activeGroupId = groups[0].id;
     }
     renderAll(prevGid !== activeGroupId);
@@ -2152,12 +5682,23 @@ es.addEventListener("accounts", (e) => {
 
 let colorsSyncedFromServer = false;
 async function refreshState() {
+  if (refreshInFlight) return;
+  refreshInFlight = true;
+  const epochStart = stateEpoch;
   try {
-    const data = await (await fetch("/state?lite=1")).json();
-    connDot.className = "conn-dot ok";
-    connText.textContent = "中继已连接";
+    const resp = await fetch("/state?lite=1");
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (es.readyState === EventSource.OPEN) {
+      connDot.className = "conn-dot ok";
+      connText.textContent = "中继已连接";
+    }
+    if (epochStart !== stateEpoch) return;
     lastOnlineMap = data.online || {};
     if (data.status) lastStatusMap = data.status;
+    if (data.queues) lastQueuesMap = data.queues;
+    if (data.flows) lastFlowsMap = data.flows;
+    if (data.collabs) lastCollabs = extractCollabsList(data.collabs);
     if (data.accounts) {
       const prevGid = activeGroupId;
       lastSnap = data.accounts;
@@ -2165,15 +5706,13 @@ async function refreshState() {
       if (!autoInitDone) {
         autoInitDone = true;
         if (getAccounts().length === 0) {
-          activeTab = "pool";
-          navPoolBtn.classList.add("active");
-          navGroupsBtn.classList.remove("active");
-          poolView.classList.add("active");
-          chatView.classList.remove("active");
+          setTab("pool");
         }
       }
       const groups = getGroups();
-      if (groups.length && !groups.some((g) => g.id === activeGroupId)) {
+      if (!groups.length) {
+        activeGroupId = "";
+      } else if (!groups.some((g) => g.id === activeGroupId)) {
         activeGroupId = groups[0].id;
       }
       if (prevGid !== activeGroupId && activeTab === "groups") {
@@ -2191,13 +5730,23 @@ async function refreshState() {
     }
     renderAll(false);
   } catch {
-    connDot.className = "conn-dot err";
-    connText.textContent = "未连接";
+    if (es.readyState !== EventSource.OPEN) {
+      connDot.className = "conn-dot err";
+      connText.textContent = "未连接";
+    }
+  } finally {
+    refreshInFlight = false;
   }
 }
 refreshState();
 setInterval(refreshState, 5000);
-setInterval(renderLiveStatus, 1000);
+setInterval(() => {
+  renderLiveStatus();
+  const grp = getCurrentGroup();
+  if (grp && lastFlowsMap[grp.id] && lastFlowsMap[grp.id].active) {
+    updateFlowElapsedTimers();
+  }
+}, 1000);
 
 /* Composer & Controls */
 async function send() {
@@ -2207,40 +5756,67 @@ async function send() {
   if (!t) return;
   text.value = "";
   text.style.height = "auto";
+  const restoreDraft = () => {
+    if (!text.value) {
+      text.value = t;
+      text.style.height = "auto";
+      text.style.height = Math.min(text.scrollHeight, 140) + "px";
+    }
+  };
   try {
     const resp = await fetch("/message", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: t, group_id: grp.id }),
     });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    let data = {};
+    try { data = await resp.json(); } catch {}
+    if (!resp.ok || data.ok === false) {
+      restoreDraft();
+      uiToast(data.error || `发送被拒绝 (HTTP ${resp.status})`, "err", 4200);
+      return;
+    }
   } catch {
-    if (!text.value) text.value = t;
-    connDot.className = "conn-dot err";
-    connText.textContent = "发送失败，请重试";
+    restoreDraft();
+    uiToast("发送失败，请检查中继连接后重试", "err", 3600);
+    if (es.readyState !== EventSource.OPEN) {
+      connDot.className = "conn-dot err";
+      connText.textContent = "发送失败，请重试";
+    }
   }
 }
 
 document.getElementById("send").onclick = send;
 document.getElementById("cancelBtn").onclick = async () => {
   const grp = getCurrentGroup();
-  await fetch("/cancel", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ group_id: grp ? grp.id : "" }),
-  }).catch(() => {});
+  try {
+    await postJson("/cancel", { group_id: grp ? grp.id : "" });
+  } catch (err) {
+    uiToast(err.message || "中断请求失败", "err");
+  }
 };
 resetBtn.onclick = async () => {
   const grp = getCurrentGroup();
   if (!grp) return;
-  if (!confirm(`确定清空群聊「${grp.name}」的全部历史记录吗？清空后不可恢复。`)) return;
-  await fetch("/reset", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ clear_media: true, group_id: grp.id }),
-  }).catch(() => {});
+  const ok = await uiConfirm({
+    title: "清空历史记录",
+    message: `确定清空群聊「${grp.name}」的全部历史记录吗？清空后不可恢复。`,
+    confirmText: "确认清空",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await postJson("/reset", { clear_media: true, group_id: grp.id });
+    uiToast(`已清空「${grp.name}」历史记录`, "ok");
+  } catch (err) {
+    uiToast(err.message || "清空历史失败", "err");
+  }
 };
-document.getElementById("parallelBtn").onclick = () => {
+parallelBtn.onclick = () => {
+  if (parallelBtn.disabled) {
+    uiToast("当前群聊尚未绑定并行协作配置，无法使用 #并行", "err");
+    return;
+  }
   if (!text.value.includes("#并行")) {
     text.value = ("#并行 " + text.value).trimStart();
   }

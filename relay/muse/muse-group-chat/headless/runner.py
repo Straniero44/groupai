@@ -29,10 +29,9 @@ def main():
     ap.add_argument("--browser", default="auto", help="浏览器偏好：auto / chrome / edge / 可执行路径")
     ap.add_argument("--headed", action="store_true", help="调试模式：后台托管窗口可见（默认纯无头）")
     ap.add_argument("--no-window", action="store_true", help="不弹出独立聊天窗口（仅运行中继与托管服务）")
-    ap.add_argument("--window", choices=("app", "tk"), default="app", help="独立窗口模式（默认 app）")
     args = ap.parse_args()
 
-    cmd = [sys.executable, str(RELAY_PY), "--port", str(args.port), "--window", args.window]
+    cmd = [sys.executable, str(RELAY_PY), "--port", str(args.port)]
     if args.user:
         cmd += ["--user", args.user]
     if args.accounts:
@@ -43,7 +42,19 @@ def main():
         cmd.append("--headed")
     if args.no_window:
         cmd.append("--no-window")
-    raise SystemExit(subprocess.call(cmd))
+    proc = subprocess.Popen(cmd)
+    try:
+        raise SystemExit(proc.wait())
+    except KeyboardInterrupt:
+        try:
+            proc.wait(timeout=8)
+        except Exception:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                pass
+        raise SystemExit(130)
 
 
 if __name__ == "__main__":

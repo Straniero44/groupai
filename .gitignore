@@ -8,6 +8,10 @@ __pycache__/
 relay/muse/muse-group-chat/media/
 relay/muse/muse-group-chat/history.json
 relay/muse/muse-group-chat/history.json.*
+relay/muse/muse-group-chat/relay_templates.json
+relay/muse/muse-group-chat/relay_templates.json.*
+relay/muse/muse-group-chat/collab_configs.json
+relay/muse/muse-group-chat/collab_configs.json.*
 relay/muse/muse-group-chat/headless/agents.json
 relay/muse/muse-group-chat/headless/accounts.json
 relay/muse/muse-group-chat/headless/accounts.json.*

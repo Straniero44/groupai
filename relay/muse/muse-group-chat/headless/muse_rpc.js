@@ -11,8 +11,65 @@
   const HANDOFF_BLOCK_RE =
     /(?:^|\n)[ \t]*(?:```[a-zA-Z]*[ \t]*\n[ \t]*)?(?:#{1,6}[ \t]+)?(?:\*{1,3}|_{1,2})?\[\s*GROUPAI_HANDOFF\s*\](?:\*{1,3}|_{1,2})?(?=[ \t]*(?:\n|$|\*{0,2}(?:participants|queue|user_msg|task_plan|prev_turns|handoff|prompt_parts|shared_snapshot)\*{0,2}\s*[:：]))/i;
 
+  function escapeRegex(s) {
+    return String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function buildBlockMatcher(startTag, endTag) {
+    const st = String(startTag || "").trim();
+    const et = String(endTag || "").trim();
+    if (!st) return (txt) => HANDOFF_BLOCK_RE.test(String(txt || ""));
+    const core = (t) => {
+      const m = /^\[(.+)\]$/.exec(t);
+      return m ? `\\[\\s*${escapeRegex(m[1].trim())}\\s*\\]` : escapeRegex(t);
+    };
+    const startRe = new RegExp(
+      `(?:^|\\n)[ \\t]*(?:\`\`\`[a-zA-Z0-9_-]*[ \\t]*\\n[ \\t]*)?(?:#{1,6}[ \\t]+)?(?:\\*{1,3}|_{1,2})?${core(st)}(?:\\*{1,3}|_{1,2})?`,
+      "ig"
+    );
+    const endRe = et
+      ? new RegExp(`(?:\\*{1,3}|_{1,2})?${core(et)}(?:\\*{1,3}|_{1,2})?`, "i")
+      : null;
+    return (txt) => {
+      const s = String(txt || "");
+      startRe.lastIndex = 0;
+      const ms = [];
+      let m;
+      while ((m = startRe.exec(s)) !== null) ms.push(m.index + m[0].length);
+      if (!ms.length) return false;
+      if (endRe) {
+        for (let i = ms.length - 1; i >= 0; i--) {
+          const tail = s.slice(ms[i]);
+          const em = endRe.exec(tail);
+          if (em && tail.slice(0, em.index).trim()) return true;
+        }
+        return false;
+      }
+      const after = s.slice(ms[ms.length - 1]);
+      return /^[ \t]*(?:\n|$|\*{0,2}[A-Za-z_][A-Za-z0-9_\-]{0,39}\*{0,2}\s*[:：])/.test(after) && Boolean(after.trim());
+    };
+  }
+
+  function withTimeout(promise, ms, signal = null) {
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const finish = (fn, val) => {
+        if (done) return;
+        done = true;
+        clearTimeout(tid);
+        if (signal) signal.removeEventListener("abort", onAbort);
+        fn(val);
+      };
+      const onAbort = () => finish(reject, new Error("aborted"));
+      if (signal && signal.aborted) { onAbort(); return; }
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+      const tid = setTimeout(() => finish(reject, new Error("timeout")), ms);
+      Promise.resolve(promise).then((v) => finish(resolve, v), (e) => finish(reject, e));
+    });
+  }
+
   let cachedGw = null;
-  let activeTurn = null;
+  const activeTurns = new Map(); // turnKey (taskId || sessionId) -> { taskId, sessionId, cancel }
   const idleSubAbortMap = new Map();
   const ACTIVE_AGENT_CODES = new Set([
     "responding",
@@ -48,68 +105,132 @@
     );
   }
 
-  function scanFiberForGateway(startFiber, maxSteps = 5000) {
-    if (!startFiber) return null;
-    // 1. Walk upward first (fast path from any mounted chat/main element)
-    let cur = startFiber;
-    let upSteps = 0;
-    while (cur && upSteps < 200) {
-      const val = cur.memoizedProps && cur.memoizedProps.value;
-      if (isGatewayObject(val)) return val;
-      cur = cur.return;
-      upSteps++;
+  function resolveCurrentRoot(fiber) {
+    if (!fiber || typeof fiber !== "object") return null;
+    let root = fiber;
+    let guard = 0;
+    while (root.return && guard < 1000) {
+      root = root.return;
+      guard++;
     }
-    // 2. Walk down from root fiber via BFS/DFS
-    let root = startFiber;
-    while (root.return) root = root.return;
-    const stack = [root];
-    let steps = 0;
-    while (stack.length && steps < maxSteps) {
-      steps++;
-      const node = stack.pop();
-      if (!node) continue;
-      const val = node.memoizedProps && node.memoizedProps.value;
-      if (isGatewayObject(val)) return val;
-      if (node.sibling) stack.push(node.sibling);
-      if (node.child) stack.push(node.child);
+    if (root.stateNode && root.stateNode.current && typeof root.stateNode.current === "object") {
+      return root.stateNode.current;
     }
     return null;
   }
 
+  function bfsFiberForGateway(rootFiber, maxSteps = 6000) {
+    if (!rootFiber || typeof rootFiber !== "object") return null;
+    const queue = [rootFiber];
+    let qi = 0;
+    let fallback = null;
+    while (qi < queue.length && qi < maxSteps) {
+      const node = queue[qi++];
+      if (!node || typeof node !== "object") continue;
+      const val = node.memoizedProps && node.memoizedProps.value;
+      if (isGatewayObject(val)) {
+        if (val.isReady) return val;
+        if (!fallback) fallback = val;
+      }
+      let child = node.child;
+      while (child && queue.length < maxSteps) {
+        queue.push(child);
+        child = child.sibling;
+      }
+    }
+    return fallback;
+  }
+
+  function scanFiberForGateway(startFiber, maxSteps = 6000) {
+    if (!startFiber) return null;
+    // 1. Always prefer React's authoritative committed tree (FiberRootNode.current) via BFS.
+    //    Child DOM nodes can keep __reactFiber$ pointing at an alternate (stale) tree after
+    //    <GatewayProvider> re-renders on WS reconnect, causing false isReady=false loops.
+    const currentRoot = resolveCurrentRoot(startFiber);
+    if (currentRoot) {
+      const committedGw = bfsFiberForGateway(currentRoot, maxSteps);
+      if (committedGw) return committedGw;
+    }
+
+    // 2. Fallback when FiberRootNode.current is unavailable: walk upward checking both
+    //    cur and cur.alternate, preferring an isReady=true gateway object.
+    let cur = startFiber;
+    let upSteps = 0;
+    let fallback = null;
+    while (cur && upSteps < 200) {
+      const val = cur.memoizedProps && cur.memoizedProps.value;
+      const altVal = cur.alternate && cur.alternate.memoizedProps && cur.alternate.memoizedProps.value;
+      if (isGatewayObject(val) && val.isReady) return val;
+      if (isGatewayObject(altVal) && altVal.isReady) return altVal;
+      if (!fallback && isGatewayObject(val)) fallback = val;
+      if (!fallback && isGatewayObject(altVal)) fallback = altVal;
+      cur = cur.return;
+      upSteps++;
+    }
+    if (fallback) return fallback;
+
+    // 3. Final fallback: BFS from top ancestor (and its alternate)
+    let root = startFiber;
+    while (root.return) root = root.return;
+    const gw = bfsFiberForGateway(root, maxSteps);
+    if (gw && gw.isReady) return gw;
+    const altGw = root.alternate ? bfsFiberForGateway(root.alternate, maxSteps) : null;
+    if (altGw && altGw.isReady) return altGw;
+    return gw || altGw || null;
+  }
+
   function findGateway() {
     const seeds = [
+      document,
+      document.documentElement,
+      document.getElementById("__next"),
+      document.body,
+      document.body && document.body.firstElementChild,
       document.querySelector('[role="log"]'),
       document.querySelector("main"),
       document.querySelector("textarea"),
-      document.getElementById("__next"),
-      document.body && document.body.firstElementChild,
-      document.body,
     ].filter(Boolean);
+    const seenRoots = new Set();
     const seenFibers = new Set();
+    let fallbackGw = null;
     for (const el of seeds) {
       for (const k of Object.keys(el)) {
-        if (k.startsWith("__reactFiber$") || k.startsWith("__reactContainer$")) {
+        if (k.startsWith("__reactContainer$") || k.startsWith("__reactFiber$")) {
           const f = el[k];
           if (!f || seenFibers.has(f)) continue;
           seenFibers.add(f);
+          const curRoot = resolveCurrentRoot(f);
+          if (curRoot) {
+            if (seenRoots.has(curRoot)) continue;
+            seenRoots.add(curRoot);
+          }
           const gw = scanFiberForGateway(f);
           if (gw) {
-            cachedGw = gw;
-            return gw;
+            if (gw.isReady) {
+              cachedGw = gw;
+              return gw;
+            }
+            if (!fallbackGw) fallbackGw = gw;
           }
         }
       }
     }
+    if (fallbackGw) {
+      cachedGw = fallbackGw;
+      return fallbackGw;
+    }
     return cachedGw;
   }
 
-  async function requireReadyGateway(bridge, timeoutMs = 20000) {
+  async function requireReadyGateway(bridge, timeoutMs = 35000) {
     let gw = findGateway();
     if (gw && gw.isReady) return gw;
-    try { await bridge.wakeVm(); } catch {}
-    await bridge.ensureReady(timeoutMs);
+    const st = await bridge.ensureReady(timeoutMs);
     gw = findGateway();
-    if (!gw || !gw.isReady) throw new Error("Muse gateway is not ready");
+    if (!gw || !gw.isReady) {
+      const stateStr = (st && st.connectionState) || (gw && gw.connectionState) || "missing";
+      throw new Error(`[GATEWAY_NOT_READY] Muse gateway is not ready (state=${stateStr})`);
+    }
     return gw;
   }
 
@@ -292,14 +413,15 @@
     return [];
   }
 
-  async function fetchResourceItem(gw, res) {
+  async function fetchResourceItem(gw, res, signal = null) {
     const rawPath = String(res.path || "").trim();
     const rawUrl = String(res.url || (res.variants && res.variants.original) || "").trim();
     const rawUri = rawPath || String(res.uri || "").trim() || rawUrl;
-    if (!rawUri) return null;
+    if (!rawUri || (signal && signal.aborted)) return null;
     const label = String(res.label || res.name || rawUri.split("/").pop() || "media").split("?")[0];
     const hintedMime = String(res.mime || res.mime_type || res.content_type || "").split(";")[0].trim().toLowerCase();
     const hintedKind = String(res.kind || "").toLowerCase();
+    if (hintedMime.includes("svg") || hintedMime.startsWith("text/html")) return null;
 
     const looksVmUrl = (u) => /\/(?:fs|media)\/raw\//i.test(u) || /^sandbox:\/\//i.test(u);
     const directUrl = rawUrl && /^https?:\/\//i.test(rawUrl) && !looksVmUrl(rawUrl) ? rawUrl : "";
@@ -311,29 +433,30 @@
     if (wsCandidate) {
       const wsPath = normalizeWorkspacePath(wsCandidate);
       if (wsPath) {
+        let oversized = false;
         try {
-          const blob = await gw.sendRequest("fs.raw", { path: wsPath });
-          if (blob instanceof Blob && blob.size > 0 && blob.size <= MEDIA_CAP) {
-            const mime = (blob.type || hintedMime || "").split(";")[0].trim().toLowerCase();
-            if (mime.includes("svg") || mime.startsWith("text/html")) return null;
-            const data_b64 = await blobToBase64(blob);
-            const k = (hintedKind === "audio" || hintedKind === "image" || hintedKind === "video")
-              ? hintedKind : inferKind(mime, label || wsPath);
-            return {
-              kind: k,
-              mime: mime || (k === "audio" ? "audio/mpeg" : "application/octet-stream"),
-              name: label,
-              data_b64,
-            };
+          const blob = await withTimeout(gw.sendRequest("fs.raw", { path: wsPath }), 30000, signal);
+          if (blob instanceof Blob) {
+            if (blob.size > MEDIA_CAP) {
+              oversized = true;
+            } else if (blob.size > 0) {
+              const mime = (blob.type || hintedMime || "").split(";")[0].trim().toLowerCase();
+              if (mime.includes("svg") || mime.startsWith("text/html")) return null;
+              const data_b64 = await blobToBase64(blob);
+              const k = (hintedKind === "audio" || hintedKind === "image" || hintedKind === "video")
+                ? hintedKind : inferKind(mime, label || wsPath);
+              return { kind: k, mime: mime || (k === "audio" ? "audio/mpeg" : "application/octet-stream"), name: label, data_b64 };
+            }
           }
         } catch {}
-        // Chunked base64 fallback via fs.read
+        if (oversized || (signal && signal.aborted)) return null;
         try {
           const chunks = [];
           let offset = 0;
           let total = 0;
           for (let step = 0; step < 26; step++) {
-            const part = await gw.sendRequest("fs.read", { path: wsPath, offset, len: 1048576 });
+            if (signal && signal.aborted) return null;
+            const part = await withTimeout(gw.sendRequest("fs.read", { path: wsPath, offset, len: 1048576 }), 20000, signal);
             if (!part || !part.data_base64) break;
             const bin = atob(part.data_base64);
             const arr = new Uint8Array(bin.length);
@@ -348,12 +471,7 @@
             const data_b64 = await blobToBase64(blob);
             const k = (hintedKind === "audio" || hintedKind === "image" || hintedKind === "video")
               ? hintedKind : inferKind(hintedMime, label || wsPath);
-            return {
-              kind: k,
-              mime: hintedMime || (k === "audio" ? "audio/mpeg" : "application/octet-stream"),
-              name: label,
-              data_b64,
-            };
+            return { kind: k, mime: hintedMime || (k === "audio" ? "audio/mpeg" : "application/octet-stream"), name: label, data_b64 };
           }
         } catch {}
       }
@@ -361,35 +479,37 @@
 
     // 2. HTTPS URL: try browser-context fetch (with cookies) first, then fall back to source_url
     const fetchUrl = directUrl || (/^https?:\/\//i.test(rawUri) ? rawUri : "");
-    if (!fetchUrl) return null;
+    if (!fetchUrl || (signal && signal.aborted)) return null;
     try {
-      const resp = await fetch(fetchUrl, { credentials: fetchUrl.startsWith(location.origin) ? "include" : "omit" });
-      if (resp.ok) {
-        const blob = await resp.blob();
-        if (blob && blob.size > 0 && blob.size <= MEDIA_CAP) {
-          const mime = (blob.type || hintedMime || "").split(";")[0].trim().toLowerCase();
-          if (!mime.includes("svg") && !mime.startsWith("text/html")) {
-            const data_b64 = await blobToBase64(blob);
-            const k = (hintedKind === "audio" || hintedKind === "image" || hintedKind === "video")
-              ? hintedKind : inferKind(mime, label || fetchUrl);
-            return {
-              kind: k,
-              mime: mime || (k === "audio" ? "audio/mpeg" : "application/octet-stream"),
-              name: label,
-              data_b64,
-            };
+      const fAc = new AbortController();
+      const onPA = () => fAc.abort();
+      if (signal) signal.addEventListener("abort", onPA, { once: true });
+      const fTid = setTimeout(() => fAc.abort(), 25000);
+      try {
+        const resp = await fetch(fetchUrl, {
+          credentials: fetchUrl.startsWith(location.origin) ? "include" : "omit",
+          signal: fAc.signal,
+        });
+        if (resp.ok) {
+          const blob = await resp.blob();
+          if (blob && blob.size > 0 && blob.size <= MEDIA_CAP) {
+            const mime = (blob.type || hintedMime || "").split(";")[0].trim().toLowerCase();
+            if (!mime.includes("svg") && !mime.startsWith("text/html")) {
+              const data_b64 = await blobToBase64(blob);
+              const k = (hintedKind === "audio" || hintedKind === "image" || hintedKind === "video")
+                ? hintedKind : inferKind(mime, label || fetchUrl);
+              return { kind: k, mime: mime || (k === "audio" ? "audio/mpeg" : "application/octet-stream"), name: label, data_b64 };
+            }
           }
         }
+      } finally {
+        clearTimeout(fTid);
+        if (signal) signal.removeEventListener("abort", onPA);
       }
     } catch {}
     const k = (hintedKind === "audio" || hintedKind === "image" || hintedKind === "video")
       ? hintedKind : inferKind(hintedMime, label || fetchUrl);
-    return {
-      kind: k,
-      mime: hintedMime,
-      name: label,
-      source_url: fetchUrl,
-    };
+    return { kind: k, mime: hintedMime, name: label, source_url: fetchUrl };
   }
 
   window.__museRpcBridge = {
@@ -428,18 +548,68 @@
       };
     },
 
-    async ensureReady(timeoutMs = 25000) {
-      const deadline = Date.now() + Number(timeoutMs || 25000);
-      let woke = false;
+    async keepalive() {
+      const gw = findGateway();
+      if (gw && gw.isReady) {
+        return {
+          ok: true,
+          isReady: true,
+          hasGateway: true,
+          connectionState: String(gw.connectionState || "connected"),
+          vmName: String(gw.vmName || ""),
+        };
+      }
+      try { await this.wakeVm(); } catch {}
+      if (gw && typeof gw.ensureLiveConnection === "function") {
+        try { gw.ensureLiveConnection(); } catch {}
+      }
+      await new Promise((r) => setTimeout(r, 800));
+      const gw2 = findGateway();
+      return {
+        ok: Boolean(gw2 && gw2.isReady),
+        isReady: Boolean(gw2 && gw2.isReady),
+        hasGateway: Boolean(gw2),
+        connectionState: gw2 ? String(gw2.connectionState || "") : "missing",
+        vmName: gw2 ? String(gw2.vmName || "") : "",
+      };
+    },
+
+    async ensureReady(timeoutMs = 35000) {
+      const start = Date.now();
+      const deadline = start + Number(timeoutMs || 35000);
+      let lastEnsureAt = 0;
+      let wakeCount = 0;
       while (Date.now() < deadline) {
+        const now = Date.now();
         const gw = findGateway();
-        if (gw) {
-          if (gw.isReady) {
-            return { ok: true, connectionState: gw.connectionState || "connected", vmName: gw.vmName || "" };
+        if (gw && gw.isReady) {
+          return {
+            ok: true,
+            isReady: true,
+            hasGateway: true,
+            connectionState: String(gw.connectionState || "connected"),
+            vmName: String(gw.vmName || ""),
+          };
+        }
+        // Trigger VM wake at t=0 and retry once after 12s if still not ready
+        if (wakeCount === 0 || (wakeCount === 1 && now - start >= 12000)) {
+          wakeCount++;
+          try { await this.wakeVm(); } catch {}
+        }
+        const gwAfterWake = findGateway();
+        if (gwAfterWake) {
+          if (gwAfterWake.isReady) {
+            return {
+              ok: true,
+              isReady: true,
+              hasGateway: true,
+              connectionState: String(gwAfterWake.connectionState || "connected"),
+              vmName: String(gwAfterWake.vmName || ""),
+            };
           }
-          if (!woke && typeof gw.ensureLiveConnection === "function") {
-            woke = true;
-            try { gw.ensureLiveConnection(); } catch {}
+          if (typeof gwAfterWake.ensureLiveConnection === "function" && now - lastEnsureAt >= 6000) {
+            lastEnsureAt = now;
+            try { gwAfterWake.ensureLiveConnection(); } catch {}
           }
         }
         await new Promise((r) => setTimeout(r, 300));
@@ -447,13 +617,15 @@
       const gw = findGateway();
       return {
         ok: Boolean(gw && gw.isReady),
+        isReady: Boolean(gw && gw.isReady),
         hasGateway: Boolean(gw),
         connectionState: gw ? String(gw.connectionState || "") : "missing",
+        vmName: gw ? String(gw.vmName || "") : "",
       };
     },
 
     async getIdentity() {
-      const gw = await requireReadyGateway(this, 15000);
+      const gw = await requireReadyGateway(this, 20000);
       const res = await gw.sendRequest("identity", {});
       return {
         name: String((res && (res.name || res.display_name || res.muse_name)) || "").trim(),
@@ -462,7 +634,7 @@
     },
 
     async listSessions() {
-      const gw = await requireReadyGateway(this, 20000);
+      const gw = await requireReadyGateway(this, 25000);
       const res = await gw.sendRequest("sessions.list", { include_peer_sidechats: true });
       const raw = Array.isArray(res) ? res : (Array.isArray(res && res.sessions) ? res.sessions : []);
       const sessions = raw
@@ -495,6 +667,13 @@
         try { prevAc.abort(); } catch {}
         idleSubAbortMap.delete(sessionId);
       }
+      if (idleSubAbortMap.size >= 24) {
+        const oldestKey = idleSubAbortMap.keys().next().value;
+        if (oldestKey) {
+          try { idleSubAbortMap.get(oldestKey).abort(); } catch {}
+          idleSubAbortMap.delete(oldestKey);
+        }
+      }
       const subAc = new AbortController();
       idleSubAbortMap.set(sessionId, subAc);
       try {
@@ -516,7 +695,7 @@
     },
 
     async createSession(title = "") {
-      const gw = await requireReadyGateway(this, 15000);
+      const gw = await requireReadyGateway(this, 25000);
       const sessionId =
         (typeof crypto !== "undefined" && crypto.randomUUID)
           ? crypto.randomUUID()
@@ -539,31 +718,86 @@
       };
     },
 
-    async cancelTurn(sessionId) {
-      const targetSid = sessionId || (activeTurn && activeTurn.sessionId) || "";
-      if (activeTurn && (!targetSid || activeTurn.sessionId === targetSid)) {
-        activeTurn.cancel();
+    async cancelTurn(sessionId = "", taskId = "") {
+      const targetSid = String(sessionId || "").trim();
+      const targetTid = String(taskId || "").trim();
+      const cancelSids = new Set();
+      if (targetTid) {
+        const t = activeTurns.get(targetTid);
+        if (t) {
+          if (t.sessionId) cancelSids.add(t.sessionId);
+          t.cancel();
+        }
+        if (targetSid) cancelSids.add(targetSid);
+      } else if (targetSid) {
+        cancelSids.add(targetSid);
+        for (const t of [...activeTurns.values()]) {
+          if (t.sessionId === targetSid) t.cancel();
+        }
+      } else {
+        for (const t of [...activeTurns.values()]) {
+          if (t.sessionId) cancelSids.add(t.sessionId);
+          t.cancel();
+        }
       }
       const gw = findGateway();
       if (gw && gw.isReady) {
-        try {
-          await gw.sendRequest("chat.cancel", targetSid ? { session_id: targetSid } : {});
-          return { ok: true };
-        } catch (e) {
-          return { ok: false, error: String(e) };
+        const sids = cancelSids.size > 0 ? [...cancelSids] : ((!targetTid && !targetSid) ? [""] : []);
+        let lastErr = null;
+        for (const sid of sids) {
+          try {
+            await gw.sendRequest("chat.cancel", sid ? { session_id: sid } : {});
+          } catch (e) {
+            lastErr = e;
+          }
         }
+        if (lastErr) return { ok: false, error: String(lastErr) };
+        return { ok: true };
       }
       return { ok: true };
     },
 
     async runTurn(opts) {
-      let gw = await requireReadyGateway(this, 25000);
       const sessionId = String((opts && opts.sessionId) || "").trim();
       const promptText = String((opts && opts.prompt) || "");
       const taskId = String((opts && opts.taskId) || "");
       const needsHandoff = Boolean(opts && opts.needsHandoff);
+      const blockStartTag = String((opts && opts.blockStartTag) || "").trim();
+      const blockEndTag = String((opts && opts.blockEndTag) || "").trim();
+      const hasExpectedBlock = buildBlockMatcher(blockStartTag, blockEndTag);
       const pendingTitle = String((opts && opts.renameTitle) || "").trim();
       if (!sessionId) throw new Error("未选择该账号的会话（session_id 为空）");
+
+      let cancelled = false;
+      let turnResolved = false;
+      const ac = new AbortController();
+      let subAc = new AbortController();
+      let resolveTurn = null;
+      let finishTimer = null;
+      const cancelFinishTimer = () => {
+        if (finishTimer) { clearTimeout(finishTimer); finishTimer = null; }
+      };
+      const turnNonce = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const turnKey = taskId || `${sessionId}_${turnNonce}`;
+      const turnHandle = {
+        turnKey,
+        sessionId,
+        taskId,
+        cancel() {
+          cancelled = true;
+          try { ac.abort(); } catch {}
+          try { subAc.abort(); } catch {}
+          cancelFinishTimer();
+          if (resolveTurn) resolveTurn();
+        },
+      };
+      activeTurns.set(turnKey, turnHandle);
+      let unsubs = [];
+      let hbTimer = null;
+
+      try {
+      let gw = await requireReadyGateway(this, 35000);
+      if (cancelled) return { cancelled: true, text: "", media: [] };
 
       // Snapshot latest seq, existing event IDs, AND existing media resource keys before sending
       // so neither chat.subscribe replay nor chat.history scans can EVER leak previous-turn media or text.
@@ -645,7 +879,7 @@
         }
       } catch {}
 
-      const turnNonce = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      if (cancelled) return { cancelled: true, text: "", media: [] };
       const turnSubTag = `groupai-sub-${turnNonce}`;
       const turnStreamTag = `groupai-stream-${turnNonce}`;
 
@@ -673,8 +907,6 @@
       let agentActive = false;
       let msgStreaming = false;
       let activeTools = 0;
-      let cancelled = false;
-      let turnResolved = false;
       let lastEmitAt = 0;
       let lastLiveEventAt = 0;
       let reconciledByHistory = false;
@@ -781,7 +1013,7 @@
         if (!payload || typeof payload !== "object") return false;
         const tag = extractTag(meta);
         if (tag) {
-          if (tag === turnSubTag || tag === turnStreamTag) return true;
+          if (tag === turnSubTag || tag === turnStreamTag || tag === `groupai-idle-${sessionId}`) return true;
           if (tag.startsWith("groupai-")) return false;
         }
         const inner = (payload.payload && typeof payload.payload === "object") ? payload.payload : null;
@@ -809,31 +1041,47 @@
         const rto = String(payload.reply_to_message_id || (inner && inner.reply_to_message_id) || "").trim();
         if (sentMsgId && rto && rto === sentMsgId) return true;
 
-        if (allowTagless) {
+        // Only allow untagged thread fallback when a single turn is active on this account;
+        // when multiple sessions run concurrently, require explicit tag / session_id / message_id match.
+        if (allowTagless && activeTurns.size <= 1) {
           const isThread = payload.is_thread ?? (inner && inner.is_thread);
           if (isThread === true) return true;
         }
         return false;
       };
 
-      // Per Muse 1dg-n67teq-si.js: agent.status has NO session_id/thread_id; it is scoped by
-      // agent_id (from chat.subscribe ack) or null/missing agent_id.
+      // Per Muse 1dg-n67teq-si.js: agent.status often has NO session_id/thread_id and is scoped
+      // by agent_id. When multiple sessions on the same account run concurrently (activeTurns.size > 1),
+      // ignore session-less agent.status so one session's busy/idle state never blocks or truncates another.
       const matchesAgentStatus = (payload, meta) => {
         if (!payload || typeof payload !== "object") return false;
         const tag = extractTag(meta);
         if (tag) {
-          if (tag === turnSubTag || tag === turnStreamTag) return true;
+          if (tag === turnSubTag || tag === turnStreamTag || tag === `groupai-idle-${sessionId}`) return true;
           if (tag.startsWith("groupai-")) return false;
         }
         const inner = (payload.payload && typeof payload.payload === "object") ? payload.payload : null;
+        const tid = String(
+          payload.thread_id || payload.threadId ||
+          (inner && (inner.thread_id || inner.threadId)) ||
+          ""
+        ).trim();
+        const sid = String(
+          payload.session_id || payload.sessionId ||
+          (inner && (inner.session_id || inner.sessionId)) ||
+          ""
+        ).trim();
+        if (tid) return tid === sessionId;
+        if (sid) return sid === sessionId;
+        const tsk = String(payload.task_id || (inner && inner.task_id) || "").trim();
+        if (tsk && rootTaskId) return tsk === rootTaskId;
+        if (activeTurns.size > 1) return false;
         const aid = payload.agent_id ?? (inner && inner.agent_id) ?? null;
         if (aid == null || aid === "") return true;
         if (!rootAgentId) return true;
         return String(aid) === rootAgentId;
       };
 
-      let resolveTurn = null;
-      let finishTimer = null;
       const donePromise = new Promise((resolve) => {
         resolveTurn = () => {
           if (turnResolved) return;
@@ -841,13 +1089,6 @@
           resolve();
         };
       });
-
-      const cancelFinishTimer = () => {
-        if (finishTimer) {
-          clearTimeout(finishTimer);
-          finishTimer = null;
-        }
-      };
 
       const scheduleFinish = (delayMs) => {
         if (turnResolved) return;
@@ -869,7 +1110,7 @@
           generating: Boolean(generating),
           chars: txt.length,
           media_count: [...resourceMap.values()].filter(isLikelyMediaResource).length,
-          has_handoff: HANDOFF_BLOCK_RE.test(txt),
+          has_handoff: hasExpectedBlock(txt),
         });
       };
 
@@ -878,18 +1119,16 @@
       const maybeScheduleMessageFallback = () => {
         if (isTurnBusy() || !hasTurnOutput()) return;
         const curText = getCombinedText();
-        if (needsHandoff && !HANDOFF_BLOCK_RE.test(curText)) {
+        if (needsHandoff && !hasExpectedBlock(curText)) {
           emitProgress("waiting_handoff", false, true);
           scheduleFinish(sawBusyAgentStatus ? 8000 : 6000);
         } else if (sawIdleAfterBusy || taskTerminalStatus) {
           scheduleFinish(sawPresentation ? 600 : 1200);
         } else {
-          // Generous window so any follow-up tool call / Message #2 / delta.presentation cancels finishTimer
           scheduleFinish(sawBusyAgentStatus ? 4500 : 3500);
         }
       };
 
-      let unsubs = [];
       const attachListeners = (targetGw) => {
         for (const u of unsubs) {
           try { u(); } catch {}
@@ -942,7 +1181,6 @@
           if (!matchesSession(p, meta, true)) return;
           if (!streamSent) { recordBaselineEvent(p); return; }
           sawActivity = true;
-          agentActive = true;
           activeTools++;
           lastLiveEventAt = Date.now();
           cancelFinishTimer();
@@ -992,8 +1230,15 @@
           addResources(extractResources(p));
           lastMsgDoneStatus = String((p && p.status) || "completed").toLowerCase();
           if (lastMsgDoneStatus === "interrupted" || lastMsgDoneStatus === "failed") {
-            agentActive = false;
-            scheduleFinish(300);
+            // Never prematurely end a 0-output turn on a failed/interrupted intermediate or tool bubble;
+            // the agent often still writes a follow-up explanation message right after a failed tool call.
+            if (!hasTurnOutput()) {
+              emitProgress(isTurnBusy() ? "generating" : "waiting_start", isTurnBusy(), true);
+              return;
+            }
+            if (!isTurnBusy()) {
+              scheduleFinish(1500);
+            }
             return;
           }
           emitProgress(isTurnBusy() ? "generating" : "streaming", isTurnBusy(), true);
@@ -1047,7 +1292,7 @@
             }
             if (hasTurnOutput() && (sawBusyAgentStatus || sawActivity)) {
               const curText = getCombinedText();
-              if (needsHandoff && !HANDOFF_BLOCK_RE.test(curText)) {
+              if (needsHandoff && !hasExpectedBlock(curText)) {
                 emitProgress("waiting_handoff", false, true);
                 scheduleFinish(5000);
               } else {
@@ -1061,21 +1306,31 @@
           if (!streamSent) return;
           const inner = (p && p.payload && typeof p.payload === "object") ? p.payload : null;
           const tid = String((p && p.task_id) || (inner && inner.task_id) || "").trim();
+          // Always ignore subagent / tool sub-task status events when rootTaskId is known and differs
+          if (rootTaskId && tid && tid !== rootTaskId) return;
           const matched = matchesSession(p, meta, false) || Boolean(rootTaskId && tid && tid === rootTaskId);
           if (!matched) return;
           const st = String((p && p.status) || (inner && inner.status) || "").toLowerCase();
           if (!st || !TERMINAL_TASK_STATUSES.has(st)) return;
-          // Ignore subagent task completion if a different rootTaskId is known and agent is still active
-          if (rootTaskId && tid && tid !== rootTaskId && agentActive) return;
+          // Never prematurely cut off a 0-output turn when a tool/sub-task errors or interrupts
+          // before the assistant has written its actual reply!
+          if (!hasTurnOutput()) {
+            if ((st === "interrupted" || st === "errored") && !isTurnBusy()) {
+              // Give a generous 15s grace window; any subsequent message/tool/busy event cancels it.
+              taskTerminalStatus = st;
+              scheduleFinish(15000);
+            }
+            return;
+          }
           taskTerminalStatus = st;
           agentActive = false;
           sawIdleAfterBusy = true;
           lastLiveEventAt = Date.now();
           const curText = getCombinedText();
           if (st === "interrupted" || st === "errored") {
-            scheduleFinish(400);
-          } else if (hasTurnOutput()) {
-            if (!needsHandoff || HANDOFF_BLOCK_RE.test(curText)) {
+            scheduleFinish(1200);
+          } else {
+            if (!needsHandoff || hasExpectedBlock(curText)) {
               scheduleFinish(sawPresentation ? 600 : 1200);
             } else {
               emitProgress("waiting_handoff", false, true);
@@ -1171,8 +1426,6 @@
         return { foundNewAssistant, foundNewPresentation, pendingToolCalls, lastHistoryAgentActive };
       };
 
-      const ac = new AbortController();
-      let subAc = new AbortController();
       const startTurnSubscribe = async (targetGw) => {
         try { subAc.abort(); } catch {}
         subAc = new AbortController();
@@ -1198,50 +1451,53 @@
 
       attachListeners(gw);
       await startTurnSubscribe(gw);
-
-      activeTurn = {
-        sessionId,
-        taskId,
-        cancel() {
-          cancelled = true;
-          try { ac.abort(); } catch {}
-          try { subAc.abort(); } catch {}
-          cancelFinishTimer();
-          if (resolveTurn) resolveTurn();
-        },
-      };
+      if (cancelled) return { cancelled: true, text: "", media: [] };
 
       // Self-healing heartbeat + chat.history reconciliation (recovers seamlessly from mid-turn WS drops
-      // while NEVER cutting off an agent that is still working on tools / follow-up messages).
+      // and stale busy flags while NEVER cutting off an agent actively running tools / follow-up messages).
       let pollBusy = false;
       let lastHistSig = "";
       let histStablePolls = 0;
 
       const reconcileFromHistory = async () => {
         if (cancelled || turnResolved || pollBusy) return;
-        if (isTurnBusy()) return;
-        if (lastLiveEventAt > 0 && Date.now() - lastLiveEventAt < 4500) return;
+        const silentMs = lastLiveEventAt > 0 ? (Date.now() - lastLiveEventAt) : (Date.now() - turnStartedAtMs);
+        if (lastLiveEventAt > 0 && silentMs < 4500) return;
         pollBusy = true;
         try {
           let curGw = findGateway();
           if (!curGw || !curGw.isReady) {
             try {
               curGw = await requireReadyGateway(this, 10000);
-              if (curGw && curGw !== gw) {
-                gw = curGw;
-                attachListeners(gw);
-              }
-              if (curGw && curGw.isReady) {
-                await startTurnSubscribe(curGw);
-              }
             } catch {
               return;
             }
           }
-          if (!curGw || !curGw.isReady || cancelled || turnResolved || isTurnBusy()) return;
-          const hist = await curGw.sendRequest("chat.history", { limit: 25, session_id: sessionId });
-          if (cancelled || turnResolved || isTurnBusy()) return;
+          if (!curGw || !curGw.isReady || cancelled || turnResolved) return;
+          // Always rebind if React replaced the Gateway object, even when curGw is already isReady!
+          if (curGw !== gw) {
+            gw = curGw;
+            attachListeners(gw);
+            await startTurnSubscribe(gw);
+          }
+          if (cancelled || turnResolved) return;
+          // When local busy flags are still set, only query history after 15s of live-event silence
+          const allowStaleBusyCheck = silentMs >= 15000;
+          if (isTurnBusy() && !allowStaleBusyCheck) return;
+          const hist = await withTimeout(
+            curGw.sendRequest("chat.history", { limit: 25, session_id: sessionId }),
+            12000,
+            ac.signal
+          );
+          if (cancelled || turnResolved) return;
           const scan = scanHistorySnapshot(hist);
+          // Clear stale local busy flags if history proves no pending tool calls and agent is idle
+          if (isTurnBusy() && allowStaleBusyCheck && scan.pendingToolCalls === 0 && scan.lastHistoryAgentActive !== true) {
+            agentActive = false;
+            msgStreaming = false;
+            activeTools = 0;
+          }
+          if (isTurnBusy()) return;
           const curText = getCombinedText();
           if (hasTurnOutput()) {
             sawActivity = true;
@@ -1253,7 +1509,7 @@
               emitProgress("streaming", true, true);
             } else if (!stillBusy) {
               histStablePolls++;
-              const hasHandoff = HANDOFF_BLOCK_RE.test(curText);
+              const hasHandoff = hasExpectedBlock(curText);
               const explicitlyIdle = sawIdleAfterBusy || Boolean(taskTerminalStatus) || scan.lastHistoryAgentActive === false;
               const needPolls = explicitlyIdle
                 ? 1
@@ -1272,27 +1528,27 @@
         }
       };
 
-      const hbTimer = setInterval(() => {
+      hbTimer = setInterval(() => {
         if (cancelled || turnResolved) return;
         const curText = getCombinedText();
         if (!sawActivity) {
-          // Keep generating=false until real Muse activity starts so relay's NO_START_TIMEOUT (120s) works!
           emitProgress("waiting_start", false, true);
         } else {
           const busy = isTurnBusy();
           const st = busy
             ? (curText ? "streaming" : "generating")
-            : (needsHandoff && !HANDOFF_BLOCK_RE.test(curText) ? "waiting_handoff" : "streaming");
+            : (needsHandoff && !hasExpectedBlock(curText) ? "waiting_handoff" : "streaming");
           emitProgress(st, busy, true);
         }
         reconcileFromHistory();
       }, 4500);
 
+      emitProgress("sending", true, true);
+      turnStartedAtMs = Date.now();
+      streamSent = true;
+      let sendAck = null;
       try {
-        emitProgress("sending", true, true);
-        turnStartedAtMs = Date.now();
-        streamSent = true;
-        const sendAck = await gw.sendRequest(
+        sendAck = await gw.sendRequest(
           "chat.stream",
           {
             message: promptText,
@@ -1303,72 +1559,107 @@
           },
           { signal: ac.signal, subscriptionTag: turnStreamTag }
         );
-        if (sendAck && typeof sendAck === "object") {
-          if (sendAck.message_id) sentMsgId = String(sendAck.message_id);
-          if (sendAck.agent_id && !rootAgentId) rootAgentId = String(sendAck.agent_id);
-          if (sendAck.task_id) rootTaskId = String(sendAck.task_id);
-        }
-        emitProgress("waiting_start", false, true);
-
-        await donePromise;
-        if (cancelled) {
+      } catch (sendErr) {
+        if (cancelled || ac.signal.aborted) {
           return { cancelled: true, text: "", media: [] };
         }
+        throw sendErr;
+      }
+      if (cancelled) return { cancelled: true, text: "", media: [] };
+      if (sendAck && typeof sendAck === "object") {
+        if (sendAck.message_id) sentMsgId = String(sendAck.message_id);
+        if (sendAck.agent_id && !rootAgentId) rootAgentId = String(sendAck.agent_id);
+        if (sendAck.task_id) rootTaskId = String(sendAck.task_id);
+      }
+      if (!sawActivity) {
+        emitProgress("waiting_start", false, true);
+      }
 
-        // Always confirm committed chat_events (all assistant messages + delta.presentation audio/image!)
+      await donePromise;
+      if (cancelled) {
+        return { cancelled: true, text: "", media: [] };
+      }
+
+      // Always confirm committed chat_events (all assistant messages + delta.presentation audio/image!)
+      try {
+        const latestGw = findGateway();
+        if (latestGw && latestGw.isReady) gw = latestGw;
+        const hist = await withTimeout(
+          gw.sendRequest("chat.history", { limit: 25, session_id: sessionId }),
+          12000,
+          ac.signal
+        );
+        scanHistorySnapshot(hist);
+      } catch {}
+
+      if (pendingTitle && !cancelled) {
         try {
-          const hist = await gw.sendRequest("chat.history", { limit: 25, session_id: sessionId });
-          scanHistorySnapshot(hist);
+          await withTimeout(
+            gw.sendRequest("session.rename", { session_id: sessionId, title: pendingTitle }),
+            8000,
+            ac.signal
+          );
         } catch {}
+      }
 
-        if (pendingTitle) {
-          try {
-            await gw.sendRequest("session.rename", { session_id: sessionId, title: pendingTitle });
-          } catch {}
+      const finalText = getCombinedText().trim();
+      const mediaResources = [...resourceMap.values()].filter(isLikelyMediaResource);
+      const mediaItems = [];
+      if (mediaResources.length > 0) {
+        emitProgress("capturing_media", true, true);
+        for (const res of mediaResources.slice(0, 10)) {
+          if (cancelled) return { cancelled: true, text: "", media: [] };
+          const item = await fetchResourceItem(gw, res, ac.signal);
+          if (item) mediaItems.push(item);
         }
+      }
 
-        const finalText = getCombinedText().trim();
-        const mediaResources = [...resourceMap.values()].filter(isLikelyMediaResource);
-        const mediaItems = [];
-        if (mediaResources.length > 0) {
-          emitProgress("capturing_media", true, true);
-          for (const res of mediaResources.slice(0, 10)) {
-            if (cancelled) return { cancelled: true, text: "", media: [] };
-            const item = await fetchResourceItem(gw, res);
-            if (item) mediaItems.push(item);
-          }
-        }
-
+      const finalStatus = taskTerminalStatus || lastMsgDoneStatus || (reconciledByHistory ? "reconciled" : "completed");
+      const debugInfo = {
+        ver: "rpc-1.7.0",
+        sessionId,
+        rootAgentId,
+        assistantMsgId,
+        messageCount: msgOrder.length,
+        baselineResources: beforeResourceKeys.size,
+        sawAssistantMsg,
+        sawPresentation,
+        sawAgentStatus,
+        sawBusyAgentStatus,
+        sawIdleAfterBusy,
+        lastMsgDoneStatus,
+        taskTerminalStatus,
+        reconciledByHistory,
+        resourceCount: resourceMap.size,
+        captured: mediaItems.length,
+      };
+      if (!finalText && mediaItems.length === 0) {
         return {
           cancelled: false,
-          status: taskTerminalStatus || lastMsgDoneStatus || (reconciledByHistory ? "reconciled" : "completed"),
-          text: finalText,
-          media: mediaItems,
-          debug: {
-            ver: "rpc-1.4.0",
-            sessionId,
-            rootAgentId,
-            assistantMsgId,
-            messageCount: msgOrder.length,
-            baselineResources: beforeResourceKeys.size,
-            sawAssistantMsg,
-            sawPresentation,
-            sawAgentStatus,
-            reconciledByHistory,
-            resourceCount: resourceMap.size,
-            captured: mediaItems.length,
-          },
+          status: finalStatus,
+          error: `未捕获到有效正文或媒体（status=${finalStatus}）`,
+          text: "",
+          media: [],
+          debug: debugInfo,
         };
+      }
+      return {
+        cancelled: false,
+        status: finalStatus,
+        text: finalText,
+        media: mediaItems,
+        debug: debugInfo,
+      };
       } finally {
-        clearInterval(hbTimer);
+        if (hbTimer) clearInterval(hbTimer);
         cancelFinishTimer();
         try { ac.abort(); } catch {}
         try { subAc.abort(); } catch {}
         for (const u of unsubs) {
           try { u(); } catch {}
         }
-        if (activeTurn && activeTurn.taskId === taskId) {
-          activeTurn = null;
+        if (activeTurns.get(turnKey) === turnHandle) {
+          activeTurns.delete(turnKey);
         }
       }
     },

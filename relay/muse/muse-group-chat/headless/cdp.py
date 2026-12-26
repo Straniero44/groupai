@@ -140,33 +140,35 @@ class SimpleWS:
             f"Sec-WebSocket-Version: 13\r\n"
             f"\r\n"
         ).encode("ascii")
-        self._sock.sendall(req)
+        try:
+            self._sock.sendall(req)
 
-        # Read HTTP 101 response headers
-        raw_hdr = bytearray()
-        while b"\r\n\r\n" not in raw_hdr:
-            chunk = self._sock.recv(4096)
-            if not chunk:
-                raise ConnectionError("CDP WebSocket handshake closed unexpectedly")
-            raw_hdr.extend(chunk)
-            if len(raw_hdr) > 65536:
-                raise ConnectionError("CDP WebSocket handshake header too large")
-        sep = raw_hdr.index(b"\r\n\r\n")
-        head_text = raw_hdr[:sep].decode("iso-8859-1", errors="replace")
-        self._buf.extend(raw_hdr[sep + 4:])
-        status_line = head_text.splitlines()[0] if head_text else ""
-        if " 101 " not in status_line:
+            # Read HTTP 101 response headers
+            raw_hdr = bytearray()
+            while b"\r\n\r\n" not in raw_hdr:
+                chunk = self._sock.recv(4096)
+                if not chunk:
+                    raise ConnectionError("CDP WebSocket handshake closed unexpectedly")
+                raw_hdr.extend(chunk)
+                if len(raw_hdr) > 65536:
+                    raise ConnectionError("CDP WebSocket handshake header too large")
+            sep = raw_hdr.index(b"\r\n\r\n")
+            head_text = raw_hdr[:sep].decode("iso-8859-1", errors="replace")
+            self._buf.extend(raw_hdr[sep + 4:])
+            status_line = head_text.splitlines()[0] if head_text else ""
+            if " 101 " not in status_line:
+                raise ConnectionError(f"CDP WebSocket upgrade failed: {status_line}")
+            hdrs = {}
+            for line in head_text.splitlines()[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    hdrs[k.strip().lower()] = v.strip()
+            if hdrs.get("sec-websocket-accept") != expected_accept:
+                raise ConnectionError("CDP WebSocket accept key mismatch")
+            self._sock.settimeout(None)
+        except Exception:
             self.close()
-            raise ConnectionError(f"CDP WebSocket upgrade failed: {status_line}")
-        hdrs = {}
-        for line in head_text.splitlines()[1:]:
-            if ":" in line:
-                k, v = line.split(":", 1)
-                hdrs[k.strip().lower()] = v.strip()
-        if hdrs.get("sec-websocket-accept") != expected_accept:
-            self.close()
-            raise ConnectionError("CDP WebSocket accept key mismatch")
-        self._sock.settimeout(None)
+            raise
 
     def _read_bytes(self, n):
         while len(self._buf) < n:
@@ -227,6 +229,7 @@ class SimpleWS:
                 return
             self._closed = True
             try:
+                self._sock.settimeout(0.5)
                 self._sock.sendall(encode_ws_frame(b"", opcode=0x8, mask=True))
             except OSError:
                 pass
@@ -397,6 +400,7 @@ class CDPBrowser:
         self.browser_pref = browser_pref
         self.headless = headless
         self.start_url = start_url
+        self._lock = threading.Lock()
         self.proc = None
         self.port = 0
         self.page = None
@@ -483,9 +487,19 @@ class CDPBrowser:
             raise TimeoutError("未获取到浏览器页面 CDP WebSocket 地址")
 
         self._page_ws_url = ws_url
-        self.page = CDPPage(ws_url)
-        self.page.enable_domains()
-        return self.page
+        try:
+            page = CDPPage(ws_url)
+            page.enable_domains()
+            with self._lock:
+                self.page = page
+            return page
+        except Exception:
+            try:
+                page.close()
+            except Exception:
+                pass
+            self.close()
+            raise
 
     def _pick_page_ws(self):
         if not self.port:
@@ -500,52 +514,69 @@ class CDPBrowser:
 
     def reattach_page(self):
         """Re-attach CDP to the active muse.ai tab after cross-origin redirects or new tabs."""
-        if not self.has_process():
-            return None
-        try:
-            ws_url = self._pick_page_ws()
-        except Exception:
-            return None
-        if not ws_url:
-            return None
-        if self.page is not None and not self.page.closed and getattr(self, "_page_ws_url", "") == ws_url:
-            return self.page
-        if self.page is not None:
+        with self._lock:
+            if not self.has_process():
+                return None
             try:
-                self.page.close()
+                ws_url = self._pick_page_ws()
             except Exception:
-                pass
-        self._page_ws_url = ws_url
-        self.page = CDPPage(ws_url)
-        self.page.enable_domains()
-        return self.page
+                return None
+            if not ws_url:
+                return None
+            if self.page is not None and not self.page.closed and getattr(self, "_page_ws_url", "") == ws_url:
+                return self.page
+            if self.page is not None:
+                try:
+                    self.page.close()
+                except Exception:
+                    pass
+                self.page = None
+            new_page = None
+            try:
+                new_page = CDPPage(ws_url)
+                new_page.enable_domains()
+                self._page_ws_url = ws_url
+                self.page = new_page
+                return new_page
+            except Exception:
+                if new_page is not None:
+                    try:
+                        new_page.close()
+                    except Exception:
+                        pass
+                return None
 
     def has_process(self):
-        return self.proc is not None and self.proc.poll() is None
+        proc = self.proc
+        return proc is not None and proc.poll() is None
 
     def is_alive(self):
+        page = self.page
         return (
             self.has_process()
-            and self.page is not None
-            and not self.page.closed
+            and page is not None
+            and not page.closed
         )
 
     def close(self):
-        if self.page is not None:
+        with self._lock:
+            page = self.page
+            self.page = None
+            proc = self.proc
+            self.proc = None
+        if page is not None:
             try:
-                self.page.close()
+                page.close()
             except Exception:
                 pass
-            self.page = None
-        if self.proc is not None:
-            if self.proc.poll() is None:
+        if proc is not None:
+            if proc.poll() is None:
                 try:
-                    self.proc.terminate()
-                    self.proc.wait(timeout=3.0)
+                    proc.terminate()
+                    proc.wait(timeout=3.0)
                 except Exception:
                     try:
-                        self.proc.kill()
-                        self.proc.wait(timeout=2.0)
+                        proc.kill()
+                        proc.wait(timeout=2.0)
                     except Exception:
                         pass
-            self.proc = None

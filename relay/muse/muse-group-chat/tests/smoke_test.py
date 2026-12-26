@@ -822,6 +822,15 @@ def main():
                 rg = req22("POST", "/groups/rename", {"group_id": g2_id, "name": "深夜小群"})
                 assert rg["ok"] is True and rg["group"]["name"] == "深夜小群", rg
 
+                # Create a third free session for later update testing
+                c23_3 = req22("POST", "/accounts/create-session", {"account_id": aid, "title": "第三房间"})
+                assert c23_3["ok"] is True
+                third_sid = c23_3["session"]["session_id"]
+
+                # Remove aid from default first so we can cleanly test cross-group session uniqueness
+                rm_def = req22("POST", "/groups/members/remove", {"group_id": "default", "account_id": aid})
+                assert rm_def["ok"] is True
+
                 # Add account's session #1 to group 2 -> succeeds
                 add1 = req22("POST", "/groups/members/add", {
                     "group_id": g2_id,
@@ -831,7 +840,7 @@ def main():
                 })
                 assert add1["ok"] is True and len(add1["group"]["members"]) == 1, add1
 
-                # Attempt to add a DIFFERENT session of the SAME account into the SAME group -> MUST return 400!
+                # Constraint 1: Attempt to add a DIFFERENT session of the SAME account into the SAME group -> MUST return 400!
                 dup_code, dup_body = raw_req22("POST", "/groups/members/add", {
                     "group_id": g2_id,
                     "account_id": aid,
@@ -840,9 +849,16 @@ def main():
                 })
                 assert dup_code == 400 and "禁止添加同一账号" in dup_body, (dup_code, dup_body)
 
-                # Same account CAN join a DIFFERENT group (default) with its other session (new_sid)!
-                rm_def = req22("POST", "/groups/members/remove", {"group_id": "default", "account_id": aid})
-                assert rm_def["ok"] is True
+                # Constraint 2: Attempt to add the SAME session already bound in group 2 into default -> MUST return 400!
+                occ_code, occ_body = raw_req22("POST", "/groups/members/add", {
+                    "group_id": "default",
+                    "account_id": aid,
+                    "session_id": "11111111-2222-3333-4444-555555555555",
+                    "title": "重复会话",
+                })
+                assert occ_code == 400 and "已被群聊" in occ_body, (occ_code, occ_body)
+
+                # Constraint 3: Same account CAN join a DIFFERENT group (default) with its other FREE session (new_sid)!
                 add_def = req22("POST", "/groups/members/add", {
                     "group_id": "default",
                     "account_id": aid,
@@ -851,13 +867,21 @@ def main():
                 })
                 assert add_def["ok"] is True and add_def["group"]["members"][0]["session_id"] == new_sid, add_def
 
-                # Update member's session in place in group 2 -> succeeds
-                upd = req22("POST", "/groups/members/update", {
+                # Constraint 2 on update: Attempt to switch group 2's member to new_sid (occupied by default) -> MUST return 400!
+                upd_occ_code, upd_occ_body = raw_req22("POST", "/groups/members/update", {
                     "group_id": g2_id,
                     "account_id": aid,
                     "session_id": new_sid,
                 })
-                assert upd["ok"] is True and upd["group"]["members"][0]["session_id"] == new_sid, upd
+                assert upd_occ_code == 400 and "已被群聊" in upd_occ_body, (upd_occ_code, upd_occ_body)
+
+                # Update member's session in place in group 2 to a FREE session (third_sid) -> succeeds
+                upd = req22("POST", "/groups/members/update", {
+                    "group_id": g2_id,
+                    "account_id": aid,
+                    "session_id": third_sid,
+                })
+                assert upd["ok"] is True and upd["group"]["members"][0]["session_id"] == third_sid, upd
 
                 # Remove account from pool -> MUST cascade-remove from ALL groups!
                 rm22 = req22("POST", "/accounts/remove", {"account_id": aid})
@@ -877,13 +901,683 @@ def main():
                 except Exception:
                     p22.kill()
 
-        print("ALL 23 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+        # 24) True concurrency:
+        # 24a: Separate single-@ messages in the SAME group run concurrently (fast @agent_b overtakes slow @agent_a!)
+        bots["agent_a"].delay_sec = 0.7
+        bots["agent_b"].delay_sec = 0.05
+        base_len = len(req("GET", "/state")["timeline"])
+        t_conc = time.time()
+        req("POST", "/message", {"text": "@agent_a 慢速单聊任务"})
+        time.sleep(0.08)
+        req("POST", "/message", {"text": "@agent_b 快速单聊任务"})
+        tl = wait_timeline(base_len + 4, timeout=10)
+        elapsed_conc = time.time() - t_conc
+        seg = tl[base_len:]
+        agent_replies = [e["who"] for e in seg if e["kind"] == "agent"]
+        assert agent_replies == ["agent_b", "agent_a"], (
+            f"Expected fast @agent_b to finish before slow @agent_a concurrently, got {agent_replies}"
+        )
+        assert elapsed_conc < 1.3, f"Separate single-@ turns should overlap, took {elapsed_conc:.2f}s"
+        bots["agent_a"].delay_sec = 0.0
+        bots["agent_b"].delay_sec = 0.0
+
+        # 24b: Same-account multi-session concurrency across groups + per-group targeted cancel + same-session serialization
+        sys.path.insert(0, str(ROOT / "relay"))
+        sys.path.insert(0, str(ROOT / "headless"))
+        import relay as relay_mod
+        import manager as manager_mod
+
+        c_room = relay_mod.Room()
+
+        class _MockMgr:
+            def get_account_copy(self, aid):
+                return {"id": aid, "role": "April", "session_id": "sess-default"}
+            def _get_pending_rename(self, aid, sid):
+                return ""
+            def _clear_pending_rename(self, aid, sid):
+                pass
+
+        w_conc = manager_mod.MuseRpcWorker(_MockMgr(), "acc_conc", c_room)
+        q_conc, canon_conc = c_room.subscribe_tasks("April", client_id=w_conc.client_id, version="test")
+        w_conc._task_q = q_conc
+        w_conc._registered_role = canon_conc
+
+        in_flight_peak = [0]
+        cur_running = [0]
+        run_lock = threading.Lock()
+        cancel_calls = []
+
+        def _mock_eval(fn, *args, **kw):
+            if fn == "cancelTurn":
+                cancel_calls.append(args)
+                return {"ok": True}
+            if fn == "runTurn":
+                opts = args[0]
+                sid = opts["sessionId"]
+                with run_lock:
+                    cur_running[0] += 1
+                    in_flight_peak[0] = max(in_flight_peak[0], cur_running[0])
+                try:
+                    time.sleep(0.35 if sid == "sess-g1" else 0.15)
+                    return {"cancelled": False, "text": f"reply:{sid}", "media": []}
+                finally:
+                    with run_lock:
+                        cur_running[0] -= 1
+            return {}
+
+        w_conc.eval_rpc = _mock_eval
+
+        def _pump():
+            while not w_conc.stop_event.is_set():
+                try:
+                    ev, data = q_conc.get(timeout=0.05)
+                    if ev == "wakeup":
+                        w_conc._maybe_claim_task(canon_conc)
+                    elif ev == "cancel":
+                        w_conc.cancel_active_turn((data or {}).get("task_id", ""))
+                except Exception:
+                    pass
+
+        pumper = threading.Thread(target=_pump, daemon=True)
+        pumper.start()
+        try:
+            res_box = {}
+            def _ask_bg(key, gid, sid):
+                res_box[key] = c_room.ask(
+                    "April", f"hi {key}", {"group_id": gid, "session_id": sid}
+                )
+
+            t1 = threading.Thread(target=_ask_bg, args=("g1", "grp_1", "sess-g1"))
+            t2 = threading.Thread(target=_ask_bg, args=("g2", "grp_2", "sess-g2"))
+            t_start = time.time()
+            t1.start(); t2.start()
+            t1.join(timeout=5); t2.join(timeout=5)
+            assert in_flight_peak[0] == 2, f"Expected peak concurrency 2 across sessions, got {in_flight_peak[0]}"
+            assert res_box["g1"]["text"] == "reply:sess-g1" and res_box["g2"]["text"] == "reply:sess-g2", res_box
+            assert time.time() - t_start < 0.7, "Two sessions on same account should run concurrently!"
+
+            # Same session_id must serialize (peak == 1) and both succeed
+            in_flight_peak[0] = 0
+            res_box.clear()
+            t3 = threading.Thread(target=_ask_bg, args=("s1a", "grp_1", "sess-g1"))
+            t4 = threading.Thread(target=_ask_bg, args=("s1b", "grp_1", "sess-g1"))
+            t3.start(); t4.start()
+            t3.join(timeout=5); t4.join(timeout=5)
+            assert in_flight_peak[0] == 1, f"Same session must serialize (peak 1), got {in_flight_peak[0]}"
+            assert res_box["s1a"]["text"] == "reply:sess-g1" and res_box["s1b"]["text"] == "reply:sess-g1", res_box
+
+            # Group-scoped cancel cancels ONLY grp_1 while grp_2 completes normally!
+            res_box.clear()
+            cancel_calls.clear()
+            t5 = threading.Thread(target=_ask_bg, args=("cg1", "grp_1", "sess-g1"))
+            t6 = threading.Thread(target=_ask_bg, args=("cg2", "grp_2", "sess-g2"))
+            t5.start(); t6.start()
+            time.sleep(0.06)
+            assert c_room.cancel_group("grp_1") is True
+            t5.join(timeout=5); t6.join(timeout=5)
+            assert res_box["cg1"].get("cancelled") is True, res_box["cg1"]
+            assert res_box["cg2"]["text"] == "reply:sess-g2", res_box["cg2"]
+        finally:
+            w_conc.stop_event.set()
+            pumper.join(timeout=1)
+
+        # 25) Queued-request tray above composer:
+        # 25a: Blocked single-@ queues instead of emitting immediately, then auto-sends when lock releases
+        bots["agent_a"].delay_sec = 0.6
+        base_len = len(req("GET", "/state")["timeline"])
+        r25_1 = req("POST", "/message", {"text": "@agent_a 队列测试第一条"})
+        assert r25_1.get("queued") is False, r25_1
+        time.sleep(0.08)
+        r25_2 = req("POST", "/message", {"text": "@agent_a 队列测试第二条"})
+        assert r25_2.get("queued") is True and r25_2.get("queue_id"), r25_2
+        q_state = req("GET", "/state").get("queues", {}).get("default", [])
+        assert len(q_state) == 1 and q_state[0]["id"] == r25_2["queue_id"], q_state
+        assert "agent_a" in q_state[0]["blocked_by"], q_state
+        # Second user message must NOT have entered timeline yet while queued
+        cur_tl = req("GET", "/state")["timeline"][base_len:]
+        assert not any("队列测试第二条" in e["text"] for e in cur_tl), cur_tl
+        # After first finishes, second auto-dispatches and completes
+        tl = wait_timeline(base_len + 4, timeout=10)
+        assert req("GET", "/state").get("queues", {}).get("default", []) == []
+        seg = tl[base_len:]
+        i_u1 = next(i for i, e in enumerate(seg) if e["kind"] == "user" and "队列测试第一条" in e["text"])
+        i_u2 = next(i for i, e in enumerate(seg) if e["kind"] == "user" and "队列测试第二条" in e["text"])
+        assert any(e["who"] == "agent_a" for e in seg[i_u1:i_u2]), seg
+        assert any(e["who"] == "agent_a" for e in seg[i_u2:]), seg
+
+        # 25b: #并行 blocked by busy agent_a queues, and POST /queue/cancel drops it cleanly without disturbing agent_a
+        base_len = len(req("GET", "/state")["timeline"])
+        req("POST", "/message", {"text": "@agent_a 保持运行的任务"})
+        time.sleep(0.08)
+        r25_c = req("POST", "/message", {"text": "@agent_a @agent_b #并行 被取消的并行消息"})
+        assert r25_c.get("queued") is True and r25_c.get("queue_id"), r25_c
+        c25 = req("POST", "/queue/cancel", {"group_id": "default", "queue_id": r25_c["queue_id"]})
+        assert c25.get("ok") is True and c25.get("cancelled") is True, c25
+        assert req("GET", "/state").get("queues", {}).get("default", []) == []
+        tl = wait_timeline(base_len + 2, timeout=10)
+        seg = tl[base_len:]
+        assert any(e["who"] == "agent_a" for e in seg), seg
+        assert not any("被取消的并行消息" in e["text"] for e in seg), seg
+
+        # 25c: POST /queue/send-now interrupts ONLY the conflicting busy turn (agent_a) and sends immediately,
+        #      leaving an unrelated concurrent turn (agent_b) completely undisturbed!
+        bots["agent_a"].delay_sec = 1.5
+        bots["agent_b"].delay_sec = 0.4
+        base_len = len(req("GET", "/state")["timeline"])
+        req("POST", "/message", {"text": "@agent_a 被插队终止的慢任务"})
+        req("POST", "/message", {"text": "@agent_b 不受影响的并发任务"})
+        time.sleep(0.12)
+        r25_f = req("POST", "/message", {"text": "@agent_a 立即插队的新消息"})
+        assert r25_f.get("queued") is True and r25_f.get("queue_id"), r25_f
+        bots["agent_a"].delay_sec = 0.05
+        t_force = time.time()
+        f25 = req("POST", "/queue/send-now", {"group_id": "default", "queue_id": r25_f["queue_id"]})
+        assert f25.get("ok") is True and f25.get("dispatched") is True and f25.get("interrupted_turns", 0) >= 1, f25
+        # Forced user message must be emitted immediately (< 0.8s), NOT waiting 1.5s for the slow task!
+        emitted_in = None
+        deadline = time.time() + 6
+        while time.time() < deadline:
+            seg = req("GET", "/state")["timeline"][base_len:]
+            has_b = any(e["who"] == "agent_b" for e in seg)
+            has_forced_u = any(e["kind"] == "user" and "立即插队的新消息" in e["text"] for e in seg)
+            if has_forced_u and emitted_in is None:
+                emitted_in = time.time() - t_force
+            if has_b and has_forced_u:
+                i_fu = next(i for i, e in enumerate(seg) if e["kind"] == "user" and "立即插队的新消息" in e["text"])
+                if any(e["who"] == "agent_a" for e in seg[i_fu:]):
+                    break
+            time.sleep(0.08)
+        seg = req("GET", "/state")["timeline"][base_len:]
+        assert emitted_in is not None and emitted_in < 0.8, f"Forced send-now should dispatch immediately, took {emitted_in}s"
+        assert any(e["who"] == "agent_b" for e in seg), f"Unrelated agent_b should not be interrupted: {seg}"
+        i_fu = next(i for i, e in enumerate(seg) if e["kind"] == "user" and "立即插队的新消息" in e["text"])
+        assert not any(e["who"] == "agent_a" for e in seg[:i_fu]), f"Interrupted slow agent_a reply must be discarded: {seg}"
+        assert any(e["who"] == "agent_a" for e in seg[i_fu:]), f"Forced agent_a message must complete: {seg}"
+        bots["agent_a"].delay_sec = 0.0
+        bots["agent_b"].delay_sec = 0.0
+
+        # 26) Audit Hardening: retired /relay-templates (404), Host/port Origin checks, HEAD /media, safe /status & /reply, collab.py edge cases
+        try:
+            req("GET", "/relay-templates")
+            raise AssertionError("Retired /relay-templates must return 404")
+        except urllib.error.HTTPError as e:
+            assert e.code == 404, e.code
+
+        # Host header check (DNS rebinding protection) & bound-port Origin enforcement
+        for bad_hdrs in ({"Host": "evil.example.com"}, {"Origin": "http://127.0.0.1:19999"}):
+            bad_req = urllib.request.Request(BASE + "/state?lite=1", headers=bad_hdrs)
+            try:
+                urllib.request.urlopen(bad_req, timeout=5)
+                raise AssertionError(f"Headers {bad_hdrs} must be rejected with 403")
+            except urllib.error.HTTPError as e:
+                assert e.code == 403, (bad_hdrs, e.code)
+
+        # HEAD /media/<file> returns 200 with Content-Length and empty body
+        head_req = urllib.request.Request(BASE + media_url17, method="HEAD")
+        with urllib.request.urlopen(head_req, timeout=5) as hr:
+            assert hr.status == 200
+            assert int(hr.headers.get("Content-Length") or 0) > 0
+            assert hr.read() == b""
+
+        # Malformed /status types & non-list /reply media must not crash server
+        st_bad = req("POST", "/status", {"role": "agent_a", "detail": "ok", "chars": "not-an-int", "media_count": {"x": 1}})
+        assert st_bad.get("ok") is True, st_bad
+        rp_bad = req("POST", "/reply", {"task_id": "nonexistent_tid", "text": "x", "media": "not-a-list"})
+        assert rp_bad.get("ok") is False, rp_bad
+
+        # collab.py security & parsing regression checks
+        import collab as collab_mod26
+        rendered26 = collab_mod26.render_collab_prompt(
+            "role={role} msg={user_msg} up={upstream_fields}",
+            {"role": "AgentA", "user_msg": "literal {role} and {upstream_fields}", "upstream_fields": "safe"},
+        )
+        assert rendered26 == "role=AgentA msg=literal {role} and {upstream_fields} up=safe", rendered26
+        kv26 = collab_mod26.parse_generic_kv("summary: 链接如下\nhttps://example.com/a:b\nhandoff: 继续")
+        assert "https" not in kv26 and "https://example.com/a:b" in kv26["summary"], kv26
+        ex_fence = collab_mod26.extract_node_output(
+            "```python\nprint(1)\n```\n[HANDOFF]\nsummary: ok\n[/HANDOFF]",
+            {"mode": "extract_block", "start_tag": "[HANDOFF]", "end_tag": "[/HANDOFF]", "strip_tag": True, "parse_kv": True},
+        )
+        assert ex_fence["matched_block"] is True and ex_fence["visible_text"].endswith("```"), ex_fence
+        ex_wrapped = collab_mod26.extract_node_output(
+            "正文\n```\n[HANDOFF]\nsummary: ok\n[/HANDOFF]\n```",
+            {"mode": "extract_block", "start_tag": "[HANDOFF]", "end_tag": "[/HANDOFF]", "strip_tag": True, "parse_kv": True},
+        )
+        assert ex_wrapped["matched_block"] is True and ex_wrapped["visible_text"] == "正文", ex_wrapped
+        ex_empty = collab_mod26.extract_node_output(
+            "正文\n[HANDOFF]\n[/HANDOFF]",
+            {"mode": "extract_block", "start_tag": "[HANDOFF]", "end_tag": "[/HANDOFF]", "strip_tag": True, "missing_policy": "fail"},
+        )
+        assert ex_empty["matched_block"] is False, ex_empty
+        for bad_cfg in (
+            {"type": "main", "name": "坏点名", "nodes": [{"id": "n1", "name": "a.b", "stage": 1, "prompt_template": "{user_msg}"}], "edges": []},
+            {"type": "main", "name": "空标签", "nodes": [{"id": "n1", "name": "A", "stage": 1, "prompt_template": "{user_msg}", "output": {"mode": "extract_block", "start_tag": ""}}], "edges": []},
+        ):
+            _, bad_err = collab_mod26.normalize_and_validate_collab(bad_cfg)
+            assert bad_err, f"Expected validation error for {bad_cfg}"
+
+        # 27) Collaboration Management (Main DAG / Backup Serial / Parallel, Stage Barrier, Rules 4-9, Generic Block Extract)
+        with tempfile.TemporaryDirectory() as td27:
+            td27_path = Path(td27)
+            acct27 = td27_path / "accounts.json"
+            acct27.write_text(json.dumps({
+                "accounts": [
+                    {"id": "acc_a", "role": "Alpha", "session_id": "s-a1", "active": True,
+                     "sessions": [{"session_id": "s-a1", "title": "A房间", "can_send_messages": True}]},
+                    {"id": "acc_b", "role": "Beta", "session_id": "s-b1", "active": True,
+                     "sessions": [{"session_id": "s-b1", "title": "B房间", "can_send_messages": True}]},
+                    {"id": "acc_c", "role": "Gamma", "session_id": "s-c1", "active": True,
+                     "sessions": [{"session_id": "s-c1", "title": "C房间", "can_send_messages": True}]},
+                    {"id": "acc_d", "role": "Delta", "session_id": "s-d1", "active": True,
+                     "sessions": [{"session_id": "s-d1", "title": "D房间", "can_send_messages": True}]},
+                ],
+                "groups": [
+                    {
+                        "id": "g_collab",
+                        "name": "协作测试群",
+                        "members": [
+                            {"account_id": "acc_a", "session_id": "s-a1", "session_title": "A房间"},
+                            {"account_id": "acc_b", "session_id": "s-b1", "session_title": "B房间"},
+                            {"account_id": "acc_c", "session_id": "s-c1", "session_title": "C房间"},
+                            {"account_id": "acc_d", "session_id": "s-d1", "session_title": "D房间"},
+                        ],
+                    }
+                ],
+            }), encoding="utf-8")
+            p27 = subprocess.Popen(
+                [sys.executable, str(ROOT / "relay" / "relay.py"),
+                 "--port", "18769", "--no-window", "--no-history",
+                 "--accounts", str(acct27), "--no-autostart",
+                 "--media-dir", str(td27_path / "media")]
+            )
+            b27_base = "http://127.0.0.1:18769"
+            bots27 = {}
+            try:
+                def req27(method, path, body=None):
+                    data = json.dumps(body).encode() if body is not None else None
+                    r = urllib.request.Request(
+                        b27_base + path, data=data, method=method,
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with urllib.request.urlopen(r, timeout=5) as resp:
+                        return json.loads(resp.read())
+
+                def raw27(method, path, body=None):
+                    data = json.dumps(body).encode() if body is not None else None
+                    r = urllib.request.Request(
+                        b27_base + path, data=data, method=method,
+                        headers={"Content-Type": "application/json"},
+                    )
+                    try:
+                        with urllib.request.urlopen(r, timeout=5) as resp:
+                            return resp.status, json.loads(resp.read().decode("utf-8", "replace"))
+                    except urllib.error.HTTPError as e:
+                        return e.code, json.loads(e.read().decode("utf-8", "replace"))
+
+                for _ in range(40):
+                    try:
+                        c_init = req27("GET", "/collabs")
+                        break
+                    except Exception:
+                        time.sleep(0.1)
+                init_ids = {c["id"] for c in c_init["collabs"]}
+                assert {
+                    "builtin_main", "builtin_backup", "builtin_parallel",
+                    "groupai_main", "groupai_backup", "groupai_parallel",
+                }.issubset(init_ids), init_ids
+                # Verify groupai presets are NOT builtin and CAN be deleted!
+                by_id_init = {c["id"]: c for c in c_init["collabs"]}
+                assert by_id_init["groupai_main"]["builtin"] is False
+                assert by_id_init["groupai_backup"]["builtin"] is False
+                assert by_id_init["groupai_parallel"]["builtin"] is False
+                del_ga = req27("POST", "/collabs/delete", {"id": "groupai_parallel"})
+                assert del_ga["ok"] is True and all(c["id"] != "groupai_parallel" for c in del_ga["collabs"]), del_ga
+
+                # Verify bullet list items like `- Anne: ...` under prev_turns/prompt_parts are NOT parsed as top-level key `anne`!
+                import collab as collab_mod
+                sample_ga_reply = (
+                    "正文内容\n\n"
+                    "[GROUPAI_HANDOFF]\n"
+                    "participants: Anne, April\n"
+                    "queue: NONE\n"
+                    "user_msg: 刺激\n"
+                    "task_plan: Anne 先述，April 接力收口\n"
+                    "prev_turns:\n"
+                    "- Anne: 完成了第一段回复\n\n"
+                    "handoff: 请 April 接力收口\n\n"
+                    "prompt_parts:\n"
+                    "- Anne: NONE\n\n"
+                    "shared_snapshot: NONE"
+                )
+                ga_parsed = collab_mod.extract_node_output(
+                    sample_ga_reply,
+                    collab_mod.make_groupai_starter_collabs()["groupai_main"]["nodes"][0]["output"],
+                )
+                assert "anne" not in ga_parsed["fields"], ga_parsed["fields"]
+                assert ga_parsed["fields"]["prev_turns"] == "- Anne: 完成了第一段回复", ga_parsed["fields"]
+                assert ga_parsed["fields"]["prompt_parts"] == "- Anne: NONE", ga_parsed["fields"]
+                ga_fmt = collab_mod.format_kv_fields_block(ga_parsed["fields"])
+                assert "prev_turns:\n- Anne: 完成了第一段回复\n\nhandoff: 请 April 接力收口\n\nprompt_parts:\n- Anne: NONE\n\nshared_snapshot: NONE" in ga_fmt, ga_fmt
+
+                # Validation checks: invalid DAG edge & non-serial backup & deleting builtin
+                sc_bad_edge, _ = raw27("POST", "/collabs/create", {
+                    "type": "main", "name": "坏DAG",
+                    "nodes": [
+                        {"id": "n1", "name": "A", "stage": 1, "prompt_template": "{user_msg}"},
+                        {"id": "n2", "name": "B", "stage": 1, "prompt_template": "{user_msg}"},
+                    ],
+                    "edges": [{"from": "n1", "to": "n2"}],
+                })
+                assert sc_bad_edge == 400, sc_bad_edge
+                sc_bad_bk, _ = raw27("POST", "/collabs/create", {
+                    "type": "backup", "name": "坏备协作",
+                    "nodes": [
+                        {"id": "n1", "name": "A", "stage": 1, "prompt_template": "{user_msg}"},
+                        {"id": "n2", "name": "B", "stage": 1, "prompt_template": "{user_msg}"},
+                    ],
+                    "edges": [],
+                })
+                assert sc_bad_bk == 400, sc_bad_bk
+                sc_del_bi, _ = raw27("POST", "/collabs/delete", {"id": "builtin_main"})
+                assert sc_del_bi == 400, sc_del_bi
+
+                # Register 4 online mock workers on port 18769
+                def _start_bot27(role):
+                    state = {"tasks": [], "stop": False, "fn": None}
+                    def _loop():
+                        while not state["stop"]:
+                            try:
+                                r = req27("POST", "/next-task", {"role": role, "client_id": f"c27-{role}"})
+                                t = r.get("task")
+                                if t:
+                                    state["tasks"].append(t)
+                                    txt = state["fn"](t) if state["fn"] else f"{role}回复:{t['prompt'][:24]}"
+                                    req27("POST", "/reply", {"task_id": t["task_id"], "text": txt, "media": []})
+                                else:
+                                    time.sleep(0.05)
+                            except Exception:
+                                time.sleep(0.05)
+                    th = threading.Thread(target=_loop, daemon=True)
+                    th.start()
+                    state["thread"] = th
+                    return state
+
+                for rname in ("Alpha", "Beta", "Gamma", "Delta"):
+                    bots27[rname] = _start_bot27(rname)
+                time.sleep(0.2)
+
+                # Rules 7 & 9 on unbound group -> MUST return 400!
+                sc_no_main, b_no_main = raw27("POST", "/message", {"group_id": "g_collab", "text": "未绑定主协作不加@"})
+                assert sc_no_main == 400 and b_no_main.get("ok") is False, (sc_no_main, b_no_main)
+                sc_no_bk, _ = raw27("POST", "/message", {"group_id": "g_collab", "text": "@Alpha @Beta 未绑定备协作"})
+                assert sc_no_bk == 400, sc_no_bk
+                sc_no_par, _ = raw27("POST", "/message", {"group_id": "g_collab", "text": "#并行 @Alpha @Beta 未绑定并行"})
+                assert sc_no_par == 400, sc_no_par
+
+                # Create Hybrid DAG Main: Stage 1 (视角A + 视角B parallel) -> Stage 2 (总结)
+                cm_main = req27("POST", "/collabs/create", {
+                    "type": "main",
+                    "name": "双路并进汇总",
+                    "nodes": [
+                        {
+                            "id": "na", "name": "视角A", "stage": 1,
+                            "prompt_template": "NODE=A MSG={user_msg}",
+                            "output": {"show_to_user": True, "mode": "extract_block", "start_tag": "<out>", "end_tag": "</out>",
+                                       "strip_tag": True, "parse_kv": False, "missing_policy": "retry_once", "fail_policy": "skip"},
+                        },
+                        {
+                            "id": "nb", "name": "视角B", "stage": 1,
+                            "prompt_template": "NODE=B MSG={user_msg}",
+                            "output": {"show_to_user": True, "mode": "extract_block", "start_tag": "<out>", "end_tag": "</out>",
+                                       "strip_tag": True, "parse_kv": False, "missing_policy": "fallback_full", "fail_policy": "skip"},
+                        },
+                        {
+                            "id": "nc", "name": "总结", "stage": 2,
+                            "prompt_template": "SUMMARY A=[{upstream.视角A}] B=[{upstream.视角B}] MSG={user_msg}",
+                            "output": {"show_to_user": True, "mode": "final_only", "start_tag": "", "end_tag": "",
+                                       "strip_tag": True, "parse_kv": False, "missing_policy": "fallback_full", "fail_policy": "skip"},
+                        },
+                    ],
+                    "edges": [{"from": "na", "to": "nc"}, {"from": "nb", "to": "nc"}],
+                })
+                assert cm_main["ok"] is True, cm_main
+                main_cid = cm_main["collab"]["id"]
+
+                # Create 2-node Backup & Parallel configs
+                cm_bk = req27("POST", "/collabs/create", {
+                    "type": "backup",
+                    "name": "双人串行备选",
+                    "nodes": [
+                        {"id": "b1", "name": "备1", "stage": 1, "prompt_template": "BK1 {role} {user_msg}",
+                         "output": {"show_to_user": True, "mode": "full_text"}},
+                        {"id": "b2", "name": "备2", "stage": 2, "prompt_template": "BK2 {role} UP={upstream_outputs}",
+                         "output": {"show_to_user": True, "mode": "final_only"}},
+                    ],
+                    "edges": [{"from": "b1", "to": "b2"}],
+                })
+                bk_cid = cm_bk["collab"]["id"]
+                cm_par = req27("POST", "/collabs/create", {
+                    "type": "parallel",
+                    "name": "自定义并行",
+                    "prompt_template": "PAR-CUSTOM role={role} msg={user_msg}",
+                    "output": {"show_to_user": True, "strip_tag": True, "start_tag": "", "end_tag": ""},
+                })
+                par_cid = cm_par["collab"]["id"]
+
+                # Rule 4: Prohibit binding same session to two nodes in SAME stage (#1 na & #1 nb)
+                sc_same_st, b_same_st = raw27("POST", "/groups/collab", {
+                    "group_id": "g_collab",
+                    "main_id": main_cid,
+                    "node_bindings": {"na": "acc_a", "nb": "acc_a", "nc": "acc_c"},
+                })
+                assert sc_same_st == 400 and "相同序号" in b_same_st.get("error", ""), (sc_same_st, b_same_st)
+
+                # Same session on DIFFERENT stages (#1 na & #2 nc) IS allowed!
+                ok_diff_st = req27("POST", "/groups/collab", {
+                    "group_id": "g_collab",
+                    "main_id": main_cid,
+                    "backup_id": bk_cid,
+                    "parallel_id": par_cid,
+                    "node_bindings": {"na": "acc_a", "nb": "acc_b", "nc": "acc_a"},
+                })
+                assert ok_diff_st["ok"] is True, ok_diff_st
+
+                # Bind na->Alpha, nb->Beta, nc->Gamma (Delta stays unbound in group!)
+                ok_bind = req27("POST", "/groups/collab", {
+                    "group_id": "g_collab",
+                    "node_bindings": {"na": "acc_a", "nb": "acc_b", "nc": "acc_c"},
+                })
+                assert ok_bind["ok"] is True, ok_bind
+
+                # Configure behaviors:
+                # Alpha: slow (0.45s), first reply omits <out> -> triggers retry_once -> second reply supplies <out>A_REPAIRED</out>
+                # Beta: fast (0.08s), omits <out> -> triggers fallback_full ("B_VISIBLE_FULL")
+                # Gamma: records arrival timestamp to prove strict Stage-1 barrier!
+                stage_ts = {}
+                alpha_calls = [0]
+                def _alpha_fn(t):
+                    alpha_calls[0] += 1
+                    if alpha_calls[0] == 1:
+                        time.sleep(0.45)
+                        return "Alpha正文无标签"
+                    stage_ts["a_end"] = time.time()
+                    return "<out>A_REPAIRED</out>"
+                def _beta_fn(t):
+                    time.sleep(0.08)
+                    stage_ts["b_end"] = time.time()
+                    return "B_VISIBLE_FULL"
+                def _gamma_fn(t):
+                    if "SUMMARY" in t["prompt"]:
+                        stage_ts["c_start"] = time.time()
+                        return "Gamma最终汇总"
+                    return "Gamma单聊回复"
+
+                bots27["Alpha"]["fn"] = _alpha_fn
+                bots27["Beta"]["fn"] = _beta_fn
+                bots27["Gamma"]["fn"] = _gamma_fn
+
+                # Rule 6: Un-@ triggers Main DAG ONLY for bound members (Alpha, Beta, Gamma; NOT Delta!)
+                r_main = req27("POST", "/message", {"group_id": "g_collab", "text": "评估新架构"})
+                assert r_main.get("ok") is True and r_main.get("queued") is False, r_main
+                time.sleep(0.12)
+                # Rule 5: While Stage 1 is running, Gamma hasn't started yet, yet @Gamma MUST queue due to whole-collab lock!
+                r_lock = req27("POST", "/message", {"group_id": "g_collab", "text": "@Gamma 锁内插队验证"})
+                assert r_lock.get("ok") is True and r_lock.get("queued") is True, r_lock
+
+                # Wait until both Main DAG and queued @Gamma finish
+                deadline = time.time() + 12
+                while time.time() < deadline:
+                    tl27 = req27("GET", "/state?group_id=g_collab")["timeline"]
+                    if any(e["who"] == "Gamma" and "单聊回复" in e["text"] for e in tl27):
+                        break
+                    time.sleep(0.08)
+                tl27 = req27("GET", "/state?group_id=g_collab")["timeline"]
+                assert any(e["who"] == "Gamma" and "最终汇总" in e["text"] for e in tl27), tl27
+                assert any(e["who"] == "Gamma" and "单聊回复" in e["text"] for e in tl27), tl27
+                assert len(bots27["Delta"]["tasks"]) == 0, "Unbound Delta must NOT be triggered by un-@!"
+                assert alpha_calls[0] == 2, f"Expected retry_once on Alpha, got {alpha_calls[0]}"
+                assert stage_ts["c_start"] >= stage_ts["a_end"] - 0.02 and stage_ts["c_start"] >= stage_ts["b_end"] - 0.02, stage_ts
+                gamma_dag_prompt = next(t["prompt"] for t in bots27["Gamma"]["tasks"] if "SUMMARY" in t["prompt"])
+                assert "A=[A_REPAIRED]" in gamma_dag_prompt and "B=[B_VISIBLE_FULL]" in gamma_dag_prompt, gamma_dag_prompt
+                # Verify dynamic block_start_tag / block_end_tag were passed in task meta for na
+                assert bots27["Alpha"]["tasks"][0].get("block_start_tag") == "<out>", bots27["Alpha"]["tasks"][0]
+                assert bots27["Alpha"]["tasks"][0].get("block_end_tag") == "</out>", bots27["Alpha"]["tasks"][0]
+
+                # Non-member @mention MUST return 400 and NEVER fall through to Main Collab!
+                sc_nonmem, b_nonmem = raw27("POST", "/message", {"group_id": "g_collab", "text": "@GhostBot 冒充成员"})
+                assert sc_nonmem == 400 and b_nonmem.get("ok") is False, (sc_nonmem, b_nonmem)
+
+                # Takeover failure policy: stage 2 fails -> fallback role (Alpha) receives re-rendered prompt with role=Alpha!
+                cm_tk = req27("POST", "/collabs/create", {
+                    "type": "main", "name": "接管测试",
+                    "nodes": [
+                        {"id": "t1", "name": "首步", "stage": 1, "prompt_template": "T1 role={role}",
+                         "output": {"show_to_user": True, "mode": "full_text"}},
+                        {"id": "t2", "name": "末步", "stage": 2, "prompt_template": "T2 role={role} up={upstream_outputs}",
+                         "output": {"show_to_user": True, "mode": "final_only", "fail_policy": "takeover"}},
+                    ],
+                    "edges": [{"from": "t1", "to": "t2"}],
+                })
+                tk_cid = cm_tk["collab"]["id"]
+                req27("POST", "/groups/collab", {
+                    "group_id": "g_collab", "main_id": tk_cid,
+                    "node_bindings": {"t1": "acc_a", "t2": "acc_b"},
+                })
+                bots27["Alpha"]["fn"] = lambda t: f"ALPHA_OK:{t['prompt']}"
+                orig_alpha_len = len(bots27["Alpha"]["tasks"])
+                cm_tk2 = req27("POST", "/collabs/save", {
+                    "id": tk_cid, "type": "main", "name": "接管测试",
+                    "nodes": [
+                        {"id": "t1", "name": "首步", "stage": 1, "prompt_template": "T1 role={role}",
+                         "output": {"show_to_user": True, "mode": "full_text"}},
+                        {"id": "t2", "name": "末步", "stage": 2, "prompt_template": "T2 role={role} up={upstream_outputs}",
+                         "output": {"show_to_user": True, "mode": "extract_block", "start_tag": "<must>", "end_tag": "</must>",
+                                    "missing_policy": "fail", "fail_policy": "takeover"}},
+                    ],
+                    "edges": [{"from": "t1", "to": "t2"}],
+                })
+                assert cm_tk2["ok"] is True, cm_tk2
+                bots27["Beta"]["fn"] = lambda t: "故意不带must标签触发fail"
+                base_tk = len(req27("GET", "/state?group_id=g_collab")["timeline"])
+                req27("POST", "/message", {"group_id": "g_collab", "text": "测接管重渲染"})
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    if len(bots27["Alpha"]["tasks"]) >= orig_alpha_len + 2:
+                        break
+                    time.sleep(0.08)
+                assert len(bots27["Alpha"]["tasks"]) >= orig_alpha_len + 2, bots27["Alpha"]["tasks"]
+                tk_prompt = bots27["Alpha"]["tasks"][-1]["prompt"]
+                assert "T2 role=Alpha" in tk_prompt and "故障接管通知" in tk_prompt, tk_prompt
+                # Restore main_cid binding for subsequent tests
+                req27("POST", "/groups/collab", {
+                    "group_id": "g_collab", "main_id": main_cid,
+                    "node_bindings": {"na": "acc_a", "nb": "acc_b", "nc": "acc_c"},
+                })
+
+                # Rule 8: Multi-backup best-match selection by @ count!
+                # Bind BOTH 2-node backup (bk_cid) AND 3-node builtin_backup:
+                # - 3 mentions (@Alpha @Beta @Delta) -> must pick 3-node builtin_backup!
+                # - 2 mentions (@Alpha @Delta)       -> must pick 2-node bk_cid!
+                ok_multi_bk = req27("POST", "/groups/collab", {
+                    "group_id": "g_collab",
+                    "backup_ids": [bk_cid, "builtin_backup"],
+                })
+                assert ok_multi_bk["ok"] is True and ok_multi_bk["group"]["collab"]["backup_ids"] == [bk_cid, "builtin_backup"], ok_multi_bk
+
+                bots27["Alpha"]["fn"] = None
+                bots27["Beta"]["fn"] = None
+                bots27["Gamma"]["fn"] = None
+                base27 = len(tl27)
+                r_bk3 = req27("POST", "/message", {"group_id": "g_collab", "text": "@Alpha @Beta @Delta 三人走最优备协作"})
+                assert r_bk3.get("ok") is True, r_bk3
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    seg_bk3 = req27("GET", "/state?group_id=g_collab")["timeline"][base27:]
+                    if sum(1 for e in seg_bk3 if e["kind"] == "agent") >= 3:
+                        break
+                    time.sleep(0.08)
+                seg_bk3 = req27("GET", "/state?group_id=g_collab")["timeline"][base27:]
+                assert any("默认备协作" in e["text"] and "3 节点" in e["text"] for e in seg_bk3 if e["kind"] == "system"), seg_bk3
+
+                # Now 2 mentions (@Alpha @Delta) -> must automatically pick 2-node bk_cid!
+                base27 = len(req27("GET", "/state?group_id=g_collab")["timeline"])
+                r_bk2 = req27("POST", "/message", {"group_id": "g_collab", "text": "@Alpha @Delta 双人走最优备协作"})
+                assert r_bk2.get("ok") is True, r_bk2
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    seg_bk2 = req27("GET", "/state?group_id=g_collab")["timeline"][base27:]
+                    if sum(1 for e in seg_bk2 if e["kind"] == "agent") >= 2:
+                        break
+                    time.sleep(0.08)
+                seg_bk2 = req27("GET", "/state?group_id=g_collab")["timeline"][base27:]
+                assert any("双人串行备选" in e["text"] and "2 节点" in e["text"] for e in seg_bk2 if e["kind"] == "system"), seg_bk2
+
+                # Single 2-node backup with 3 mentions (M=3 > N=2) still reports unselected member
+                req27("POST", "/groups/collab", {"group_id": "g_collab", "backup_ids": [bk_cid]})
+                base27 = len(req27("GET", "/state?group_id=g_collab")["timeline"])
+                r_bk = req27("POST", "/message", {"group_id": "g_collab", "text": "@Alpha @Beta @Delta 走备协作"})
+                assert r_bk.get("ok") is True, r_bk
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    seg_bk = req27("GET", "/state?group_id=g_collab")["timeline"][base27:]
+                    if sum(1 for e in seg_bk if e["kind"] == "agent") >= 2:
+                        break
+                    time.sleep(0.08)
+                seg_bk = req27("GET", "/state?group_id=g_collab")["timeline"][base27:]
+                assert any("备协作" in e["text"] and "未选中" in e["text"] for e in seg_bk if e["kind"] == "system"), seg_bk
+
+                # Rule 9: #并行 with bound Parallel config uses custom parallel prompt template!
+                base27 = len(req27("GET", "/state?group_id=g_collab")["timeline"])
+                r_par = req27("POST", "/message", {"group_id": "g_collab", "text": "#并行 @Alpha @Delta 并行测试"})
+                assert r_par.get("ok") is True, r_par
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    seg_par = req27("GET", "/state?group_id=g_collab")["timeline"][base27:]
+                    if sum(1 for e in seg_par if e["kind"] == "agent") >= 2:
+                        break
+                    time.sleep(0.08)
+                assert any(t["prompt"].startswith("PAR-CUSTOM") for t in bots27["Alpha"]["tasks"]), bots27["Alpha"]["tasks"]
+                assert any(t["prompt"].startswith("PAR-CUSTOM") for t in bots27["Delta"]["tasks"]), bots27["Delta"]["tasks"]
+            finally:
+                for b in bots27.values():
+                    b["stop"] = True
+                p27.terminate()
+                try:
+                    p27.wait(timeout=3)
+                except Exception:
+                    p27.kill()
+
+        print("ALL 27 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
               "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, "
               "refresh/disconnect abort, persistent history+reset, manual /cancel, glued/raw handoff, "
               "lite state + video/mp4 mime, active-liveness watchdog + targeted cancel, "
               "inline prose [GROUPAI_HANDOFF] safe, media Range 206/416, security (405/XSS/SSRF/400), "
               "email/bold/prose-key parsing, role case canonicalization, RFC6455 WS framing, "
-              "AccountManager & /accounts/* session APIs, Multi-group & unique-account-per-group enforcement")
+              "AccountManager & /accounts/* session APIs, Multi-group & unique-account-per-group enforcement, "
+              "Same-group single-@ & same-account multi-session true concurrency, "
+              "Queued-request tray (auto-drain, /queue/cancel, targeted /queue/send-now), "
+              "Audit Hardening (retired /relay-templates 404, Host/port Origin, HEAD /media, single-pass render & KV/fence edge cases), "
+              "Collaboration Management (Main DAG stage-barrier, Backup serial M>N, Parallel, Rules 4-9, non-member 400, takeover re-render, generic block extract)")
     finally:
         for b in bots.values():
             b.stop_flag = True
