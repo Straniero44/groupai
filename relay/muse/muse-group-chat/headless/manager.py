@@ -948,17 +948,22 @@ class AccountManager:
             acc = self._accounts.get(aid)
             if not acc:
                 continue
+            acc_sess = acc.get("sessions") or []
+            pr = acc.get("pending_renames") or {}
+            known_sids = {s.get("session_id") for s in acc_sess if isinstance(s, dict) and s.get("session_id")}
+            session_missing = bool(acc_sess) and bool(sid) and (sid not in known_sids) and (sid not in pr)
             stitle = m.get("session_title") or ""
-            for s in acc.get("sessions") or []:
+            for s in acc_sess:
                 if s.get("session_id") == sid and (s.get("title") or s.get("snippet")):
                     stitle = s.get("title") or s.get("snippet")
                     break
             enriched_members.append({
                 "account_id": aid,
                 "role": acc.get("role") or aid,
-                "status": acc.get("status") or "offline",
+                "status": "offline" if session_missing else (acc.get("status") or "offline"),
                 "session_id": sid,
                 "session_title": stitle or sid[:8],
+                "session_missing": session_missing,
             })
         member_aids = {m["account_id"] for m in enriched_members}
         return {
@@ -1009,9 +1014,15 @@ class AccountManager:
                     continue
                 role = (acc.get("role") or aid).strip()
                 canon = online_map.get(role.lower(), role)
+                acc_sess = acc.get("sessions") or []
+                pr = acc.get("pending_renames") or {}
+                known_sids = {s.get("session_id") for s in acc_sess if isinstance(s, dict) and s.get("session_id")}
+                sid = m.get("session_id", "")
+                session_missing = bool(acc_sess) and bool(sid) and (sid not in known_sids) and (sid not in pr)
                 has_worker = aid in self._workers
                 is_on = (
-                    acc.get("active", True)
+                    not session_missing
+                    and acc.get("active", True)
                     and (role.lower() in online_map)
                     and ((acc.get("status") == "online") if has_worker else True)
                 )
@@ -1103,20 +1114,38 @@ class AccountManager:
         self._broadcast()
 
     def _merge_sessions_locked(self, acc, sessions):
-        # Preserve any newly created (not-yet-messaged) selected session in the list
-        merged = list(sessions)
-        cur_sid = acc.get("session_id") or ""
-        if cur_sid and not any(s.get("session_id") == cur_sid for s in merged):
-            merged.insert(0, {
-                "session_id": cur_sid,
-                "title": acc.get("session_title") or "新建群聊会话",
-                "snippet": "（待发送首条消息）",
-                "is_primary": False,
-                "is_thread": True,
-                "can_send_messages": True,
-                "updated_at_ms": int(time.time() * 1000),
-            })
+        # Use Muse's authoritative sessions.list; only preserve genuinely local draft sessions in pending_renames
+        merged = [dict(s) for s in (sessions or []) if isinstance(s, dict) and s.get("session_id")]
+        remote_sids = {s["session_id"] for s in merged}
+        pr = acc.get("pending_renames")
+        if isinstance(pr, dict):
+            prev_by_sid = {
+                s.get("session_id"): s
+                for s in (acc.get("sessions") or [])
+                if isinstance(s, dict) and s.get("session_id")
+            }
+            for dsid, dtitle in list(pr.items()):
+                if not dsid or dsid in remote_sids:
+                    continue
+                prev = prev_by_sid.get(dsid)
+                merged.insert(0, {
+                    "session_id": dsid,
+                    "title": str(dtitle or (prev and prev.get("title")) or "新建群聊会话"),
+                    "snippet": "（待发送首条消息）",
+                    "is_primary": False,
+                    "is_thread": True,
+                    "can_send_messages": True,
+                    "updated_at_ms": int((prev and prev.get("updated_at_ms")) or time.time() * 1000),
+                })
+
         acc["sessions"] = merged
+        valid_sids = {s["session_id"] for s in merged}
+        cur_sid = acc.get("session_id") or ""
+        if cur_sid and cur_sid not in valid_sids:
+            acc["session_id"] = ""
+            acc["session_title"] = ""
+            cur_sid = ""
+
         if not cur_sid and merged:
             # Prefer a writable non-primary thread if one exists so main chat stays clean
             writable = [s for s in merged if s.get("can_send_messages", True)]
@@ -1130,6 +1159,25 @@ class AccountManager:
                 if s.get("session_id") == cur_sid and s.get("title"):
                     acc["session_title"] = s["title"]
                     break
+
+        # Prune group memberships referencing sessions deleted on Muse (only when remote list is non-empty)
+        aid = acc.get("id")
+        if aid and remote_sids:
+            for grp in self._groups.values():
+                old_members = grp.get("members") or []
+                kept = []
+                removed_aid = False
+                for m in old_members:
+                    if m.get("account_id") == aid and m.get("session_id") not in valid_sids:
+                        removed_aid = True
+                        continue
+                    kept.append(m)
+                if removed_aid:
+                    grp["members"] = kept
+                    nb = (grp.get("collab") or {}).get("node_bindings")
+                    if isinstance(nb, dict):
+                        for nid in [k for k, v in nb.items() if v == aid]:
+                            nb.pop(nid, None)
 
     def _update_account_sessions(self, account_id, sessions):
         with self._lock:

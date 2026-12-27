@@ -849,7 +849,13 @@
       const res = await gw.sendRequest("sessions.list", { include_peer_sidechats: true });
       const raw = Array.isArray(res) ? res : (Array.isArray(res && res.sessions) ? res.sessions : []);
       const sessions = raw
-        .filter((s) => s && s.session_id && !s.archived)
+        .filter((s) => {
+          if (!s || !s.session_id) return false;
+          if (s.archived || s.deleted || s.is_deleted || s.deleted_at || s.archived_at) return false;
+          const st = String(s.status || "").trim().toLowerCase();
+          if (st === "deleted" || st === "archived" || st === "removed") return false;
+          return true;
+        })
         .map((s) => {
           const ts = Number(s.updated_at_ms || s.created_at_ms || 0) ||
             (s.updated_at ? Date.parse(s.updated_at) || 0 : 0) ||

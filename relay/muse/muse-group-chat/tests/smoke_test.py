@@ -1139,6 +1139,9 @@ def main():
         class _MockApWorker:
             def __init__(self):
                 self.calls = []
+                self._ready_event = threading.Event()
+            def sync_room_registration(self):
+                pass
             def decide_approval(self, ap_id, dec, always_scope="", reason=""):
                 self.calls.append((ap_id, dec, always_scope, reason))
                 return {"ok": True, "approval": {"approval_id": ap_id, "decision": dec}, "pending": []}
@@ -1165,6 +1168,26 @@ def main():
             assert bad_dec["ok"] is False, bad_dec
             ok_dec = ap_mgr.decide_approval("a_ap", "ap_001", "allow_always", always_scope="destination_domain")
             assert ok_dec["ok"] is True and mw.calls == [("ap_001", "allow_always", "destination_domain", "")], (ok_dec, mw.calls)
+
+            # Deleted Muse session must NOT be resurrected on refresh and MUST be pruned from groups & node_bindings!
+            ap_mgr._groups["g_ap"]["collab"] = {"main_id": "builtin_main", "backup_id": "", "backup_ids": [], "parallel_id": "", "node_bindings": {"n_first": "a_ap"}}
+            ap_mgr._update_account_sessions("a_ap", [
+                {"session_id": "s-alive", "title": "存活会话", "can_send_messages": True, "is_primary": True},
+            ])
+            acc_after = ap_mgr.get_account_copy("a_ap")
+            assert [s["session_id"] for s in acc_after["sessions"]] == ["s-alive"], acc_after["sessions"]
+            assert acc_after["session_id"] == "s-alive", acc_after
+            grp_after = ap_mgr.get_group_copy("g_ap")
+            assert grp_after["members"] == [], grp_after["members"]
+            assert grp_after["collab"]["node_bindings"] == {}, grp_after["collab"]
+            # Newly created draft session (in pending_renames) IS still preserved across refresh
+            cr_draft = ap_mgr.create_session("a_ap", title="本地草稿")
+            draft_sid = cr_draft["session"]["session_id"]
+            ap_mgr._update_account_sessions("a_ap", [
+                {"session_id": "s-alive", "title": "存活会话", "can_send_messages": True, "is_primary": True},
+            ])
+            sids_with_draft = [s["session_id"] for s in ap_mgr.get_account_copy("a_ap")["sessions"]]
+            assert draft_sid in sids_with_draft and "s-alive" in sids_with_draft, sids_with_draft
 
         # collab.py security & parsing regression checks
         import collab as collab_mod26
