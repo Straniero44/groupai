@@ -4327,20 +4327,32 @@ function drawSvgDagArrows(container, svg, edges, attrName, edgeClassFn) {
         rectById.set(id, box);
         allRects.push(box);
       }
-      return { rectById, allRects };
+      let chipMaxRight = 0;
+      for (const chip of container.querySelectorAll(".dag-stage-tag, .flow-stage-chip")) {
+        const cr = chip.getBoundingClientRect();
+        if (cr.width > 0 && cr.height > 0) {
+          chipMaxRight = Math.max(chipMaxRight, cr.right - originX);
+        }
+      }
+      return { rectById, allRects, chipMaxRight };
     };
 
     // Reset any prior dynamic padding before measuring
+    container.style.paddingLeft = "";
     container.style.paddingRight = "";
-    let { rectById, allRects } = measureBoxes();
+    let { rectById, allRects, chipMaxRight } = measureBoxes();
     const validEdges = (edges || []).filter((e) => rectById.has(e.from) && rectById.has(e.to));
     svg.innerHTML = "";
     if (!validEdges.length) return;
 
-    // Pass 1: Classify direct vs obstacle-bypass edges (re-run if paddingRight shifts layout)
+    // Pass 1: Classify direct vs obstacle-bypass edges and pick nearer gutter (left vs right)
     const classifyEdges = () => {
       const eInfo = new Map();
-      const bypasses = [];
+      const leftBypasses = [];
+      const rightBypasses = [];
+      const minLeft = Math.min(...allRects.map((b) => b.left));
+      const maxRight = Math.max(...allRects.map((b) => b.right));
+      const graphMidX = (minLeft + maxRight) / 2;
       for (const e of validEdges) {
         const sb = rectById.get(e.from);
         const db = rectById.get(e.to);
@@ -4351,35 +4363,55 @@ function drawSvgDagArrows(container, svg, edges, attrName, edgeClassFn) {
         const xMax = Math.max(sb.cx, db.cx) + 12;
         const hitBlockers = blockers.filter((b) => b.right >= xMin && b.left <= xMax);
         const isBypass = hitBlockers.length > 0 && (db.top - sb.bottom) > 20;
+        const side = isBypass ? (((sb.cx + db.cx) / 2 < graphMidX - 1) ? "left" : "right") : "";
         const info = {
           edge: e,
           isBypass,
+          side,
           span: db.top - sb.bottom,
           blockers,
           lane: -1,
         };
         eInfo.set(e, info);
-        if (isBypass) bypasses.push(info);
+        if (side === "left") leftBypasses.push(info);
+        else if (side === "right") rightBypasses.push(info);
       }
-      bypasses.sort((a, b) => {
+      const sortBySpan = (a, b) => {
         if (a.span !== b.span) return a.span - b.span;
         return rectById.get(a.edge.from).bottom - rectById.get(b.edge.from).bottom;
-      });
-      bypasses.forEach((info, i) => { info.lane = i; });
-      return { edgeInfo: eInfo, rightBypasses: bypasses };
+      };
+      leftBypasses.sort(sortBySpan);
+      leftBypasses.forEach((info, i) => { info.lane = i; });
+      rightBypasses.sort(sortBySpan);
+      rightBypasses.forEach((info, i) => { info.lane = i; });
+      return { edgeInfo: eInfo, leftBypasses, rightBypasses };
     };
 
-    let { edgeInfo, rightBypasses } = classifyEdges();
+    let { edgeInfo, leftBypasses, rightBypasses } = classifyEdges();
 
-    // Ensure enough right padding so every bypass lane has its own dedicated non-overlapping corridor
+    // Ensure enough left/right gutter clearance so bypass lanes never touch nodes or stage badges
+    let padChanged = false;
     if (rightBypasses.length > 0) {
       const neededRight = 22 + rightBypasses.length * 12;
       const curPadRight = parseFloat(getComputedStyle(container).paddingRight) || 0;
       if (neededRight > curPadRight) {
         container.style.paddingRight = neededRight + "px";
-        ({ rectById, allRects } = measureBoxes());
-        ({ edgeInfo, rightBypasses } = classifyEdges());
+        padChanged = true;
       }
+    }
+    if (leftBypasses.length > 0) {
+      const minLeft = Math.min(...allRects.map((b) => b.left));
+      const neededLeftGap = 20 + leftBypasses.length * 12;
+      const availLeftGap = minLeft - chipMaxRight;
+      if (availLeftGap < neededLeftGap) {
+        const curPadLeft = parseFloat(getComputedStyle(container).paddingLeft) || 0;
+        container.style.paddingLeft = Math.ceil(curPadLeft + (neededLeftGap - availLeftGap)) + "px";
+        padChanged = true;
+      }
+    }
+    if (padChanged) {
+      ({ rectById, allRects, chipMaxRight } = measureBoxes());
+      ({ edgeInfo, leftBypasses, rightBypasses } = classifyEdges());
     }
 
     const w = Math.max(1, Math.round(container.scrollWidth));
@@ -4390,7 +4422,7 @@ function drawSvgDagArrows(container, svg, edges, attrName, edgeClassFn) {
     svg.setAttribute("height", String(h));
     svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
 
-    // Pass 2: Distribute ports cleanly — right-bypasses ALWAYS take rightmost ports in nested order!
+    // Pass 2: Distribute ports cleanly — left bypasses on left, direct in middle, right bypasses on right
     const outGroups = new Map();
     const inGroups = new Map();
     for (const e of validEdges) {
@@ -4399,19 +4431,27 @@ function drawSvgDagArrows(container, svg, edges, attrName, edgeClassFn) {
       if (!inGroups.has(e.to)) inGroups.set(e.to, []);
       inGroups.get(e.to).push(e);
     }
+    const sideRank = (info) => (info.side === "left" ? -1 : (info.side === "right" ? 1 : 0));
+    const sortBypassPorts = (ia, ib) => {
+      const ra = sideRank(ia), rb = sideRank(ib);
+      if (ra !== rb) return ra - rb;
+      if (ra === -1) return ib.lane - ia.lane; // left side: outer-left lane gets leftmost port
+      if (ra === 1) return ia.lane - ib.lane;  // right side: inner-right lane gets inner port
+      return 0;
+    };
     for (const list of outGroups.values()) {
       list.sort((a, b) => {
         const ia = edgeInfo.get(a), ib = edgeInfo.get(b);
-        if (ia.isBypass !== ib.isBypass) return ia.isBypass ? 1 : -1;
-        if (ia.isBypass && ib.isBypass) return ia.lane - ib.lane; // shorter inner-left, longer outer-right
+        const byp = sortBypassPorts(ia, ib);
+        if (byp !== 0) return byp;
         return (rectById.get(a.to).cx - rectById.get(b.to).cx) || (rectById.get(a.to).top - rectById.get(b.to).top);
       });
     }
     for (const list of inGroups.values()) {
       list.sort((a, b) => {
         const ia = edgeInfo.get(a), ib = edgeInfo.get(b);
-        if (ia.isBypass !== ib.isBypass) return ia.isBypass ? 1 : -1;
-        if (ia.isBypass && ib.isBypass) return ia.lane - ib.lane; // shorter inner-left, longer outer-right
+        const byp = sortBypassPorts(ia, ib);
+        if (byp !== 0) return byp;
         return (rectById.get(a.from).cx - rectById.get(b.from).cx) || (rectById.get(b.from).bottom - rectById.get(a.from).bottom);
       });
     }
@@ -4446,22 +4486,23 @@ function drawSvgDagArrows(container, svg, edges, attrName, edgeClassFn) {
       });
     }
 
-    // Track per-source-row & per-target-row bypass turn depths so horizontal legs NEVER overlap
+    // Track per-side & per-row bypass turn depths so horizontal legs NEVER overlap
     const srcBypassLists = new Map();
     const dstBypassLists = new Map();
-    for (const info of rightBypasses) {
-      const sKey = Math.round(rectById.get(info.edge.from).bottom / 14);
-      const dKey = Math.round(rectById.get(info.edge.to).top / 14);
+    for (const info of [...leftBypasses, ...rightBypasses]) {
+      const sKey = `${info.side}_${Math.round(rectById.get(info.edge.from).bottom / 14)}`;
+      const dKey = `${info.side}_${Math.round(rectById.get(info.edge.to).top / 14)}`;
       if (!srcBypassLists.has(sKey)) srcBypassLists.set(sKey, []);
       srcBypassLists.get(sKey).push(info);
       if (!dstBypassLists.has(dKey)) dstBypassLists.set(dKey, []);
       dstBypassLists.get(dKey).push(info);
     }
-    // At source row: outer (higher lane) turns RIGHT FIRST (smaller yDrop) so inner lines pass cleanly underneath
+    // At source row: outer (higher lane) turns FIRST (smaller yDrop) so inner lines pass cleanly underneath
     for (const list of srcBypassLists.values()) list.sort((a, b) => b.lane - a.lane);
-    // At target row: inner (lower lane) turns LEFT FIRST (smaller yRise) so outer lines pass cleanly underneath
+    // At target row: inner (lower lane) turns FIRST (smaller yRise) so outer lines pass cleanly underneath
     for (const list of dstBypassLists.values()) list.sort((a, b) => a.lane - b.lane);
 
+    const minNodeLeft = Math.min(...allRects.map((b) => b.left));
     const maxNodeRight = Math.max(...allRects.map((b) => b.right));
 
     for (const e of validEdges) {
@@ -4476,8 +4517,8 @@ function drawSvgDagArrows(container, svg, edges, attrName, edgeClassFn) {
 
       let dStr = "";
       if (info.isBypass) {
-        const sKey = Math.round(sb.bottom / 14);
-        const dKey = Math.round(db.top / 14);
+        const sKey = `${info.side}_${Math.round(sb.bottom / 14)}`;
+        const dKey = `${info.side}_${Math.round(db.top / 14)}`;
         const sList = srcBypassLists.get(sKey) || [info];
         const dList = dstBypassLists.get(dKey) || [info];
         const sIdx = Math.max(0, sList.indexOf(info));
@@ -4490,7 +4531,9 @@ function drawSvgDagArrows(container, svg, edges, attrName, edgeClassFn) {
         const minYRise = Math.min(yEnd - 4, prevRowBottom + 4);
         const yDrop = Math.min(maxYDrop, y1 + 6 + sIdx * stepS);
         const yRise = Math.max(minYRise, yEnd - 6 - (dList.length - 1 - dIdx) * stepD);
-        const routeX = maxNodeRight + 14 + info.lane * 12;
+        const routeX = info.side === "left"
+          ? Math.max(chipMaxRight + 6, minNodeLeft - 14 - info.lane * 12)
+          : (maxNodeRight + 14 + info.lane * 12);
         dStr = buildRoundedOrthPath([
           { x: x1, y: y1 },
           { x: x1, y: yDrop },
