@@ -588,6 +588,21 @@
     flex-direction: column;
     gap: 7px;
   }
+  #groupChips .chips-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  #groupChips .chips-list.scrollable {
+    max-height: 240px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .member-list {
+    max-height: 220px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
   .status-card {
     display: flex;
     flex-direction: column;
@@ -3037,6 +3052,7 @@ memberToggleBtn.onclick = () => {
   memberDrawerOpen = !memberDrawerOpen;
   memberDrawer.classList.toggle("open", memberDrawerOpen);
   memberToggleBtn.classList.toggle("active", memberDrawerOpen);
+  memberToggleBtn.textContent = memberDrawerOpen ? "✕ 收起管理" : "⚙ 管理会话";
   if (memberDrawerOpen) renderMemberDrawer(true);
 };
 
@@ -3424,6 +3440,9 @@ async function renameAccountFlow(acc) {
   } catch (err) { uiToast(err.message, "err"); }
 }
 
+const expandedGroupChips = new Set(); // group_id -> expanded status cards
+const GROUP_CHIPS_PREVIEW_CAP = 4;
+
 /* Group Chat Header, Chips & Member Drawer */
 function renderChatHeaderAndMembers(force = false) {
   const grp = getCurrentGroup();
@@ -3461,8 +3480,10 @@ function renderChatHeaderAndMembers(force = false) {
   }
 
   // Render right-panel session status cards (showing BOTH Agent name + Session name!)
+  const isChipsExpanded = expandedGroupChips.has(grp.id);
   const chipsSig = JSON.stringify([
     grp.id,
+    isChipsExpanded,
     members.map((m) => {
       const bi = getRoleBusyInfoInGroup(m.role, grp.id);
       return [
@@ -3482,7 +3503,21 @@ function renderChatHeaderAndMembers(force = false) {
       empty.textContent = "暂未添加会话，点击上方「⚙ 管理会话」添加。";
       groupChips.appendChild(empty);
     } else {
-      for (const m of members) {
+      const hasMoreChips = members.length > GROUP_CHIPS_PREVIEW_CAP;
+      let shownMembers = members;
+      if (hasMoreChips && !isChipsExpanded) {
+        // Always keep busy members visible at the top, then fill remaining slots in original order
+        const busyList = [];
+        const restList = [];
+        for (const m of members) {
+          if (getRoleBusyInfoInGroup(m.role, grp.id)) busyList.push(m);
+          else restList.push(m);
+        }
+        shownMembers = [...busyList, ...restList].slice(0, Math.max(GROUP_CHIPS_PREVIEW_CAP, busyList.length));
+      }
+      const listWrap = document.createElement("div");
+      listWrap.className = "chips-list" + (hasMoreChips && isChipsExpanded ? " scrollable" : "");
+      for (const m of shownMembers) {
         const on = m.status === "online" && Boolean(lastOnlineMap[m.role]);
         const busyInfo = getRoleBusyInfoInGroup(m.role, grp.id);
         const busyHere = Boolean(busyInfo);
@@ -3533,7 +3568,23 @@ function renderChatHeaderAndMembers(force = false) {
         }
 
         card.onclick = () => insertMentionIntoComposer(m.role);
-        groupChips.appendChild(card);
+        listWrap.appendChild(card);
+      }
+      groupChips.appendChild(listWrap);
+      if (hasMoreChips) {
+        const hiddenCnt = members.length - shownMembers.length;
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "pool-more-btn";
+        toggleBtn.textContent = isChipsExpanded
+          ? `收起（仅显示前 ${GROUP_CHIPS_PREVIEW_CAP} 个会话）`
+          : `展开全部 ${members.length} 个会话${hiddenCnt > 0 ? `（还有 ${hiddenCnt} 个）` : ""}`;
+        toggleBtn.onclick = () => {
+          if (expandedGroupChips.has(grp.id)) expandedGroupChips.delete(grp.id);
+          else expandedGroupChips.add(grp.id);
+          renderChatHeaderAndMembers(true);
+        };
+        groupChips.appendChild(toggleBtn);
       }
     }
   }
