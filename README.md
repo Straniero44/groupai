@@ -1,6 +1,6 @@
-# groupai — OpenClaw 通用多 Agent 群聊协作 Skill
+# groupai — 通用多 Agent 群聊协作 Skill
 
-一个面向 **OpenClaw** 的通用多 Agent 群聊协作与 **A2A 串行流转** 方案，通过 **强状态机 Skill 协议** 规范多 Agent 群聊协作流程，解决并发抢话、不按队列执行、越权生图、A2A 发错主会话以及调用 `message` 漏传/误转小写 `target` 等问题。
+一个面向 **OpenClaw（兼容同类 Agent 框架）** 的通用多 Agent 群聊协作与 **A2A 串行流转** 方案，通过 **强状态机 Skill 协议** 规范多 Agent 群聊协作流程，解决并发抢话、不按队列执行、越权生图、A2A 发错主会话以及调用 `message` 漏传/误转小写 `target` 等问题。
 
 ## ✨ 核心特性
 
@@ -25,14 +25,14 @@ groupai/
 
 ### 1. 安装全局 Skill
 
-将本仓库的 `SKILL.md` 放到 OpenClaw 全局 Skill 目录：
+将本仓库的 `SKILL.md` 放到 OpenClaw 全局 Skill 目录（使用其他同类 Agent 框架时，按对应框架的 Skill 目录放置即可）：
 
 ```bash
 mkdir -p ~/.openclaw/skills/groupai
 cp SKILL.md ~/.openclaw/skills/groupai/SKILL.md
 ```
 
-> 若某个 Agent 在 `~/.openclaw/openclaw.json` 中配置了显式 `skills` 白名单（如 `agents.entries.<id>.skills`），请将 `"groupai"` 加入该列表。
+> 若使用 OpenClaw 且某个 Agent 在 `~/.openclaw/openclaw.json` 中配置了显式 `skills` 白名单（如 `agents.entries.<id>.skills`），请将 `"groupai"` 加入该列表。
 
 ### 2. 初始化共享数据目录
 
@@ -44,9 +44,9 @@ cp shared/member.md ~/shared/member.md
 cp shared/context.md ~/shared/context.md
 ```
 
-### 3. 开启 OpenClaw A2A 权限
+### 3. 开启 A2A 权限（以 OpenClaw 为例）
 
-确认 `~/.openclaw/openclaw.json` 中已启用 `agentToAgent` 并放行参与协作的 Agent：
+确认 `~/.openclaw/openclaw.json` 中已启用 `agentToAgent` 并放行参与协作的 Agent（其他框架请开启对应的跨会话消息/A2A 能力）：
 
 ```json5
 {
