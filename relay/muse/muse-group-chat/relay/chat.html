@@ -2398,7 +2398,7 @@
               <select id="grpBackupAddSel" class="select" title="选择要绑定的备用协作配置"></select>
             </div>
             <div class="cb-row">
-              <span class="cb-label">并行豁免（标记）（#并行 标记使用）</span>
+              <span class="cb-label">并行豁免（#并行 标记使用）</span>
               <select id="grpParallelCollabSel" class="select"></select>
             </div>
             <div id="grpCollabErr" class="inline-err"></div>
@@ -4979,7 +4979,7 @@ function renderFlowPanel(force = false) {
 }
 
 /* Collaboration Management (Main DAG / Backup Serial / Parallel) */
-const COLLAB_TYPE_LABELS = { main: "主要协作 · DAG", backup: "备用协作 · 串行", parallel: "并行豁免（标记）" };
+const COLLAB_TYPE_LABELS = { main: "主要协作 · DAG", backup: "备用协作 · 串行", parallel: "并行豁免 · 标记" };
 const OUT_MODE_LABELS = { full_text: "全文传递", extract_block: "区块提取", final_only: "终结收口" };
 const VAR_DOCS = {
   "{user_msg}": "用户本轮发送的原始消息正文（已去掉 @ 提及与并行标记）",
@@ -5505,7 +5505,7 @@ function renderRelayView(force = false) {
   const mains = lastCollabs.filter((c) => c.type === "main");
   const backups = lastCollabs.filter((c) => c.type === "backup");
   const parallels = lastCollabs.filter((c) => c.type === "parallel");
-  relaySummary.textContent = `主要协作 ${mains.length} · 备用协作 ${backups.length} · 并行豁免（标记） ${parallels.length}`;
+  relaySummary.textContent = `主要协作 ${mains.length} · 备用协作 ${backups.length} · 并行豁免 ${parallels.length}`;
 
   if (!lastCollabs.length) {
     lastCollabListSig = "";
