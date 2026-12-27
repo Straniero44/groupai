@@ -1558,7 +1558,7 @@ def main():
                         break
                     time.sleep(0.08)
                 seg_bk3 = req27("GET", "/state?group_id=g_collab")["timeline"][base27:]
-                assert any("默认备协作" in e["text"] and "3 节点" in e["text"] for e in seg_bk3 if e["kind"] == "system"), seg_bk3
+                assert any("默认备用协作" in e["text"] and "3 节点" in e["text"] for e in seg_bk3 if e["kind"] == "system"), seg_bk3
 
                 # Now 2 mentions (@Alpha @Delta) -> must automatically pick 2-node bk_cid!
                 base27 = len(req27("GET", "/state?group_id=g_collab")["timeline"])
@@ -1585,7 +1585,7 @@ def main():
                         break
                     time.sleep(0.08)
                 seg_bk = req27("GET", "/state?group_id=g_collab")["timeline"][base27:]
-                assert any("备协作" in e["text"] and "未选中" in e["text"] for e in seg_bk if e["kind"] == "system"), seg_bk
+                assert any("备用协作" in e["text"] and "未选中" in e["text"] for e in seg_bk if e["kind"] == "system"), seg_bk
 
                 # Rule 9: #并行 with bound Parallel config uses custom parallel prompt template!
                 base27 = len(req27("GET", "/state?group_id=g_collab")["timeline"])

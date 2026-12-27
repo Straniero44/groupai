@@ -1463,16 +1463,81 @@
     overflow: hidden;
   }
   .relay-sidebar {
-    width: 250px;
+    width: 264px;
     flex-shrink: 0;
     border-right: 1px solid var(--border);
     background: #121721;
-    padding: 12px 10px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    overflow-y: auto;
+    overflow: hidden;
   }
+  .cm-sb-tools {
+    padding: 10px 10px 8px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    flex-shrink: 0;
+  }
+  .cm-sb-search {
+    width: 100%;
+    padding: 6px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text);
+    font: 12px/1.3 inherit;
+    outline: none;
+  }
+  .cm-sb-search:focus { border-color: var(--accent); }
+  .cm-sb-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+  }
+  .cm-sb-tab {
+    padding: 4px 2px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    text-align: center;
+    white-space: nowrap;
+    transition: all .12s;
+  }
+  .cm-sb-tab:hover { color: var(--text); background: var(--surface-3); }
+  .cm-sb-tab.active {
+    background: var(--accent-soft);
+    border-color: rgba(59, 130, 246, 0.5);
+    color: #dbeafe;
+  }
+  .cm-sb-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .cm-sb-more {
+    border: 1px dashed var(--border-strong);
+    background: transparent;
+    color: var(--muted);
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-size: 11px;
+    cursor: pointer;
+    font-family: inherit;
+    text-align: center;
+    margin: 2px 0 4px;
+    transition: all .12s;
+  }
+  .cm-sb-more:hover { color: var(--text); border-color: rgba(59, 130, 246, 0.45); }
   .rt-item {
     display: flex;
     flex-direction: column;
@@ -1621,12 +1686,33 @@
 
   /* Collaboration Manager DAG Editor & Right-Panel Binding */
   .cm-sec-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    border: 0;
+    background: rgba(255, 255, 255, 0.025);
+    border-radius: 7px;
     font-size: 11px;
     font-weight: 700;
     color: var(--muted);
-    padding: 8px 6px 4px;
-    text-transform: uppercase;
-    letter-spacing: 0.4px;
+    padding: 6px 8px;
+    margin-top: 4px;
+    letter-spacing: 0.3px;
+    cursor: pointer;
+    font-family: inherit;
+    text-align: left;
+    transition: background .12s, color .12s;
+  }
+  .cm-sec-title:hover { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+  .cm-sec-cnt {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--muted);
   }
   .cm-toolbar {
     display: flex;
@@ -1887,6 +1973,8 @@
     display: flex;
     flex-wrap: wrap;
     gap: 5px;
+    max-height: 92px;
+    overflow-y: auto;
   }
   .cb-backup-pill {
     display: inline-flex;
@@ -1894,24 +1982,29 @@
     gap: 4px;
     padding: 3px 8px;
     border-radius: 7px;
-    border: 1px solid var(--border-strong);
-    background: var(--surface-2);
-    color: var(--muted);
+    border: 1px solid rgba(59, 130, 246, 0.5);
+    background: rgba(59, 130, 246, 0.14);
+    color: #bfdbfe;
     font-size: 11px;
     cursor: pointer;
     font-family: inherit;
     max-width: 100%;
     transition: all .12s;
   }
-  .cb-backup-pill:hover { border-color: rgba(59, 130, 246, 0.5); color: var(--text); }
-  .cb-backup-pill.on {
-    background: rgba(59, 130, 246, 0.16);
-    border-color: rgba(59, 130, 246, 0.55);
-    color: #bfdbfe;
+  .cb-backup-pill:hover {
+    border-color: rgba(239, 68, 68, 0.55);
+    background: rgba(239, 68, 68, 0.14);
+    color: #fecaca;
   }
   .cb-backup-pill .cb-bk-cnt {
     font-size: 10px;
     opacity: 0.8;
+    flex-shrink: 0;
+  }
+  .cb-backup-pill .cb-bk-rm {
+    font-size: 11px;
+    opacity: 0.78;
+    margin-left: 1px;
     flex-shrink: 0;
   }
   .flow-dag-wrap {
@@ -1967,14 +2060,14 @@
         <span>号池管理</span>
         <span id="navPoolBadge" class="nav-badge">0</span>
       </button>
-      <button id="navBotBtn" class="nav-item" type="button">
-        <span class="nav-ico">🤖</span>
-        <span>Bot 管理</span>
-      </button>
       <button id="navRelayBtn" class="nav-item" type="button">
         <span class="nav-ico">🔗</span>
         <span>协作管理</span>
         <span id="navRelayBadge" class="nav-badge">3</span>
+      </button>
+      <button id="navBotBtn" class="nav-item" type="button">
+        <span class="nav-ico">🤖</span>
+        <span>Bot 管理</span>
       </button>
     </nav>
 
@@ -2037,19 +2130,30 @@
       <div class="topbar">
         <div class="topbar-title">
           <span>🔗 协作管理</span>
-          <span id="relaySummary" class="topbar-sub">主 / 备 / 并行协作配置</span>
+          <span id="relaySummary" class="topbar-sub">主要协作 / 备用协作 / 并行豁免（标记）</span>
         </div>
         <div class="topbar-spacer"></div>
-        <button id="cmNewMainBtn" class="btn primary sm" type="button">+ 新建主协作</button>
-        <button id="cmNewBackupBtn" class="btn sm" type="button">+ 新建备协作</button>
-        <button id="cmNewParallelBtn" class="btn sm" type="button">+ 新建并行</button>
+        <button id="cmNewMainBtn" class="btn primary sm" type="button">+ 新建主要协作</button>
+        <button id="cmNewBackupBtn" class="btn sm" type="button">+ 新建备用协作</button>
+        <button id="cmNewParallelBtn" class="btn sm" type="button">+ 新建并行豁免</button>
       </div>
       <div class="relay-body">
-        <div id="relayList" class="relay-sidebar"></div>
+        <div class="relay-sidebar">
+          <div class="cm-sb-tools">
+            <input id="cmSearchInput" class="cm-sb-search" type="search" placeholder="搜索协作配置名称…">
+            <div id="cmFilterTabs" class="cm-sb-tabs">
+              <button class="cm-sb-tab active" type="button" data-cm-filter="all">全部</button>
+              <button class="cm-sb-tab" type="button" data-cm-filter="main">主要</button>
+              <button class="cm-sb-tab" type="button" data-cm-filter="backup">备用</button>
+              <button class="cm-sb-tab" type="button" data-cm-filter="parallel">并行</button>
+            </div>
+          </div>
+          <div id="relayList" class="cm-sb-list"></div>
+        </div>
         <div class="relay-editor">
           <div class="re-head">
             <input id="reNameInput" class="re-name-input" type="text" placeholder="协作配置名称">
-            <span id="cmTypeBadge" class="badge">主协作</span>
+            <span id="cmTypeBadge" class="badge">主要协作</span>
             <span id="reDirtyTag" style="color:#fcd34d;font-size:12px;display:none;">● 未保存</span>
             <div class="topbar-spacer"></div>
             <button id="reResetBtn" class="btn sm" type="button" style="display:none;">恢复默认</button>
@@ -2242,7 +2346,7 @@
             <div class="composer-box">
               <textarea id="text" rows="2" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"></textarea>
               <div class="actions">
-                <button id="parallelBtn" class="btn sm" type="button" disabled title="请先为群聊绑定并行协作配置">#并行</button>
+                <button id="parallelBtn" class="btn sm" type="button" disabled title="请先为群聊绑定并行豁免（标记）配置">#并行</button>
                 <button id="send" class="btn primary" type="button">发送</button>
               </div>
             </div>
@@ -2284,16 +2388,17 @@
               <button id="goCollabMgrBtn" class="btn xs" type="button" title="前往协作管理编辑模板">管理模板</button>
             </div>
             <div class="cb-row">
-              <span class="cb-label">主协作（任意 DAG · 默认不 @ 触发）</span>
+              <span class="cb-label">主要协作（任意 DAG · 默认不 @ 触发）</span>
               <select id="grpMainCollabSel" class="select"></select>
             </div>
             <div id="grpNodeBindings" class="cb-bindings" style="display:none;"></div>
             <div class="cb-row">
-              <span class="cb-label">备协作（可多选 · 按 @ 人数择优匹配）</span>
+              <span class="cb-label">备用协作（可多选 · 按 @ 人数择优匹配）</span>
               <div id="grpBackupList" class="cb-backup-list"></div>
+              <select id="grpBackupAddSel" class="select" title="选择要绑定的备用协作配置"></select>
             </div>
             <div class="cb-row">
-              <span class="cb-label">并行协作（#并行 标记使用）</span>
+              <span class="cb-label">并行豁免（标记）（#并行 标记使用）</span>
               <select id="grpParallelCollabSel" class="select"></select>
             </div>
             <div id="grpCollabErr" class="inline-err"></div>
@@ -2378,6 +2483,8 @@ const relaySummary = document.getElementById("relaySummary");
 const cmNewMainBtn = document.getElementById("cmNewMainBtn");
 const cmNewBackupBtn = document.getElementById("cmNewBackupBtn");
 const cmNewParallelBtn = document.getElementById("cmNewParallelBtn");
+const cmSearchInput = document.getElementById("cmSearchInput");
+const cmFilterTabs = document.getElementById("cmFilterTabs");
 const relayList = document.getElementById("relayList");
 const reNameInput = document.getElementById("reNameInput");
 const cmTypeBadge = document.getElementById("cmTypeBadge");
@@ -2428,6 +2535,7 @@ const goCollabMgrBtn = document.getElementById("goCollabMgrBtn");
 const grpMainCollabSel = document.getElementById("grpMainCollabSel");
 const grpNodeBindings = document.getElementById("grpNodeBindings");
 const grpBackupList = document.getElementById("grpBackupList");
+const grpBackupAddSel = document.getElementById("grpBackupAddSel");
 const grpParallelCollabSel = document.getElementById("grpParallelCollabSel");
 const grpCollabErr = document.getElementById("grpCollabErr");
 const parallelBtn = document.getElementById("parallelBtn");
@@ -3940,7 +4048,7 @@ function renderTimeline() {
     b.textContent = `${grp.name} · 准备就绪`;
     const d = document.createElement("div");
     d.textContent = (grp.members || []).length
-      ? "点击右侧「会话状态」卡片可插入 @名字；在右侧绑定协作配置后，不 @ 默认执行主协作，手动 @ 多个按主/备协作执行，带 #并行 则走并行协作。"
+      ? "点击右侧「会话状态」卡片可插入 @名字；在右侧绑定协作配置后，不 @ 默认执行主要协作，手动 @ 多个按主要/备用协作执行，带 #并行 则走并行豁免（标记）。"
       : "当前群聊尚未添加会话，请在右侧「⚙ 管理会话」面板中添加号池账号的会话。";
     empty.appendChild(b);
     empty.appendChild(d);
@@ -4433,6 +4541,17 @@ grpParallelCollabSel.onchange = () => {
   grpParallelCollabSel.blur();
   saveGroupCollabPatch({ parallel_id: grpParallelCollabSel.value || "" });
 };
+grpBackupAddSel.onchange = () => {
+  const addId = grpBackupAddSel.value;
+  grpBackupAddSel.value = "";
+  grpBackupAddSel.blur();
+  if (!addId) return;
+  const curGrp = getCurrentGroup();
+  const curIds = getGroupBackupIds(curGrp && curGrp.collab);
+  if (!curIds.includes(addId)) {
+    saveGroupCollabPatch({ backup_ids: [...curIds, addId] });
+  }
+};
 
 function getGroupBackupIds(gc) {
   if (!gc) return [];
@@ -4444,20 +4563,20 @@ function renderGroupCollabPanel(force = false) {
   const grp = getCurrentGroup();
   if (!grp) {
     parallelBtn.disabled = true;
-    parallelBtn.title = "请先选择群聊并绑定并行协作配置";
+    parallelBtn.title = "请先选择群聊并绑定并行豁免（标记）配置";
     return;
   }
   const gc = grp.collab || { main_id: "", backup_id: "", backup_ids: [], parallel_id: "", node_bindings: {} };
   const hasPar = Boolean(gc.parallel_id && lastCollabs.some((c) => c.id === gc.parallel_id && c.type === "parallel"));
   parallelBtn.disabled = !hasPar;
   parallelBtn.title = hasPar
-    ? "插入 #并行 豁免标记（按当前群聊绑定的并行协作执行）"
-    : "当前群聊未绑定并行协作配置，请在右侧「协作配置」中选择后再使用 #并行";
+    ? "插入 #并行 豁免标记（按当前群聊绑定的并行豁免配置执行）"
+    : "当前群聊未绑定并行豁免（标记）配置，请在右侧「协作配置」中选择后再使用 #并行";
 
   const focused = document.activeElement;
   if (!force && focused && (
     focused === grpMainCollabSel || focused === grpParallelCollabSel ||
-    grpNodeBindings.contains(focused)
+    focused === grpBackupAddSel || grpNodeBindings.contains(focused)
   )) {
     return;
   }
@@ -4492,43 +4611,68 @@ function renderGroupCollabPanel(force = false) {
     sel.value = items.some((c) => c.id === curVal) ? curVal : "";
   };
 
-  fillSel(grpMainCollabSel, mains, gc.main_id || "", "— 未绑定主协作 —");
-  fillSel(grpParallelCollabSel, parallels, gc.parallel_id || "", "— 未绑定并行配置 —");
+  fillSel(grpMainCollabSel, mains, gc.main_id || "", "— 未绑定主要协作 —");
+  fillSel(grpParallelCollabSel, parallels, gc.parallel_id || "", "— 未绑定并行豁免（标记） —");
 
-  // Multi-select Backup Collab pills (auto-selects closest node count to @ mentions)
+  // Compact multi-select Backup Collab: show ONLY bound chips + dropdown to add more (avoids long pill list!)
   grpBackupList.innerHTML = "";
-  if (!backups.length) {
-    const empty = document.createElement("span");
-    empty.style.cssText = "font-size:11px;color:var(--muted);";
-    empty.textContent = "暂无备协作配置，请点右上角「管理模板」新建";
-    grpBackupList.appendChild(empty);
-  } else {
-    const boundSet = new Set(boundBackupIds);
-    for (const b of backups) {
-      const isOn = boundSet.has(b.id);
+  const backupById = new Map(backups.map((b) => [b.id, b]));
+  const boundBackups = boundBackupIds.map((id) => backupById.get(id)).filter(Boolean);
+  const unboundBackups = backups.filter((b) => !boundBackupIds.includes(b.id));
+
+  if (boundBackups.length) {
+    grpBackupList.style.display = "flex";
+    for (const b of boundBackups) {
       const pill = document.createElement("button");
       pill.type = "button";
-      pill.className = "cb-backup-pill" + (isOn ? " on" : "");
-      pill.title = `点击${isOn ? "取消绑定" : "绑定"}备协作「${b.name}」（${(b.nodes || []).length} 个串行节点）`;
+      pill.className = "cb-backup-pill";
+      pill.title = `点击取消绑定备用协作「${b.name}」（${(b.nodes || []).length} 个串行节点）`;
       const nm = document.createElement("span");
       nm.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-      nm.textContent = (isOn ? "✓ " : "+ ") + (b.name || b.id);
+      nm.textContent = b.name || b.id;
       const cnt = document.createElement("span");
       cnt.className = "cb-bk-cnt";
       cnt.textContent = `${(b.nodes || []).length}节点`;
+      const rm = document.createElement("span");
+      rm.className = "cb-bk-rm";
+      rm.textContent = "×";
       pill.appendChild(nm);
       pill.appendChild(cnt);
+      pill.appendChild(rm);
       pill.onclick = () => {
         const curGrp = getCurrentGroup();
         const curIds = getGroupBackupIds(curGrp && curGrp.collab);
-        const nextIds = curIds.includes(b.id)
-          ? curIds.filter((id) => id !== b.id)
-          : [...curIds, b.id];
-        saveGroupCollabPatch({ backup_ids: nextIds });
+        saveGroupCollabPatch({ backup_ids: curIds.filter((id) => id !== b.id) });
       };
       grpBackupList.appendChild(pill);
     }
+  } else {
+    grpBackupList.style.display = "none";
   }
+
+  grpBackupAddSel.innerHTML = "";
+  const bkOpt0 = document.createElement("option");
+  bkOpt0.value = "";
+  if (!backups.length) {
+    bkOpt0.textContent = "（暂无备用协作，请点右上角「管理模板」新建）";
+    grpBackupAddSel.disabled = true;
+  } else if (!unboundBackups.length) {
+    bkOpt0.textContent = `✓ 已绑定全部 ${boundBackups.length} 套备用协作`;
+    grpBackupAddSel.disabled = true;
+  } else {
+    bkOpt0.textContent = boundBackups.length
+      ? `+ 添加更多备用协作（剩余 ${unboundBackups.length} 套）…`
+      : "— 选择绑定备用协作（可多选） —";
+    grpBackupAddSel.disabled = false;
+  }
+  grpBackupAddSel.appendChild(bkOpt0);
+  for (const b of unboundBackups) {
+    const o = document.createElement("option");
+    o.value = b.id;
+    o.textContent = `${b.name || b.id}（${(b.nodes || []).length} 节点）`;
+    grpBackupAddSel.appendChild(o);
+  }
+  grpBackupAddSel.value = "";
 
   const mainCfg = mains.find((c) => c.id === gc.main_id) || null;
   if (!mainCfg || !Array.isArray(mainCfg.nodes) || !mainCfg.nodes.length) {
@@ -4544,7 +4688,7 @@ function renderGroupCollabPanel(force = false) {
 
   const hdr = document.createElement("div");
   hdr.className = "cb-label";
-  hdr.textContent = "主协作节点绑定（同序号节点禁止绑定同一会话）";
+  hdr.textContent = "主要协作节点绑定（同序号节点禁止绑定同一会话）";
   grpNodeBindings.appendChild(hdr);
 
   const collectBindingsFromDom = () => {
@@ -4686,14 +4830,14 @@ function renderFlowPanel(force = false) {
     completed: ["已完成", "online"],
     partial: ["部分跳过", "readonly"],
     cancelled: ["已中断", "error"],
-    preview: allBound ? ["主协作就绪", "online"] : ["待绑定节点", "readonly"],
+    preview: allBound ? ["主要协作就绪", "online"] : ["待绑定节点", "readonly"],
   };
   const [stLabel, stCls] = statusMap[fl.status] || ["进行中", "connecting"];
   flowStatusBadge.className = "badge " + stCls;
   flowStatusBadge.textContent = stLabel;
 
   flowPrompt.textContent = isStaticPreview
-    ? `已绑定：${fl.collab_name || "主协作"}`
+    ? `已绑定：${fl.collab_name || "主要协作"}`
     : (fl.user_msg ? `${fl.collab_name ? fl.collab_name + " · " : ""}${fl.user_msg}` : (fl.collab_name || "多 Agent 协作"));
   flowPrompt.title = fl.user_msg || fl.collab_name || "";
 
@@ -4835,7 +4979,7 @@ function renderFlowPanel(force = false) {
 }
 
 /* Collaboration Management (Main DAG / Backup Serial / Parallel) */
-const COLLAB_TYPE_LABELS = { main: "主协作 · DAG", backup: "备协作 · 串行", parallel: "并行协作" };
+const COLLAB_TYPE_LABELS = { main: "主要协作 · DAG", backup: "备用协作 · 串行", parallel: "并行豁免（标记）" };
 const OUT_MODE_LABELS = { full_text: "全文传递", extract_block: "区块提取", final_only: "终结收口" };
 const VAR_DOCS = {
   "{user_msg}": "用户本轮发送的原始消息正文（已去掉 @ 提及与并行标记）",
@@ -5034,7 +5178,7 @@ function renderDagEditor() {
     ? (linkSrcNodeId ? "🔗 请点击目标下游节点…" : "🔗 连线模式：开（点上游）")
     : "🔗 连线模式：关";
   cmGraphHint.textContent = isBackup
-    ? "备协作固定为单链串行（每个阶段序号仅 1 个节点，自动串联）；点击节点配置收发模板"
+    ? "备用协作固定为单链串行（每个阶段序号仅 1 个节点，自动串联）；点击节点配置收发模板"
     : "同数字序号 = 同期并行（栅栏同步）；连线仅允许由低序号指向高序号；点击节点配置收发模板";
 
   cmDagCanvas.innerHTML = "";
@@ -5142,7 +5286,7 @@ function renderNodeConfigPanel() {
   if (collabDraft.type === "backup") {
     const s = document.createElement("span");
     s.style.cssText = "font-size:11.5px;color:var(--muted);";
-    s.textContent = "备协作自动按阶段序号串联下一节点";
+    s.textContent = "备用协作自动按阶段序号串联下一节点";
     ncEdgePills.appendChild(s);
   } else {
     const targets = (collabDraft.nodes || [])
@@ -5336,12 +5480,32 @@ function loadCollabDraft(cid, force = false) {
   return false;
 }
 
+let cmFilterType = "all"; // "all" | "main" | "backup" | "parallel"
+let cmSearchQuery = "";
+const cmCollapsedSections = new Set(); // section keys collapsed by user
+const cmExpandedSections = new Set();  // section keys expanded beyond fold limit
+const CM_SECTION_FOLD_LIMIT = 5;
+
+cmSearchInput.addEventListener("input", () => {
+  cmSearchQuery = cmSearchInput.value.trim().toLowerCase();
+  renderRelayView(true);
+});
+for (const tabBtn of cmFilterTabs.querySelectorAll("[data-cm-filter]")) {
+  tabBtn.onclick = () => {
+    cmFilterType = tabBtn.getAttribute("data-cm-filter") || "all";
+    for (const b of cmFilterTabs.querySelectorAll("[data-cm-filter]")) {
+      b.classList.toggle("active", (b.getAttribute("data-cm-filter") || "all") === cmFilterType);
+    }
+    renderRelayView(true);
+  };
+}
+
 function renderRelayView(force = false) {
   navRelayBadge.textContent = String(lastCollabs.length || 0);
   const mains = lastCollabs.filter((c) => c.type === "main");
   const backups = lastCollabs.filter((c) => c.type === "backup");
   const parallels = lastCollabs.filter((c) => c.type === "parallel");
-  relaySummary.textContent = `主协作 ${mains.length} · 备协作 ${backups.length} · 并行 ${parallels.length}`;
+  relaySummary.textContent = `主要协作 ${mains.length} · 备用协作 ${backups.length} · 并行豁免（标记） ${parallels.length}`;
 
   if (!lastCollabs.length) {
     lastCollabListSig = "";
@@ -5361,22 +5525,63 @@ function renderRelayView(force = false) {
 
   const sig = JSON.stringify([
     selectedCollabId,
+    cmFilterType,
+    cmSearchQuery,
+    [...cmCollapsedSections].sort(),
+    [...cmExpandedSections].sort(),
     lastCollabs.map((c) => [c.id, c.name, c.type, c.builtin, (c.nodes || []).length, (c.edges || []).length]),
   ]);
   if (force || sig !== lastCollabListSig) {
     lastCollabListSig = sig;
     relayList.innerHTML = "";
-    const sections = [
-      ["主协作（DAG）", mains],
-      ["备协作（串行）", backups],
-      ["并行协作", parallels],
+    const allSections = [
+      ["main", "主要协作（DAG）", mains],
+      ["backup", "备用协作（串行）", backups],
+      ["parallel", "并行豁免（标记）", parallels],
     ];
-    for (const [secTitle, items] of sections) {
-      const hdr = document.createElement("div");
+    const sections = cmFilterType === "all"
+      ? allSections
+      : allSections.filter(([k]) => k === cmFilterType);
+    let shownAny = false;
+    for (const [secKey, secTitle, rawItems] of sections) {
+      const items = cmSearchQuery
+        ? rawItems.filter((c) => (c.name || c.id || "").toLowerCase().includes(cmSearchQuery))
+        : rawItems;
+      if (cmSearchQuery && !items.length) continue;
+      shownAny = true;
+      const isCollapsed = cmFilterType === "all" && !cmSearchQuery && cmCollapsedSections.has(secKey);
+      const hdr = document.createElement("button");
+      hdr.type = "button";
       hdr.className = "cm-sec-title";
-      hdr.textContent = secTitle;
+      const leftSpan = document.createElement("span");
+      leftSpan.textContent = `${isCollapsed ? "▸ " : "▾ "}${secTitle}`;
+      const cntSpan = document.createElement("span");
+      cntSpan.className = "cm-sec-cnt";
+      cntSpan.textContent = String(items.length);
+      hdr.appendChild(leftSpan);
+      hdr.appendChild(cntSpan);
+      hdr.onclick = () => {
+        if (cmFilterType !== "all") return;
+        if (cmCollapsedSections.has(secKey)) cmCollapsedSections.delete(secKey);
+        else cmCollapsedSections.add(secKey);
+        renderRelayView(true);
+      };
       relayList.appendChild(hdr);
-      for (const c of items) {
+      if (isCollapsed) continue;
+
+      const isExpanded = cmFilterType !== "all" || Boolean(cmSearchQuery) || cmExpandedSections.has(secKey);
+      let visibleItems = items;
+      let hiddenCount = 0;
+      if (!isExpanded && items.length > CM_SECTION_FOLD_LIMIT) {
+        visibleItems = items.slice(0, CM_SECTION_FOLD_LIMIT);
+        const selIdx = items.findIndex((c) => c.id === selectedCollabId);
+        if (selIdx >= CM_SECTION_FOLD_LIMIT) {
+          visibleItems = [...items.slice(0, CM_SECTION_FOLD_LIMIT - 1), items[selIdx]];
+        }
+        hiddenCount = items.length - visibleItems.length;
+      }
+
+      for (const c of visibleItems) {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "rt-item" + (c.id === selectedCollabId ? " selected" : "");
@@ -5396,7 +5601,7 @@ function renderRelayView(force = false) {
         const meta = document.createElement("div");
         meta.className = "rt-item-meta";
         meta.textContent = c.type === "parallel"
-          ? "并行提示词模板"
+          ? "并行豁免提示词模板"
           : `${(c.nodes || []).length} 个节点 · ${(c.edges || []).length} 条连线`;
         btn.appendChild(top);
         btn.appendChild(meta);
@@ -5409,6 +5614,34 @@ function renderRelayView(force = false) {
         };
         relayList.appendChild(btn);
       }
+
+      if (hiddenCount > 0) {
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "cm-sb-more";
+        moreBtn.textContent = `展开其余 ${hiddenCount} 项（共 ${items.length} 项）`;
+        moreBtn.onclick = () => {
+          cmExpandedSections.add(secKey);
+          renderRelayView(true);
+        };
+        relayList.appendChild(moreBtn);
+      } else if (cmFilterType === "all" && !cmSearchQuery && items.length > CM_SECTION_FOLD_LIMIT && cmExpandedSections.has(secKey)) {
+        const foldBtn = document.createElement("button");
+        foldBtn.type = "button";
+        foldBtn.className = "cm-sb-more";
+        foldBtn.textContent = "收起列表";
+        foldBtn.onclick = () => {
+          cmExpandedSections.delete(secKey);
+          renderRelayView(true);
+        };
+        relayList.appendChild(foldBtn);
+      }
+    }
+    if (!shownAny) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "font-size:12px;color:var(--muted);padding:16px 8px;text-align:center;";
+      empty.textContent = "没有匹配的协作配置";
+      relayList.appendChild(empty);
     }
   }
   const synced = loadCollabDraft(selectedCollabId, false);
@@ -5546,7 +5779,7 @@ ncStage.addEventListener("change", () => {
   if (!nd) return;
   const val = Math.max(1, Math.min(99, parseInt(ncStage.value, 10) || 1));
   if (collabDraft.type === "backup" && collabDraft.nodes.some((o) => o.id !== nd.id && Number(o.stage) === val)) {
-    uiToast(`备协作仅支持严格串行，阶段序号 #${val} 已被其他节点使用`, "err");
+    uiToast(`备用协作仅支持严格串行，阶段序号 #${val} 已被其他节点使用`, "err");
     ncStage.value = String(nd.stage);
     return;
   }
@@ -5632,7 +5865,7 @@ ncFormatHint.addEventListener("input", () => {
 
 async function createCollabFlow(ctype) {
   if (!(await confirmDiscardDirtyCollab("新建"))) return;
-  const label = { main: "主协作（DAG）", backup: "备协作（串行）", parallel: "并行协作" }[ctype];
+  const label = { main: "主要协作（DAG）", backup: "备用协作（串行）", parallel: "并行豁免（标记）" }[ctype];
   const name = await uiPrompt({
     title: `新建${label}`,
     message: `输入新${label}名称（留空则自动命名，并附带默认起步模板）：`,
@@ -6373,7 +6606,7 @@ resetBtn.onclick = async () => {
 };
 parallelBtn.onclick = () => {
   if (parallelBtn.disabled) {
-    uiToast("当前群聊尚未绑定并行协作配置，无法使用 #并行", "err");
+    uiToast("当前群聊尚未绑定并行豁免（标记）配置，无法使用 #并行", "err");
     return;
   }
   if (!text.value.includes("#并行")) {

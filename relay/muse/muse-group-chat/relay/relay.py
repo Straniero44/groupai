@@ -429,7 +429,7 @@ class Room:
             if is_parallel:
                 # Rule 9: Parallel marker unavailable when group lacks parallel collab config
                 if not parallel_cfg:
-                    return "", [], [], "当前群聊未绑定并行协作配置，并行标记不可用，请先在右侧绑定并行配置"
+                    return "", [], [], "当前群聊未绑定并行豁免（标记）配置，并行标记不可用，请先在右侧绑定"
                 if norm_mentioned:
                     targets = norm_mentioned
                 elif main_cfg:
@@ -449,10 +449,10 @@ class Room:
             if not norm_mentioned:
                 # Rule 6 & 7: No @ requires Main Collab config; only sessions bound to Main Collab are targeted
                 if not main_cfg:
-                    return "", [], [], "当前群聊未绑定主协作配置，禁止不加 @ 直接发送（请手动 @ 成员或先在右侧绑定主协作配置）"
+                    return "", [], [], "当前群聊未绑定主要协作配置，禁止不加 @ 直接发送（请手动 @ 成员或先在右侧绑定主要协作配置）"
                 _, main_roles, unbound = self._resolve_main_bindings(main_cfg, members, g_collab)
                 if unbound:
-                    return "", [], [], f"主协作「{main_cfg['name']}」存在未绑定会话的节点（{', '.join(unbound)}），请先在右侧完成节点绑定"
+                    return "", [], [], f"主要协作「{main_cfg['name']}」存在未绑定会话的节点（{', '.join(unbound)}），请先在右侧完成节点绑定"
                 target_keys = [(r.lower(), role_to_sid.get(r, "")) for r in main_roles]
                 return "collab_main", main_roles, target_keys, ""
 
@@ -466,13 +466,13 @@ class Room:
                     return "collab_main", main_roles, target_keys, ""
                 # Rule 8: Manual @ does not exactly match main collab -> fallback to Backup Collab
                 if not backup_cfgs:
-                    return "", [], [], "手动 @ 的会话与主协作不完全匹配，且当前群聊未绑定备协作配置，无法发送（请先绑定备协作配置）"
+                    return "", [], [], "手动 @ 的会话与主要协作不完全匹配，且当前群聊未绑定备用协作配置，无法发送（请先绑定备用协作配置）"
                 target_keys = [(r.lower(), role_to_sid.get(r, "")) for r in norm_mentioned]
                 return "collab_backup", norm_mentioned, target_keys, ""
 
             # Rule 7: No Main Collab -> manual multi-@ uses Backup Collab; reject if no Backup Collab either
             if not backup_cfgs:
-                return "", [], [], "当前群聊未绑定主协作或备协作配置，无法发起多人协作（请先在右侧绑定协作配置）"
+                return "", [], [], "当前群聊未绑定主要协作或备用协作配置，无法发起多人协作（请先在右侧绑定协作配置）"
             target_keys = [(r.lower(), role_to_sid.get(r, "")) for r in norm_mentioned]
             return "collab_backup", norm_mentioned, target_keys, ""
 
@@ -2424,7 +2424,7 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
         # 1) Parallel marker (#并行) -> Rule 9: requires group's parallel_cfg
         if is_parallel:
             if not parallel_cfg:
-                ROOM.emit("系统", "当前群聊未绑定并行协作配置，并行标记不可用。", group_id=gid)
+                ROOM.emit("系统", "当前群聊未绑定并行豁免（标记）配置，并行标记不可用。", group_id=gid)
                 return
             if norm_mentioned:
                 cand_roles = norm_mentioned
@@ -2442,7 +2442,7 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
                 return
             if not ROOM.has_active_collab(gid):
                 ROOM.set_group_flow(gid, None)
-            ROOM.emit("系统", f"并行协作「{parallel_cfg['name']}」：{', '.join(targets)} 同时执行。", group_id=gid)
+            ROOM.emit("系统", f"并行豁免（标记）「{parallel_cfg['name']}」：{', '.join(targets)} 同时执行。", group_id=gid)
             cancelled_flag = [False]
             p_tpl = parallel_cfg.get("prompt_template") or ""
             p_out = parallel_cfg.get("output") or {}
@@ -2514,17 +2514,17 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
         # 3) No-@ -> Rule 6 & 7: Main Collab only
         if not norm_mentioned:
             if not main_cfg:
-                ROOM.emit("系统", "当前群聊未绑定主协作配置，禁止不加 @ 直接发送。", group_id=gid)
+                ROOM.emit("系统", "当前群聊未绑定主要协作配置，禁止不加 @ 直接发送。", group_id=gid)
                 return
             node_role_map, main_roles, unbound = ROOM._resolve_main_bindings(main_cfg, members, g_collab)
             if unbound:
-                ROOM.emit("系统", f"主协作「{main_cfg['name']}」存在未绑定会话的节点：{', '.join(unbound)}。", group_id=gid)
+                ROOM.emit("系统", f"主要协作「{main_cfg['name']}」存在未绑定会话的节点：{', '.join(unbound)}。", group_id=gid)
                 return
             offline_main = [r for r in main_roles if r not in online_set]
             if offline_main:
-                ROOM.emit("系统", f"主协作中有成员当前离线（{', '.join(offline_main)}），请检查号池连接状态。", group_id=gid)
+                ROOM.emit("系统", f"主要协作中有成员当前离线（{', '.join(offline_main)}），请检查号池连接状态。", group_id=gid)
                 return
-            ROOM.emit("系统", f"启动主协作「{main_cfg['name']}」：{', '.join(main_roles)}", group_id=gid)
+            ROOM.emit("系统", f"启动主要协作「{main_cfg['name']}」：{', '.join(main_roles)}", group_id=gid)
             execute_dag_collab(
                 main_cfg, node_role_map, role_to_session, role_to_session_title,
                 cleaned, text, gid, turn_cancel_gen, turn_id, cancel_event, turn_ctx,
@@ -2538,9 +2538,9 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
             if not unbound and main_roles and {r.lower() for r in norm_mentioned} == {r.lower() for r in main_roles}:
                 offline_main = [r for r in main_roles if r not in online_set]
                 if offline_main:
-                    ROOM.emit("系统", f"主协作中有成员当前离线（{', '.join(offline_main)}），无法启动。", group_id=gid)
+                    ROOM.emit("系统", f"主要协作中有成员当前离线（{', '.join(offline_main)}），无法启动。", group_id=gid)
                     return
-                ROOM.emit("系统", f"匹配主协作「{main_cfg['name']}」：{', '.join(main_roles)}", group_id=gid)
+                ROOM.emit("系统", f"匹配主要协作「{main_cfg['name']}」：{', '.join(main_roles)}", group_id=gid)
                 execute_dag_collab(
                     main_cfg, node_role_map, role_to_session, role_to_session_title,
                     cleaned, text, gid, turn_cancel_gen, turn_id, cancel_event, turn_ctx,
@@ -2549,14 +2549,14 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
                 return
 
         if not backup_cfgs:
-            ROOM.emit("系统", "当前群聊未绑定备协作配置，无法发起该多人协作。", group_id=gid)
+            ROOM.emit("系统", "当前群聊未绑定备用协作配置，无法发起该多人协作。", group_id=gid)
             return
         offline_b = [r for r in norm_mentioned if r not in online_set]
         online_b = [r for r in norm_mentioned if r in online_set]
         if offline_b:
             ROOM.emit("系统", f"以下成员当前离线，已跳过：{', '.join(offline_b)}", group_id=gid)
         if not online_b:
-            ROOM.emit("系统", "没有在线的目标成员，无法发起备协作。", group_id=gid)
+            ROOM.emit("系统", "没有在线的目标成员，无法发起备用协作。", group_id=gid)
             return
         # Pick the best matching backup collab by mentioned session count:
         # 1) Exact match (node count == len(online_b)), 2) Closest |N - M|, 3) Tie-break prefer N >= M (no drop), 4) Binding order
@@ -2574,7 +2574,7 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
         extra_note = f"（未选中：{', '.join(b_unselected)}）" if b_unselected else ""
         ROOM.emit(
             "系统",
-            f"启动备协作「{backup_cfg['name']}」（{len(b_nodes)} 节点）：{' → '.join(b_chosen)}{extra_note}",
+            f"启动备用协作「{backup_cfg['name']}」（{len(b_nodes)} 节点）：{' → '.join(b_chosen)}{extra_note}",
             group_id=gid,
         )
         execute_dag_collab(

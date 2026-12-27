@@ -156,10 +156,10 @@ def make_builtin_collabs():
     return {
         "builtin_main": {
             "id": "builtin_main",
-            "name": "默认主协作（FIRST → MIDDLE → LAST）",
+            "name": "默认主要协作（FIRST → MIDDLE → LAST）",
             "type": "main",
             "builtin": True,
-            "description": "通用的 FIRST → MIDDLE → LAST 三阶段主协作模板，可自由增删节点与连线改为并行或串并混合。",
+            "description": "通用的 FIRST → MIDDLE → LAST 三阶段主要协作模板，可自由增删节点与连线改为并行或串并混合。",
             "nodes": [
                 {
                     "id": "n_first",
@@ -190,10 +190,10 @@ def make_builtin_collabs():
         },
         "builtin_backup": {
             "id": "builtin_backup",
-            "name": "默认备协作（FIRST → MIDDLE → LAST）",
+            "name": "默认备用协作（FIRST → MIDDLE → LAST）",
             "type": "backup",
             "builtin": True,
-            "description": "当无主协作或手动 @ 与主协作不完全匹配时使用的默认串行备协作模板。",
+            "description": "当无主要协作或手动 @ 与主要协作不完全匹配时使用的默认串行备用协作模板。",
             "nodes": [
                 {
                     "id": "b_first",
@@ -224,7 +224,7 @@ def make_builtin_collabs():
         },
         "builtin_parallel": {
             "id": "builtin_parallel",
-            "name": "默认并行协作",
+            "name": "默认并行豁免（标记）",
             "type": "parallel",
             "builtin": True,
             "description": "用于带 #并行 / 【并行】 / #parallel 标记的请求，全员独立并发执行。",
@@ -270,10 +270,10 @@ def make_groupai_starter_collabs():
     return {
         "groupai_main": {
             "id": "groupai_main",
-            "name": "groupai 主协作（双人串行）",
+            "name": "groupai 主要协作（双人串行）",
             "type": "main",
             "builtin": False,
-            "description": "按 groupai skill 形态 A 预置的双人串行主协作模板（FIRST → LAST/image_owner），可自由修改或删除。",
+            "description": "按 groupai skill 形态 A 预置的双人串行主要协作模板（FIRST → LAST/image_owner），可自由修改或删除。",
             "nodes": [
                 {
                     "id": "ga_first",
@@ -296,10 +296,10 @@ def make_groupai_starter_collabs():
         },
         "groupai_backup": {
             "id": "groupai_backup",
-            "name": "groupai 备协作（双人串行）",
+            "name": "groupai 备用协作（双人串行）",
             "type": "backup",
             "builtin": False,
-            "description": "按 groupai skill 形态 A 预置的双人串行备协作模板（FIRST → LAST/image_owner），可自由修改或删除。",
+            "description": "按 groupai skill 形态 A 预置的双人串行备用协作模板（FIRST → LAST/image_owner），可自由修改或删除。",
             "nodes": [
                 {
                     "id": "gab_first",
@@ -322,7 +322,7 @@ def make_groupai_starter_collabs():
         },
         "groupai_parallel": {
             "id": "groupai_parallel",
-            "name": "groupai 并行协作（并行豁免）",
+            "name": "groupai 并行豁免（标记）",
             "type": "parallel",
             "builtin": False,
             "description": "按 groupai skill 并行豁免规则预置的独立并行模板，可自由修改或删除。",
@@ -393,7 +393,7 @@ def normalize_and_validate_collab(raw, allow_builtin=False):
 
     raw_nodes = raw.get("nodes")
     if not isinstance(raw_nodes, list) or not raw_nodes:
-        return None, "主/备协作至少需要 1 个节点"
+        return None, "主要/备用协作至少需要 1 个节点"
 
     nodes = []
     node_map = {}
@@ -431,7 +431,7 @@ def normalize_and_validate_collab(raw, allow_builtin=False):
         node_map[nid] = node_obj
 
     if not nodes:
-        return None, "主/备协作至少需要 1 个有效节点"
+        return None, "主要/备用协作至少需要 1 个有效节点"
 
     # Sort nodes deterministically by (stage, original order)
     nodes.sort(key=lambda n: n["stage"])
@@ -440,7 +440,7 @@ def normalize_and_validate_collab(raw, allow_builtin=False):
         # Backup collab MUST be strictly serial: 1 node per stage, strictly increasing stages, canonical linear chain
         stages = [n["stage"] for n in nodes]
         if len(set(stages)) != len(stages):
-            return None, "备协作只能是纯串行流程：禁止两个节点使用相同的阶段序号"
+            return None, "备用协作只能是纯串行流程：禁止两个节点使用相同的阶段序号"
         edges = [
             {"from": nodes[i]["id"], "to": nodes[i + 1]["id"]}
             for i in range(len(nodes) - 1)
@@ -975,7 +975,7 @@ class CollabStore:
         payload["id"] = f"col_{uuid.uuid4().hex[:8]}"
         payload["builtin"] = False
         if not str(payload.get("name") or "").strip():
-            label = {"main": "主协作", "backup": "备协作", "parallel": "并行协作"}[ctype]
+            label = {"main": "主要协作", "backup": "备用协作", "parallel": "并行豁免（标记）"}[ctype]
             with self._lock:
                 cnt = sum(1 for x in self._items.values() if x["type"] == ctype) + 1
             payload["name"] = f"自定义{label} {cnt}"
