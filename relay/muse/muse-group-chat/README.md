@@ -81,4 +81,22 @@ python3 headless/runner.py --user <你的称呼>
 python3 tests/smoke_test.py
 ```
 
-运行 **27 项回归测试**，覆盖：单 `@` 路由、`SKILL.md` §3.2 转发格式、多行/粘连/加粗/原始 `[GROUPAI_HANDOFF]` 解析与剥离、正文提及 `[GROUPAI_HANDOFF]` 不截断、4 人串行接力、`#并行` 豁免、媒体保存与 `video/mp4` 识别、`/media/` `HEAD` 与 HTTP `Range`（`206`/`416`）、离线 `@` 快失败、故障跳过与末位接管、多轮 FIFO 排队、本机 `Host`/端口 `Origin` 白名单、断连/刷新即时中止、历史持久化与 `/reset`、手动 `/cancel`、主动探活心跳与定向 `cancel`、安全加固（`405`/XSS 中和/SSRF 拦截/400/单遍模板渲染与 URL/围栏/空块边界解析）、邮箱 `@` 与正文关键词解析、角色大小写规范化、RFC 6455 WebSocket 编解码、`/accounts/*` 账号/会话管理与旧配置自动迁移、`/groups/*` 多群聊 CRUD、同群禁止重复账号且跨群禁止重复会话（HTTP 400）与删号级联清理、同群分别单独 `@` 与同账号跨群多会话真并发、待发送队列悬浮条（自动解封续发、`/queue/cancel` 与 `/queue/send-now`），以及 **协作管理（`/collabs/*` + `/groups/collab`、DAG 阶段栅栏并发与扇入 `{upstream.<节点名>}`、通用 `extract_block`/`retry_once`/`fallback_full`/接管重渲染、全协作锁、主/备/并行路由与非成员/未绑定 400 拦截）**。
+运行 **27 项回归测试**，分模块覆盖以下场景：
+
+- **基础消息路由与接力协议**
+  - 单 `@` 单聊、4 人串行接力、`#并行` / `【并行】` / `#parallel` 并行豁免、角色名大小写规范化、邮箱 `@` 与正文关键词误匹配防护；
+  - `SKILL.md` §3.2 转发格式、多行 / 粘连 / 加粗 / 原始 `[GROUPAI_HANDOFF]` 解析与剥离、正文提及 `[GROUPAI_HANDOFF]` 不误截断。
+- **协作编排引擎（`/collabs/*` + `/groups/collab`）**
+  - 主协作 DAG 阶段栅栏并发与扇入 `{upstream.<节点名>}`、通用 `extract_block` / `retry_once` / `fallback_full`、节点失败接管（`takeover`）重渲染；
+  - 多备协作按 `@` 人数择优匹配与 `M > N` 随机抽选、全协作周期锁、未绑定配置与非群成员 `@` 的 HTTP 400 拦截。
+- **账号、群聊、并发与队列调度**
+  - `/accounts/*` 账号与会话管理、旧版配置自动迁移、`/groups/*` 多群聊 CRUD、删号级联清理；
+  - 同群禁止重复账号与跨群禁止重复会话（HTTP 400）、同群分别单独 `@` 与同账号跨群多会话真并发；
+  - 待发送队列悬浮条（多轮 FIFO 排队、解锁自动续发、`/queue/cancel` 撤销与 `/queue/send-now` 定向插队）。
+- **容错、生命周期、媒体与审批**
+  - 离线 `@` 快失败、故障跳过与末位接管、主动探活心跳、断连/刷新即时中止、手动 `/cancel`、历史持久化与 `/reset`；
+  - 媒体保存与 `video/mp4` MIME 识别、`/media/` `HEAD` 与 HTTP `Range`（`206`/`416`）、RFC 6455 WebSocket 编解码；
+  - Muse 审批接口（`GET /approvals`、`POST /approvals/decide`、群聊会话归属关联与参数校验）。
+- **本地安全与解析边界加固**
+  - 本机 `Host` 与绑定端口 `Origin` 白名单（防 DNS Rebinding / 跨端口 CSRF）、状态变更接口 `405` 拦截、非媒体附件下载中和 XSS、SSRF 环回拦截、非法入参 `400`；
+  - 单遍模板渲染防变量二次注入、KV 解析保留 URL、代码围栏奇偶配对与空 `[HANDOFF][/HANDOFF]` 块拒绝。

@@ -22,8 +22,8 @@ groupai/
 │   └── muse/                      # Muse 专用中继器
 │       └── muse-group-chat/       # Muse 多人群聊中继器（形态 A 编排器中继：零依赖本机 Chrome/Edge CDP + Muse 内部 RPC，见其 README）
 │           ├── headless/          # 零依赖 CDP 控制器与账号托管（cdp.py + muse_rpc.js + manager.py + runner.py，免装 Playwright）
-│           ├── relay/             # 本地中继 relay.py + 独立聊天窗口 chat.html（左侧「号池 / 群聊」侧边栏、多群聊与成员管理、SSE 推流、Range 播音）
-│           └── tests/             # 23 项回归自测 smoke_test.py（含 RFC6455、安全加固、账号/会话与多群聊约束回归）
+│           ├── relay/             # 协作引擎 collab.py + 本地中继 relay.py + 独立聊天窗口 chat.html（号池/Bot/协作管理、DAG 编排与流程图、SSE 推流、审批转发、Range 播音）
+│           └── tests/             # 27 项回归自测 smoke_test.py（含 DAG 编排、审批接口、并发与队列、RFC6455 与安全加固回归）
 └── shared/                        # 共享数据模板
     ├── member.md                  # 授权用户、协作 Agent 列表与生图特征参考
     ├── context.md                 # 滚动共享上下文（FIRST/MIDDLE 追 1 条，LAST 覆写最终态并裁剪 ≤ 15 条）
@@ -65,16 +65,17 @@ python3 relay/muse/muse-group-chat/relay/relay.py --user <你的称呼>
 # （等价兼容入口：python3 relay/muse/muse-group-chat/headless/runner.py --user <你的称呼>）
 ```
 
-打开独立聊天窗口后，通过左侧侧边栏的 **「🗂 号池」** 与 **「💬 群聊」** 全程在界面内完成管理：
-- 在 **「号池」** 中点击 **「+ 添加 Muse 账号」** → 临时弹出登录窗口登录 Muse → 鉴权通过后自动关窗、自动识别角色名并在后台无头上线，同时管理每个账号的全部会话与新建会话；
-- 在 **「群聊」** 中可新建/重命名/删除多个独立群聊，在每个群聊的 **「👥 管理成员」** 面板里从号池挑选账号的某个可发送会话加入群聊（**同一群聊禁止添加同一账号的不同会话**，同一账号可在不同群聊中绑定不同会话）；
-- 聊天发消息、收流式多段正文、追踪整轮工具调用结束、拉取图片/语音、一键中断全部直走 Muse 解密后的内部 RPC（`chat.stream` / `chat.subscribe` / `delta.presentation` / `agent.status` / `chat.history` / `sessions.list` / `chat.cancel` / `fs.raw`），支持断线自愈补拉，彻底摆脱 DOM 抓取与多消息截断问题：
-  - `@agent_a` 只问 `agent_a`（单聊，不触发串行接力）；
-  - `@agent_a @agent_b` 一起问，中继随机排 Agent 列表后串行接力；
-  - 不 `@` 任何人，全部已勾选入群且在线的 Agent 进场；
-  - 带 `#并行` / `【并行】` / `#parallel`，全员各自独立并行执行。
+打开独立聊天窗口后，通过左侧侧边栏的 **「🗂 号池管理 / 🤖 Bot 管理 / 🔗 协作管理 + 群聊列表」** 全程在界面内完成管理：
+- **🗂 号池管理**：点击 **「+ 添加 Muse 账号」** 临时弹出登录窗口登录 Muse，鉴权通过后自动去重覆盖、自动关窗、识别角色名并在后台无头上线，同时管理每个账号的全部会话与新建会话；
+- **🔗 协作管理**：与特定 Skill 协议解耦的可视化 DAG 协作编排器，支持 **主协作（串行/并行/混合 DAG）**、**备协作（严格串行链，群聊可多选并按 `@` 人数自动择优匹配）** 与 **并行协作（`#并行` 模板）**，内置通用 `FIRST → MIDDLE → LAST` 模板并附带可自由修改/删除的 `groupai` 起步预设；
+- **群聊列表与右侧三栏**：支持新建/重命名/删除多个独立群聊；右侧独立展示 **📡 会话状态**、**⚙ 管理会话**（**同群禁止同一账号多会话，跨群禁止重复会话**，同一账号可在不同群聊绑定不同会话并真并发收发）、**🔗 协作配置**（绑定主/备/并行及节点会话映射）与 **🔀 协作流程** 实时分层 DAG 流程图；
+- **直走 Muse 内部 RPC 与交互增强**：文字流式多段拼接、工具调用全周期追踪、原生图片/语音拉取、断线自愈补拉、一键精准中断与 **Muse 审批请求实时转发决策**（`approvals.snapshot` / `egress.approvals` / `egress.approval.decide`，审批期间自动保活防超时）全部直走内部 RPC；聊天框支持中文输入法（IME）防误发、点击 Agent 头像/名称快捷 `@`、键入 `@` 自动补全候选以及全协作锁下的待发送队列悬浮条（支持撤销编辑、取消与立即插队）：
+  - `@agent_a` 只问 `agent_a`（单聊，同群内可分别并发 `@` 不同成员）；
+  - 不 `@` 任何人，默认触发已绑定的主协作中涉及的会话；
+  - 手动 `@` 多个成员，完全匹配主协作则走主协作，否则从已绑定的备协作中按人数择优匹配执行；
+  - 带 `#并行` / `【并行】` / `#parallel`，按已绑定的并行协作配置全员独立并发执行。
 
-> 更多参数（`--headed`、`--no-window`、`--browser`、`--stall-timeout` 等）详见 `relay/muse/muse-group-chat/README.md`；运行 23 项回归自测：`python3 relay/muse/muse-group-chat/tests/smoke_test.py`
+> 更多参数（`--headed`、`--no-window`、`--browser`、`--stall-timeout` 等）详见 `relay/muse/muse-group-chat/README.md`；运行 27 项回归自测：`python3 relay/muse/muse-group-chat/tests/smoke_test.py`
 
 > **防脑裂与并行切换说明**：
 > - **默认无条件串行（防脑裂）**：只要收到带 Agent 列表且成员 ≥2 的协作请求（或单聊正文指明协作要求/顺序），且消息**不含**并行豁免标记，全体成员均无条件走串行接力（禁止模型按内容语义自行猜测“要不要合作”，避免一个静默等待、一个抢跑或不接力的脑裂问题）。
