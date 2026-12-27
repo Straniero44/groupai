@@ -2130,7 +2130,7 @@
       <div class="topbar">
         <div class="topbar-title">
           <span>🔗 协作管理</span>
-          <span id="relaySummary" class="topbar-sub">主要协作 / 备用协作 / 并行豁免（标记）</span>
+          <span id="relaySummary" class="topbar-sub">主要协作 / 备用协作 / 并行豁免</span>
         </div>
         <div class="topbar-spacer"></div>
         <button id="cmNewMainBtn" class="btn primary sm" type="button">+ 新建主要协作</button>
@@ -2346,7 +2346,7 @@
             <div class="composer-box">
               <textarea id="text" rows="2" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"></textarea>
               <div class="actions">
-                <button id="parallelBtn" class="btn sm" type="button" disabled title="请先为群聊绑定并行豁免（标记）配置">#并行</button>
+                <button id="parallelBtn" class="btn sm" type="button" disabled title="请先为群聊绑定并行豁免配置">#并行</button>
                 <button id="send" class="btn primary" type="button">发送</button>
               </div>
             </div>
@@ -4048,7 +4048,7 @@ function renderTimeline() {
     b.textContent = `${grp.name} · 准备就绪`;
     const d = document.createElement("div");
     d.textContent = (grp.members || []).length
-      ? "点击右侧「会话状态」卡片可插入 @名字；在右侧绑定协作配置后，不 @ 默认执行主要协作，手动 @ 多个按主要/备用协作执行，带 #并行 则走并行豁免（标记）。"
+      ? "点击右侧「会话状态」卡片可插入 @名字；在右侧绑定协作配置后，不 @ 默认执行主要协作，手动 @ 多个按主要/备用协作执行，带 #并行 则走并行豁免。"
       : "当前群聊尚未添加会话，请在右侧「⚙ 管理会话」面板中添加号池账号的会话。";
     empty.appendChild(b);
     empty.appendChild(d);
@@ -4563,7 +4563,7 @@ function renderGroupCollabPanel(force = false) {
   const grp = getCurrentGroup();
   if (!grp) {
     parallelBtn.disabled = true;
-    parallelBtn.title = "请先选择群聊并绑定并行豁免（标记）配置";
+    parallelBtn.title = "请先选择群聊并绑定并行豁免配置";
     return;
   }
   const gc = grp.collab || { main_id: "", backup_id: "", backup_ids: [], parallel_id: "", node_bindings: {} };
@@ -4571,7 +4571,7 @@ function renderGroupCollabPanel(force = false) {
   parallelBtn.disabled = !hasPar;
   parallelBtn.title = hasPar
     ? "插入 #并行 豁免标记（按当前群聊绑定的并行豁免配置执行）"
-    : "当前群聊未绑定并行豁免（标记）配置，请在右侧「协作配置」中选择后再使用 #并行";
+    : "当前群聊未绑定并行豁免配置，请在右侧「协作配置」中选择后再使用 #并行";
 
   const focused = document.activeElement;
   if (!force && focused && (
@@ -4612,7 +4612,7 @@ function renderGroupCollabPanel(force = false) {
   };
 
   fillSel(grpMainCollabSel, mains, gc.main_id || "", "— 未绑定主要协作 —");
-  fillSel(grpParallelCollabSel, parallels, gc.parallel_id || "", "— 未绑定并行豁免（标记） —");
+  fillSel(grpParallelCollabSel, parallels, gc.parallel_id || "", "— 未绑定并行豁免 —");
 
   // Compact multi-select Backup Collab: show ONLY bound chips + dropdown to add more (avoids long pill list!)
   grpBackupList.innerHTML = "";
@@ -4979,7 +4979,7 @@ function renderFlowPanel(force = false) {
 }
 
 /* Collaboration Management (Main DAG / Backup Serial / Parallel) */
-const COLLAB_TYPE_LABELS = { main: "主要协作 · DAG", backup: "备用协作 · 串行", parallel: "并行豁免 · 标记" };
+const COLLAB_TYPE_LABELS = { main: "主要协作 · DAG", backup: "备用协作 · 串行", parallel: "并行豁免" };
 const OUT_MODE_LABELS = { full_text: "全文传递", extract_block: "区块提取", final_only: "终结收口" };
 const VAR_DOCS = {
   "{user_msg}": "用户本轮发送的原始消息正文（已去掉 @ 提及与并行标记）",
@@ -5537,7 +5537,7 @@ function renderRelayView(force = false) {
     const allSections = [
       ["main", "主要协作（DAG）", mains],
       ["backup", "备用协作（串行）", backups],
-      ["parallel", "并行豁免（标记）", parallels],
+      ["parallel", "并行豁免", parallels],
     ];
     const sections = cmFilterType === "all"
       ? allSections
@@ -5865,7 +5865,7 @@ ncFormatHint.addEventListener("input", () => {
 
 async function createCollabFlow(ctype) {
   if (!(await confirmDiscardDirtyCollab("新建"))) return;
-  const label = { main: "主要协作（DAG）", backup: "备用协作（串行）", parallel: "并行豁免（标记）" }[ctype];
+  const label = { main: "主要协作（DAG）", backup: "备用协作（串行）", parallel: "并行豁免" }[ctype];
   const name = await uiPrompt({
     title: `新建${label}`,
     message: `输入新${label}名称（留空则自动命名，并附带默认起步模板）：`,
@@ -6606,7 +6606,7 @@ resetBtn.onclick = async () => {
 };
 parallelBtn.onclick = () => {
   if (parallelBtn.disabled) {
-    uiToast("当前群聊尚未绑定并行豁免（标记）配置，无法使用 #并行", "err");
+    uiToast("当前群聊尚未绑定并行豁免配置，无法使用 #并行", "err");
     return;
   }
   if (!text.value.includes("#并行")) {

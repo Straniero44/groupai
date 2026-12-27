@@ -429,7 +429,7 @@ class Room:
             if is_parallel:
                 # Rule 9: Parallel marker unavailable when group lacks parallel collab config
                 if not parallel_cfg:
-                    return "", [], [], "当前群聊未绑定并行豁免（标记）配置，并行标记不可用，请先在右侧绑定"
+                    return "", [], [], "当前群聊未绑定并行豁免配置，并行标记不可用，请先在右侧绑定"
                 if norm_mentioned:
                     targets = norm_mentioned
                 elif main_cfg:
@@ -2424,7 +2424,7 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
         # 1) Parallel marker (#并行) -> Rule 9: requires group's parallel_cfg
         if is_parallel:
             if not parallel_cfg:
-                ROOM.emit("系统", "当前群聊未绑定并行豁免（标记）配置，并行标记不可用。", group_id=gid)
+                ROOM.emit("系统", "当前群聊未绑定并行豁免配置，并行标记不可用。", group_id=gid)
                 return
             if norm_mentioned:
                 cand_roles = norm_mentioned
@@ -2442,7 +2442,7 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
                 return
             if not ROOM.has_active_collab(gid):
                 ROOM.set_group_flow(gid, None)
-            ROOM.emit("系统", f"并行豁免（标记）「{parallel_cfg['name']}」：{', '.join(targets)} 同时执行。", group_id=gid)
+            ROOM.emit("系统", f"并行豁免「{parallel_cfg['name']}」：{', '.join(targets)} 同时执行。", group_id=gid)
             cancelled_flag = [False]
             p_tpl = parallel_cfg.get("prompt_template") or ""
             p_out = parallel_cfg.get("output") or {}

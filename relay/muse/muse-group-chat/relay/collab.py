@@ -224,7 +224,7 @@ def make_builtin_collabs():
         },
         "builtin_parallel": {
             "id": "builtin_parallel",
-            "name": "默认并行豁免（标记）",
+            "name": "默认并行豁免",
             "type": "parallel",
             "builtin": True,
             "description": "用于带 #并行 / 【并行】 / #parallel 标记的请求，全员独立并发执行。",
@@ -322,7 +322,7 @@ def make_groupai_starter_collabs():
         },
         "groupai_parallel": {
             "id": "groupai_parallel",
-            "name": "groupai 并行豁免（标记）",
+            "name": "groupai 并行豁免",
             "type": "parallel",
             "builtin": False,
             "description": "按 groupai skill 并行豁免规则预置的独立并行模板，可自由修改或删除。",
@@ -975,7 +975,7 @@ class CollabStore:
         payload["id"] = f"col_{uuid.uuid4().hex[:8]}"
         payload["builtin"] = False
         if not str(payload.get("name") or "").strip():
-            label = {"main": "主要协作", "backup": "备用协作", "parallel": "并行豁免（标记）"}[ctype]
+            label = {"main": "主要协作", "backup": "备用协作", "parallel": "并行豁免"}[ctype]
             with self._lock:
                 cnt = sum(1 for x in self._items.values() if x["type"] == ctype) + 1
             payload["name"] = f"自定义{label} {cnt}"
