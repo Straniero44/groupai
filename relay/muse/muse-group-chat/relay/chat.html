@@ -6149,13 +6149,13 @@ function getMentionCandidates(query) {
       const sess = String(m.session_title || "").trim();
       if (q && !role.toLowerCase().includes(q) && !sess.toLowerCase().includes(q)) continue;
       const on = m.status === "online" && Boolean(lastOnlineMap[role]);
-      const busy = Boolean(getRoleBusyInfoInGroup(role, gid));
+      const busy = isRoleBusyInGroup(role, gid);
       list.push({ role, sess, on, busy });
     }
   } else {
     for (const [role, on] of Object.entries(lastOnlineMap || {})) {
       if (q && !role.toLowerCase().includes(q)) continue;
-      list.push({ role, sess: "", on: Boolean(on), busy: Boolean(getRoleBusyInfoInGroup(role, gid)) });
+      list.push({ role, sess: "", on: Boolean(on), busy: isRoleBusyInGroup(role, gid) });
     }
   }
   return list;
@@ -6234,20 +6234,20 @@ function applyMentionCandidate(idx) {
 }
 
 function updateMentionMenu() {
-  if (imeComposing) return;
   const pos = text.selectionStart;
   if (typeof pos !== "number" || pos !== text.selectionEnd) {
     closeMentionMenu();
     return;
   }
   const before = text.value.slice(0, pos);
-  const m = /(?:^|[\s\u3000])@([A-Za-z0-9_\-\u4e00-\u9fff]*)$/.exec(before);
+  if (imeComposing && !/[@＠]$/.test(before)) return;
+  const m = /(?:^|[^A-Za-z0-9._%+-])([@＠])([A-Za-z0-9_\-\u4e00-\u9fff]*)$/.exec(before);
   if (!m) {
     closeMentionMenu();
     return;
   }
-  const query = m[1] || "";
-  const atIdx = before.lastIndexOf("@");
+  const query = m[2] || "";
+  const atIdx = before.length - query.length - 1;
   const items = getMentionCandidates(query);
   if (!items.length) {
     closeMentionMenu();
@@ -6261,6 +6261,32 @@ function updateMentionMenu() {
     activeIdx: Math.min(mentionState.activeIdx, items.length - 1),
   };
   renderMentionMenu();
+}
+
+function tryAtomicBackspaceMention() {
+  const pos = text.selectionStart;
+  if (typeof pos !== "number" || pos !== text.selectionEnd || pos <= 1) return false;
+  const before = text.value.slice(0, pos);
+  const after = text.value.slice(pos);
+  const roles = getMentionCandidates("").map((c) => c.role).filter(Boolean);
+  if (!roles.length) return false;
+  roles.sort((a, b) => b.length - a.length);
+  for (const role of roles) {
+    const re = new RegExp(`(?:^|[^A-Za-z0-9._%+-])([@＠])(${escapeRe(role)})[ \\t]?$`, "i");
+    const m = re.exec(before);
+    if (m) {
+      const keepLen = before.length - m[2].length - (before.endsWith(" ") || before.endsWith("\t") ? 1 : 0);
+      // Normalize full-width ＠ to @ while deleting the agent name
+      const head = before.slice(0, keepLen - 1) + "@";
+      text.value = head + after;
+      const nextPos = head.length;
+      resizeComposer();
+      text.setSelectionRange(nextPos, nextPos);
+      updateMentionMenu();
+      return true;
+    }
+  }
+  return false;
 }
 
 let imeComposing = false;
@@ -6359,6 +6385,12 @@ text.addEventListener("keydown", (e) => {
   // Ignore Enter/keys while an IME (e.g. Chinese Pinyin) is composing or just committed
   if (e.isComposing || e.keyCode === 229 || imeComposing || (e.key === "Enter" && Date.now() - lastCompEndAt < 80)) {
     return;
+  }
+  if (e.key === "Backspace" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (tryAtomicBackspaceMention()) {
+      e.preventDefault();
+      return;
+    }
   }
   if (mentionState.open && mentionState.items.length) {
     if (e.key === "ArrowDown") {
