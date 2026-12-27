@@ -2158,6 +2158,7 @@
             <div class="topbar-spacer"></div>
             <button id="reResetBtn" class="btn sm" type="button" style="display:none;">恢复默认</button>
             <button id="reDeleteBtn" class="btn sm danger" type="button" style="display:none;">删除配置</button>
+            <button id="reDiscardBtn" class="btn sm amber" type="button" style="display:none;" title="放弃当前未保存改动，还原到上次保存的状态">↺ 还原修改</button>
             <button id="reSaveBtn" class="btn sm primary" type="button">保存配置</button>
           </div>
 
@@ -2490,6 +2491,7 @@ const reNameInput = document.getElementById("reNameInput");
 const cmTypeBadge = document.getElementById("cmTypeBadge");
 const reResetBtn = document.getElementById("reResetBtn");
 const reDeleteBtn = document.getElementById("reDeleteBtn");
+const reDiscardBtn = document.getElementById("reDiscardBtn");
 const reSaveBtn = document.getElementById("reSaveBtn");
 const reDirtyTag = document.getElementById("reDirtyTag");
 
@@ -5104,6 +5106,7 @@ function markCollabDirty() {
   if (!collabDraft) return;
   collabDraft._dirty = true;
   reDirtyTag.style.display = "";
+  reDiscardBtn.style.display = "";
 }
 
 function getDraftNode(nid) {
@@ -5412,6 +5415,7 @@ function syncCollabEditor() {
   reResetBtn.style.display = isBuiltin ? "" : "none";
   reDeleteBtn.style.display = isBuiltin ? "none" : "";
   reDirtyTag.style.display = collabDraft._dirty ? "" : "none";
+  reDiscardBtn.style.display = collabDraft._dirty ? "" : "none";
 
   if (collabDraft.type === "parallel") {
     cmParallelPane.style.display = "flex";
@@ -5889,6 +5893,21 @@ async function createCollabFlow(ctype) {
 cmNewMainBtn.onclick = () => createCollabFlow("main");
 cmNewBackupBtn.onclick = () => createCollabFlow("backup");
 cmNewParallelBtn.onclick = () => createCollabFlow("parallel");
+
+reDiscardBtn.onclick = async () => {
+  if (!collabDraft || !collabDraft._dirty) return;
+  const targetId = collabDraft.id;
+  const ok = await uiConfirm({
+    title: "还原未保存修改",
+    message: `确定放弃「${collabDraft.name || targetId}」当前未保存的所有改动，还原到上次保存的状态吗？`,
+    confirmText: "还原修改",
+    danger: true,
+  });
+  if (!ok) return;
+  loadCollabDraft(targetId, true);
+  renderRelayView(false);
+  uiToast("已还原到上次保存的状态", "ok");
+};
 
 reSaveBtn.onclick = async () => {
   if (!collabDraft) return;
