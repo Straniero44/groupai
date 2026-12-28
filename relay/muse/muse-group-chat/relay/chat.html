@@ -947,6 +947,9 @@
     gap: 10px;
     max-width: 85%;
     animation: fadeIn .15s ease;
+    position: relative;
+    border-radius: 12px;
+    transition: background .12s, box-shadow .12s;
   }
   @keyframes fadeIn {
     from { opacity: 0; transform: translateY(4px); }
@@ -954,7 +957,110 @@
   }
   .row.user { align-self: flex-end; flex-direction: row-reverse; }
   .row.agent { align-self: flex-start; }
-  .row.system { align-self: center; max-width: 92%; }
+  .row.system { align-self: center; max-width: 92%; align-items: center; }
+
+  .msg-check {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    border: 1.5px solid rgba(148, 163, 184, 0.55);
+    background: rgba(15, 23, 42, 0.65);
+    color: transparent;
+    font-size: 12px;
+    font-weight: 700;
+    flex-shrink: 0;
+    margin-top: 8px;
+    cursor: pointer;
+    padding: 0;
+    transition: background .12s, border-color .12s, color .12s, transform .1s;
+    user-select: none;
+  }
+  .row.system .msg-check { margin-top: 0; }
+  #msgs.select-mode .msg-check { display: inline-flex; }
+  #msgs.select-mode .row {
+    cursor: pointer;
+    padding: 5px 8px;
+    margin: -5px -8px;
+  }
+  #msgs.select-mode .row:hover {
+    background: rgba(255, 255, 255, 0.04);
+  }
+  #msgs.select-mode .row.selected {
+    background: rgba(59, 130, 246, 0.14);
+    box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.42);
+  }
+  #msgs.select-mode .row.selected .msg-check {
+    background: #3b82f6;
+    border-color: #60a5fa;
+    color: #fff;
+  }
+  #msgs.select-mode .msg-hover-acts { display: none !important; }
+  #msgs.select-mode .avatar,
+  #msgs.select-mode .meta b,
+  #msgs.select-mode .media-img { cursor: pointer; }
+
+  .msg-hover-acts {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: 4px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .12s;
+  }
+  .row:hover .msg-hover-acts,
+  .row:focus-within .msg-hover-acts {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .msg-act-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11.5px;
+    line-height: 1;
+    padding: 2px 5px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: background .12s, color .12s;
+  }
+  .msg-act-btn:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--text);
+  }
+  .msg-act-btn.danger:hover {
+    background: rgba(239, 68, 68, 0.18);
+    color: #fca5a5;
+  }
+
+  /* Message Selection Action Bar */
+  #selectBar {
+    display: none;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 18px;
+    background: rgba(30, 41, 59, 0.94);
+    border-top: 1px solid rgba(59, 130, 246, 0.35);
+    font-size: 12.5px;
+    color: var(--text);
+  }
+  #selectBar.active { display: flex; }
+  #selectCountText {
+    font-weight: 600;
+    color: #93c5fd;
+    font-variant-numeric: tabular-nums;
+  }
+  #selectBar .sb-hint {
+    color: var(--muted);
+    font-size: 11.5px;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
   .avatar {
     width: 34px;
@@ -2326,6 +2432,7 @@
           <button id="renameGroupBtn" class="btn xs" type="button" title="重命名当前群聊">✎</button>
         </div>
         <div class="topbar-spacer"></div>
+        <button id="selectMsgsBtn" class="btn" type="button" title="选择并批量删除当前群聊中的消息">☑ 选择消息</button>
         <button id="resetBtn" class="btn" type="button" title="清空当前群聊历史记录">清空历史</button>
         <button id="rightPanelToggleBtn" class="btn active" type="button" title="展开/收起右侧状态与流程面板">◧ 侧栏</button>
       </div>
@@ -2355,6 +2462,14 @@
               <span class="qt-head-hint">等待锁解除后自动发送，也可取消或立即发出</span>
             </div>
             <div id="queueTrayList" class="qt-list"></div>
+          </div>
+
+          <div id="selectBar">
+            <span id="selectCountText">已选 0 条消息</span>
+            <span class="sb-hint">点击消息勾选，按住 Shift 点击可连续区间选择，按 Esc 退出</span>
+            <button id="selectAllMsgsBtn" class="btn sm" type="button">全选</button>
+            <button id="exitSelectMsgsBtn" class="btn sm" type="button">取消</button>
+            <button id="deleteSelectedMsgsBtn" class="btn sm danger" type="button" disabled>🗑 删除所选</button>
           </div>
 
           <footer id="chatFooter">
@@ -2573,7 +2688,13 @@ const renameGroupBtn = document.getElementById("renameGroupBtn");
 const chatSummary = document.getElementById("chatSummary");
 const groupChips = document.getElementById("groupChips");
 const memberToggleBtn = document.getElementById("memberToggleBtn");
+const selectMsgsBtn = document.getElementById("selectMsgsBtn");
 const resetBtn = document.getElementById("resetBtn");
+const selectBar = document.getElementById("selectBar");
+const selectCountText = document.getElementById("selectCountText");
+const selectAllMsgsBtn = document.getElementById("selectAllMsgsBtn");
+const exitSelectMsgsBtn = document.getElementById("exitSelectMsgsBtn");
+const deleteSelectedMsgsBtn = document.getElementById("deleteSelectedMsgsBtn");
 const rightPanelToggleBtn = document.getElementById("rightPanelToggleBtn");
 const chatRight = document.getElementById("chatRight");
 const memberDrawer = document.getElementById("memberDrawer");
@@ -2890,6 +3011,7 @@ window.addEventListener("beforeunload", (e) => {
 });
 
 function setTab(tab) {
+  if (tab !== "groups" && msgSelectMode) exitMsgSelectMode();
   activeTab = tab;
   navPoolBtn.classList.toggle("active", tab === "pool");
   navBotBtn.classList.toggle("active", tab === "bot");
@@ -2924,6 +3046,7 @@ async function selectGroup(gid) {
     if (!(await confirmDiscardDirtyCollab("离开"))) return;
   }
   const prev = activeGroupId;
+  if (prev !== gid && msgSelectMode) exitMsgSelectMode();
   activeGroupId = gid;
   try { localStorage.setItem(ACTIVE_GROUP_KEY, gid); } catch {}
   showMemberErr("");
@@ -3448,10 +3571,12 @@ function renderChatHeaderAndMembers(force = false) {
   const grp = getCurrentGroup();
   const hasGroup = Boolean(grp);
   renameGroupBtn.style.display = hasGroup ? "" : "none";
+  selectMsgsBtn.style.display = hasGroup ? "" : "none";
   resetBtn.style.display = hasGroup ? "" : "none";
   rightPanelToggleBtn.style.display = hasGroup ? "" : "none";
   chatFooter.style.display = hasGroup ? "" : "none";
   chatRight.classList.toggle("hidden", !hasGroup || !rightPanelOpen);
+  if (!hasGroup && msgSelectMode) exitMsgSelectMode();
 
   if (!hasGroup) {
     chatGroupTitle.textContent = "未选择群聊";
@@ -3875,7 +4000,130 @@ function renderMemberDrawer(force = false) {
   populateAddSessionOptions();
 }
 
-/* Timeline Rendering */
+/* Timeline Rendering & Message Selection */
+let msgSelectMode = false;
+const selectedMsgIds = new Set();
+let lastSelectedAnchorId = "";
+
+function getActiveGroupMessageIds() {
+  const grp = getCurrentGroup();
+  if (!grp) return [];
+  return (messagesByGroup[grp.id] || [])
+    .map((ev) => String((ev && ev.id) || ""))
+    .filter(Boolean);
+}
+
+function syncRowSelectionDom() {
+  for (const row of msgs.querySelectorAll(".row[data-msg-id]")) {
+    const mid = row.dataset.msgId || "";
+    const sel = Boolean(mid && selectedMsgIds.has(mid));
+    row.classList.toggle("selected", sel);
+    const cb = row.querySelector(".msg-check");
+    if (cb) {
+      cb.textContent = sel ? "✓" : "";
+      cb.setAttribute("aria-pressed", sel ? "true" : "false");
+    }
+  }
+}
+
+function updateSelectBar() {
+  const allIds = getActiveGroupMessageIds();
+  const validSet = new Set(allIds);
+  for (const id of [...selectedMsgIds]) {
+    if (!validSet.has(id)) selectedMsgIds.delete(id);
+  }
+  const count = selectedMsgIds.size;
+  const total = allIds.length;
+  msgs.classList.toggle("select-mode", msgSelectMode);
+  selectBar.classList.toggle("active", msgSelectMode);
+  selectMsgsBtn.classList.toggle("active", msgSelectMode);
+  selectMsgsBtn.textContent = msgSelectMode ? "✕ 退出选择" : "☑ 选择消息";
+  selectCountText.textContent = `已选 ${count} 条消息`;
+  selectAllMsgsBtn.disabled = total === 0;
+  selectAllMsgsBtn.textContent = (total > 0 && count === total) ? "取消全选" : "全选";
+  deleteSelectedMsgsBtn.disabled = count === 0;
+  deleteSelectedMsgsBtn.textContent = count > 0 ? `🗑 删除所选 (${count})` : "🗑 删除所选";
+  syncRowSelectionDom();
+}
+
+function enterMsgSelectMode(initialId = "") {
+  const grp = getCurrentGroup();
+  if (!grp) return;
+  if (!getActiveGroupMessageIds().length) {
+    uiToast("当前群聊暂无消息可选择", "info");
+    return;
+  }
+  msgSelectMode = true;
+  selectedMsgIds.clear();
+  lastSelectedAnchorId = "";
+  const init = String(initialId || "").trim();
+  if (init) {
+    selectedMsgIds.add(init);
+    lastSelectedAnchorId = init;
+  }
+  updateSelectBar();
+}
+
+function exitMsgSelectMode() {
+  msgSelectMode = false;
+  selectedMsgIds.clear();
+  lastSelectedAnchorId = "";
+  updateSelectBar();
+}
+
+function toggleMsgSelected(msgId, shiftKey = false) {
+  const id = String(msgId || "").trim();
+  if (!id) return;
+  if (shiftKey && lastSelectedAnchorId && lastSelectedAnchorId !== id) {
+    const allIds = getActiveGroupMessageIds();
+    const a = allIds.indexOf(lastSelectedAnchorId);
+    const b = allIds.indexOf(id);
+    if (a >= 0 && b >= 0) {
+      const [lo, hi] = a < b ? [a, b] : [b, a];
+      const shouldSelect = !selectedMsgIds.has(id);
+      for (let i = lo; i <= hi; i++) {
+        if (shouldSelect) selectedMsgIds.add(allIds[i]);
+        else selectedMsgIds.delete(allIds[i]);
+      }
+      lastSelectedAnchorId = id;
+      updateSelectBar();
+      return;
+    }
+  }
+  if (selectedMsgIds.has(id)) selectedMsgIds.delete(id);
+  else selectedMsgIds.add(id);
+  lastSelectedAnchorId = id;
+  updateSelectBar();
+}
+
+async function deleteMessageIdsFlow(ids) {
+  const grp = getCurrentGroup();
+  if (!grp) return;
+  const cleanIds = [...new Set((ids || []).map((x) => String(x || "").trim()).filter(Boolean))];
+  if (!cleanIds.length) return;
+  const ok = await uiConfirm({
+    title: "删除消息",
+    message: cleanIds.length === 1
+      ? "确定删除这条消息吗？关联的未引用图片/语音也会一并清理，删除后不可恢复。"
+      : `确定删除选中的 ${cleanIds.length} 条消息吗？关联的未引用图片/语音也会一并清理，删除后不可恢复。`,
+    confirmText: "确认删除",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const res = await postJson("/messages/delete", {
+      group_id: grp.id,
+      ids: cleanIds,
+      clear_media: true,
+    });
+    const n = Number(res.deleted_count || 0);
+    if (msgSelectMode) exitMsgSelectMode();
+    uiToast(n > 0 ? `已删除 ${n} 条消息` : "未找到可删除的消息", n > 0 ? "ok" : "info");
+  } catch (err) {
+    uiToast(err.message || "删除消息失败", "err");
+  }
+}
+
 function fmtTime(ts) {
   const d = ts ? new Date(ts * 1000) : new Date();
   return d.toTimeString().slice(0, 5);
@@ -3933,6 +4181,7 @@ function isRoleBusyInGroup(role, gid) {
 
 function buildMessageRow(ev, opts = {}) {
   const kind = ev.kind || "agent";
+  const msgId = String((ev && ev.id) || "");
   if (kind === "agent" && ev.who) {
     markWaitPillDone(ev.who);
   } else if (kind === "system") {
@@ -3954,6 +4203,60 @@ function buildMessageRow(ev, opts = {}) {
   }
   const row = document.createElement("div");
   row.className = "row " + kind;
+  if (msgId) {
+    row.dataset.msgId = msgId;
+    const isSel = selectedMsgIds.has(msgId);
+    if (isSel) row.classList.add("selected");
+    const checkBtn = document.createElement("button");
+    checkBtn.type = "button";
+    checkBtn.className = "msg-check";
+    checkBtn.title = "勾选此消息";
+    checkBtn.setAttribute("aria-label", "选择消息");
+    checkBtn.setAttribute("aria-pressed", isSel ? "true" : "false");
+    checkBtn.textContent = isSel ? "✓" : "";
+    checkBtn.onclick = (e) => {
+      e.stopPropagation();
+      if (!msgSelectMode) enterMsgSelectMode(msgId);
+      else toggleMsgSelected(msgId, e.shiftKey);
+    };
+    row.appendChild(checkBtn);
+    row.addEventListener("click", (e) => {
+      if (!msgSelectMode) return;
+      if (e.target && (e.target.closest("audio") || e.target.closest("video") || e.target.closest("a.media-file"))) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      toggleMsgSelected(msgId, e.shiftKey);
+    });
+  }
+
+  const makeHoverActions = () => {
+    if (!msgId) return null;
+    const acts = document.createElement("span");
+    acts.className = "msg-hover-acts";
+    const selBtn = document.createElement("button");
+    selBtn.type = "button";
+    selBtn.className = "msg-act-btn";
+    selBtn.title = "多选删除";
+    selBtn.textContent = "☑";
+    selBtn.onclick = (e) => {
+      e.stopPropagation();
+      enterMsgSelectMode(msgId);
+    };
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "msg-act-btn danger";
+    delBtn.title = "删除此消息";
+    delBtn.textContent = "🗑";
+    delBtn.onclick = (e) => {
+      e.stopPropagation();
+      deleteMessageIdsFlow([msgId]);
+    };
+    acts.appendChild(selBtn);
+    acts.appendChild(delBtn);
+    return acts;
+  };
 
   if (kind === "system") {
     const pill = document.createElement("div");
@@ -3975,6 +4278,8 @@ function buildMessageRow(ev, opts = {}) {
     span.textContent = ev.text;
     pill.appendChild(span);
     row.appendChild(pill);
+    const acts = makeHoverActions();
+    if (acts) row.appendChild(acts);
     return row;
   }
 
@@ -3987,10 +4292,12 @@ function buildMessageRow(ev, opts = {}) {
     av.textContent = (ev.who || "A").slice(0, 1).toUpperCase();
     av.title = `点击插入 @${ev.who || "Agent"}（右键更改专属颜色）`;
     av.onclick = (e) => {
+      if (msgSelectMode) return;
       e.stopPropagation();
       if (ev.who) insertMentionIntoComposer(ev.who);
     };
     av.oncontextmenu = (e) => {
+      if (msgSelectMode) return;
       e.preventDefault();
       e.stopPropagation();
       openColorPicker(ev.who || "A", av);
@@ -4009,6 +4316,7 @@ function buildMessageRow(ev, opts = {}) {
     nameEl.style.color = agentCol;
     nameEl.title = `点击插入 @${ev.who || "Agent"}`;
     nameEl.onclick = (e) => {
+      if (msgSelectMode) return;
       e.stopPropagation();
       if (ev.who) insertMentionIntoComposer(ev.who);
     };
@@ -4017,6 +4325,8 @@ function buildMessageRow(ev, opts = {}) {
   timeEl.textContent = fmtTime(ev.ts);
   meta.appendChild(nameEl);
   meta.appendChild(timeEl);
+  const acts = makeHoverActions();
+  if (acts) meta.appendChild(acts);
   wrap.appendChild(meta);
 
   if (ev.text) {
@@ -4037,7 +4347,11 @@ function buildMessageRow(ev, opts = {}) {
         img.className = "media-img";
         img.src = m.url;
         img.alt = m.name || "image";
-        img.onclick = () => { lightboxImg.src = m.url; lightbox.classList.add("open"); };
+        img.onclick = () => {
+          if (msgSelectMode) return;
+          lightboxImg.src = m.url;
+          lightbox.classList.add("open");
+        };
         mList.appendChild(img);
       } else if (m.kind === "audio") {
         const audio = document.createElement("audio");
@@ -4072,6 +4386,7 @@ function renderTimeline() {
   msgs.innerHTML = "";
   const grp = getCurrentGroup();
   if (!grp) {
+    if (msgSelectMode) exitMsgSelectMode();
     const empty = document.createElement("div");
     empty.className = "empty-state";
     const b = document.createElement("b");
@@ -4095,6 +4410,7 @@ function renderTimeline() {
 
   const list = messagesByGroup[grp.id] || [];
   if (!list.length) {
+    if (msgSelectMode) exitMsgSelectMode();
     const empty = document.createElement("div");
     empty.className = "empty-state";
     const b = document.createElement("b");
@@ -4112,6 +4428,7 @@ function renderTimeline() {
   for (const ev of list) {
     msgs.appendChild(buildMessageRow(ev, { isReplay: true }));
   }
+  if (msgSelectMode) updateSelectBar();
   msgs.scrollTop = msgs.scrollHeight;
 }
 
@@ -4124,6 +4441,7 @@ function ingestEvent(ev) {
     const emptyEl = msgs.querySelector(".empty-state");
     if (emptyEl) emptyEl.remove();
     msgs.appendChild(buildMessageRow(ev));
+    if (msgSelectMode) updateSelectBar();
     msgs.scrollTop = msgs.scrollHeight;
   }
 }
@@ -6135,8 +6453,40 @@ es.addEventListener("reset", (e) => {
     seenIds.clear();
     for (const k of Object.keys(messagesByGroup)) delete messagesByGroup[k];
   }
+  if (!gid || gid === activeGroupId) {
+    if (msgSelectMode) exitMsgSelectMode();
+  }
   if (activeTab === "groups" && (!gid || gid === activeGroupId)) {
     renderTimeline();
+  }
+});
+es.addEventListener("messages_deleted", (e) => {
+  stateEpoch++;
+  let payload = {};
+  try { payload = JSON.parse(e.data) || {}; } catch {}
+  const gid = String(payload.group_id || "");
+  const ids = Array.isArray(payload.ids) ? payload.ids.map((x) => String(x || "")) : [];
+  if (!ids.length) return;
+  const delSet = new Set(ids);
+  for (const id of delSet) {
+    seenIds.delete(id);
+    selectedMsgIds.delete(id);
+  }
+  const targetGids = gid ? [gid] : Object.keys(messagesByGroup);
+  for (const g of targetGids) {
+    if (!Array.isArray(messagesByGroup[g])) continue;
+    messagesByGroup[g] = messagesByGroup[g].filter((ev) => !ev || !delSet.has(String(ev.id || "")));
+  }
+  if (activeTab === "groups" && (!gid || gid === activeGroupId)) {
+    const remaining = messagesByGroup[activeGroupId] || [];
+    if (!remaining.length) {
+      renderTimeline();
+    } else {
+      for (const row of [...msgs.querySelectorAll(".row[data-msg-id]")]) {
+        if (delSet.has(row.dataset.msgId || "")) row.remove();
+      }
+      if (msgSelectMode) updateSelectBar();
+    }
   }
 });
 es.addEventListener("status", (e) => {
@@ -6700,6 +7050,28 @@ document.getElementById("cancelBtn").onclick = async () => {
     uiToast(err.message || "中断请求失败", "err");
   }
 };
+selectMsgsBtn.onclick = () => {
+  if (msgSelectMode) exitMsgSelectMode();
+  else enterMsgSelectMode();
+};
+selectAllMsgsBtn.onclick = () => {
+  const allIds = getActiveGroupMessageIds();
+  if (!allIds.length) return;
+  if (selectedMsgIds.size === allIds.length) {
+    selectedMsgIds.clear();
+  } else {
+    for (const id of allIds) selectedMsgIds.add(id);
+  }
+  lastSelectedAnchorId = "";
+  updateSelectBar();
+};
+exitSelectMsgsBtn.onclick = () => exitMsgSelectMode();
+deleteSelectedMsgsBtn.onclick = () => deleteMessageIdsFlow([...selectedMsgIds]);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && msgSelectMode && !lightbox.classList.contains("open") && !appModal.classList.contains("open")) {
+    exitMsgSelectMode();
+  }
+});
 resetBtn.onclick = async () => {
   const grp = getCurrentGroup();
   if (!grp) return;

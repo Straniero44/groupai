@@ -1622,6 +1622,65 @@ def main():
                     time.sleep(0.08)
                 assert any(t["prompt"].startswith("PAR-CUSTOM") for t in bots27["Alpha"]["tasks"]), bots27["Alpha"]["tasks"]
                 assert any(t["prompt"].startswith("PAR-CUSTOM") for t in bots27["Delta"]["tasks"]), bots27["Delta"]["tasks"]
+                # Suite 28: Selective message deletion (POST /messages/delete, SSE messages_deleted, orphan media cleanup, 400 validation)
+                st_bad, _ = raw27("POST", "/messages/delete", {"group_id": "g_collab", "ids": []})
+                assert st_bad == 400, st_bad
+                st_bad2, _ = raw27("POST", "/messages/delete", {"group_id": "g_collab", "ids": "not-a-list"})
+                assert st_bad2 == 400, st_bad2
+                tl_before_del = req27("GET", "/state?group_id=g_collab")["timeline"]
+                assert len(tl_before_del) >= 3, tl_before_del
+                # Listen on /events SSE for messages_deleted event
+                sse_events_28 = []
+                sse_stop_28 = threading.Event()
+                def _watch_sse_28():
+                    try:
+                        with urllib.request.urlopen(f"{b27_base}/events", timeout=5) as resp:
+                            ev_name = ""
+                            while not sse_stop_28.is_set():
+                                line = resp.readline()
+                                if not line:
+                                    break
+                                s = line.decode("utf-8", "ignore").strip()
+                                if s.startswith("event:"):
+                                    ev_name = s.split(":", 1)[1].strip()
+                                elif s.startswith("data:") and ev_name == "messages_deleted":
+                                    sse_events_28.append(json.loads(s.split(":", 1)[1].strip()))
+                                    break
+                                elif not s:
+                                    ev_name = ""
+                    except Exception:
+                        pass
+                sse_t28 = threading.Thread(target=_watch_sse_28, daemon=True)
+                sse_t28.start()
+                time.sleep(0.25)
+                del_targets = [tl_before_del[0]["id"], tl_before_del[-1]["id"]]
+                del_res = req27("POST", "/messages/delete", {"group_id": "g_collab", "ids": del_targets, "clear_media": True})
+                assert del_res.get("ok") is True and del_res.get("deleted_count") == 2, del_res
+                assert set(del_res.get("deleted_ids") or []) == set(del_targets), del_res
+                tl_after_del = req27("GET", "/state?group_id=g_collab")["timeline"]
+                assert len(tl_after_del) == len(tl_before_del) - 2, (len(tl_before_del), len(tl_after_del))
+                remaining_ids = {e["id"] for e in tl_after_del}
+                assert all(x not in remaining_ids for x in del_targets), remaining_ids
+                sse_t28.join(timeout=3.0)
+                sse_stop_28.set()
+                assert sse_events_28 and sse_events_28[0].get("group_id") == "g_collab", sse_events_28
+                assert set(sse_events_28[0].get("ids") or []) == set(del_targets), sse_events_28
+                # Also verify deleting a freshly sent media message immediately removes its orphan file from media dir!
+                tl_main_before = req("GET", "/state")["timeline"]
+                media_evs_main = [e for e in tl_main_before if e.get("media")]
+                assert media_evs_main, "expected at least one media message on main relay"
+                target_media_ev = media_evs_main[0]
+                target_media_files = [
+                    Path(test_media_td.name) / Path(m["url"]).name
+                    for m in target_media_ev["media"]
+                    if isinstance(m.get("url"), str) and m["url"].startswith("/media/")
+                ]
+                assert any(fp.is_file() for fp in target_media_files), target_media_files
+                del_main_res = req("POST", "/messages/delete", {"group_id": "default", "ids": [target_media_ev["id"]], "clear_media": True})
+                assert del_main_res.get("ok") is True and del_main_res.get("deleted_count") == 1, del_main_res
+                assert all(not fp.exists() for fp in target_media_files), f"orphan media not cleaned: {target_media_files}"
+                tl_main_after = req("GET", "/state")["timeline"]
+                assert all(e["id"] != target_media_ev["id"] for e in tl_main_after)
             finally:
                 for b in bots27.values():
                     b["stop"] = True
@@ -1631,7 +1690,7 @@ def main():
                 except Exception:
                     p27.kill()
 
-        print("ALL 27 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+        print("ALL 28 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
               "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, "
               "refresh/disconnect abort, persistent history+reset, manual /cancel, glued/raw handoff, "
               "lite state + video/mp4 mime, active-liveness watchdog + targeted cancel, "
@@ -1641,7 +1700,8 @@ def main():
               "Same-group single-@ & same-account multi-session true concurrency, "
               "Queued-request tray (auto-drain, /queue/cancel, targeted /queue/send-now), "
               "Audit Hardening (retired /relay-templates 404, Host/port Origin, HEAD /media, single-pass render & KV/fence edge cases), "
-              "Collaboration Management (Main DAG stage-barrier, Backup serial M>N, Parallel, Rules 4-9, non-member 400, takeover re-render, generic block extract)")
+              "Collaboration Management (Main DAG stage-barrier, Backup serial M>N, Parallel, Rules 4-9, non-member 400, takeover re-render, generic block extract), "
+              "Selective Message Deletion (POST /messages/delete, SSE messages_deleted, history persistence, 400 validation)")
     finally:
         for b in bots.values():
             b.stop_flag = True

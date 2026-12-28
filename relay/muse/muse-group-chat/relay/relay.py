@@ -260,9 +260,10 @@ class Room:
         self._write_history()
         return dict(cleaned)
 
-    def _prune_unreferenced_media(self):
+    def _prune_unreferenced_media(self, force_names=None):
         if not os.path.isdir(MEDIA_DIR):
             return
+        force_set = {os.path.basename(str(n)) for n in (force_names or []) if n}
         referenced = set()
         with self.lock:
             for evs in self.timelines.values():
@@ -279,11 +280,60 @@ class Room:
             if os.path.isfile(fp):
                 try:
                     # Skip freshly written in-flight media (< 60s old) from concurrent turns
-                    if now - os.path.getmtime(fp) < 60:
+                    # unless explicitly released by a user-initiated message deletion.
+                    if name not in force_set and now - os.path.getmtime(fp) < 60:
                         continue
                     os.remove(fp)
                 except Exception:
                     pass
+
+    def delete_messages(self, message_ids, group_id=None, clear_media=True):
+        if not isinstance(message_ids, list):
+            return {"ok": False, "error": "ids 必须为数组"}
+        id_set = {str(x).strip() for x in message_ids if x is not None and str(x).strip()}
+        if not id_set:
+            return {"ok": False, "error": "请选择要删除的消息"}
+        gid = str(group_id or "").strip()
+        deleted_ids = []
+        deleted_by_group = {}
+        removed_media = set()
+        with self.lock:
+            target_gids = [gid] if gid else list(self.timelines.keys())
+            for g in target_gids:
+                evs = self.timelines.get(g)
+                if not evs:
+                    continue
+                kept = []
+                g_del = []
+                for ev in evs:
+                    eid = str(ev.get("id") or "")
+                    if eid and eid in id_set:
+                        g_del.append(eid)
+                        deleted_ids.append(eid)
+                        for m in ev.get("media") or []:
+                            u = str((m or {}).get("url") or "")
+                            if u.startswith("/media/"):
+                                removed_media.add(os.path.basename(u))
+                    else:
+                        kept.append(ev)
+                if g_del:
+                    self.timelines[g] = kept
+                    deleted_by_group[g] = g_del
+                    if g == "default":
+                        self.timeline = self.timelines["default"]
+            subs = list(self.subscribers)
+        if deleted_ids:
+            self._write_history()
+            if clear_media:
+                self._prune_unreferenced_media(force_names=removed_media)
+            for q in subs:
+                for g, g_del in deleted_by_group.items():
+                    self._push_sub(q, ("messages_deleted", {"group_id": g, "ids": g_del}))
+        return {
+            "ok": True,
+            "deleted_count": len(deleted_ids),
+            "deleted_ids": deleted_ids,
+        }
 
     def clear_history(self, clear_media=True, group_id=None):
         gid = str(group_id or "").strip()
@@ -3206,6 +3256,8 @@ class Handler(BaseHTTPRequestHandler):
                             self.wfile.write(f"event: accounts\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
                         elif kind == "reset":
                             self.wfile.write(f"event: reset\ndata: {json.dumps(payload or {}, ensure_ascii=False)}\n\n".encode())
+                        elif kind == "messages_deleted":
+                            self.wfile.write(f"event: messages_deleted\ndata: {json.dumps(payload or {}, ensure_ascii=False)}\n\n".encode())
                         else:
                             self.wfile.write(f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
                     except queue.Empty:
@@ -3332,6 +3384,12 @@ class Handler(BaseHTTPRequestHandler):
             gid = str(data.get("group_id", "") or "").strip() or None
             ROOM.clear_history(clear_media=bool(data.get("clear_media", True)), group_id=gid)
             self._json({"ok": True})
+        elif u.path == "/messages/delete":
+            gid = str(data.get("group_id", "") or "").strip() or None
+            ids = data.get("ids")
+            clear_media = bool(data.get("clear_media", True))
+            res = ROOM.delete_messages(ids, group_id=gid, clear_media=clear_media)
+            self._json(res, 200 if res.get("ok") else 400)
         elif u.path == "/cancel":
             gid = str(data.get("group_id", "") or "").strip()
             cancelled = ROOM.cancel_group(gid) if gid else ROOM.cancel_all()
