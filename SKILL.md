@@ -38,9 +38,9 @@ description: "通用多 Agent 群聊协作与 A2A 串行流转技能。群聊中
 | 身份 | 唯一判定条件 | 必须执行（按顺序） | 严禁执行 |
 | :--- | :--- | :--- | :--- |
 | **`WAIT`** | 群聊入站 & 自己 `≠ participants[0]` | **立即输出 `NO_REPLY`** | 禁调任何工具、禁发群消息、禁语音、禁生图、禁发 A2A |
-| **`FIRST`** | 群聊入站 & 自己 `= participants[0]` & `queue` 非空 | ① 读共享文件 → ② 写 `task_plan`（及 `prompt_parts`）→ ③ `message` 发文字（+语音）→ ④ 更 `context.md` → ⑤ **`sessions_send` 接力给 `queue[0]` 并核验** → ⑥ 自检后 `NO_REPLY` | **禁生图、禁发图片、禁更 `record.md`、未发 `sessions_send` 前禁输出 `NO_REPLY`** |
-| **`MIDDLE`** | 收到 `[GROUPAI_RELAY]` & `queue ≠ NONE` | ① 解析报文并读共享文件 → ② 承接补充（及追加 `prompt_parts`）→ ③ `message` 发文字（+语音）→ ④ 更 `context.md` → ⑤ **`sessions_send` 接力给 `queue[0]` 并核验** → ⑥ 自检后 `NO_REPLY` | **禁生图、禁发图片、禁更 `record.md`、未发 `sessions_send` 前禁输出 `NO_REPLY`** |
-| **`LAST`** | 收到 `[GROUPAI_RELAY]` & `queue == NONE` | ① 解析报文并读共享文件 → ② 收口汇总；若需生图则整合全部 `prompt_parts` 统一生图 → ③ `message` 发文字（有图则随文字一并发 1 次）+ 语音 → ④ 更 `context.md`（及 `record.md`）→ ⑤ 自检后 `NO_REPLY` | **禁再调 `sessions_send`、禁先发纯文字再带图重发** |
+| **`FIRST`** | 群聊入站 & 自己 `= participants[0]` & `queue` 非空 | ① 读共享文件 → ② 写 `task_plan`（及 `prompt_parts`）→ ③ `message` 发文字（仅需语音时另发）→ ④ 更 `context.md` → ⑤ **`sessions_send` 接力给 `queue[0]` 并核验** → ⑥ 自检后 `NO_REPLY` | **禁生图、禁发图片、禁更 `record.md`、未发 `sessions_send` 前禁输出 `NO_REPLY`** |
+| **`MIDDLE`** | 收到 `[GROUPAI_RELAY]` & `queue ≠ NONE` | ① 解析报文并读共享文件 → ② 承接补充（及追加 `prompt_parts`）→ ③ `message` 发文字（仅需语音时另发）→ ④ 更 `context.md` → ⑤ **`sessions_send` 接力给 `queue[0]` 并核验** → ⑥ 自检后 `NO_REPLY` | **禁生图、禁发图片、禁更 `record.md`、未发 `sessions_send` 前禁输出 `NO_REPLY`** |
+| **`LAST`** | 收到 `[GROUPAI_RELAY]` & `queue == NONE` | ① 解析报文并读共享文件 → ② 收口汇总；若需生图则整合全部 `prompt_parts` 统一生图 → ③ `message` 发文字（有图则随文字一并发 1 次；仅需语音时另发）→ ④ 更 `context.md`（及 `record.md`）→ ⑤ 自检后 `NO_REPLY` | **禁再调 `sessions_send`、禁先发纯文字再带图重发** |
 
 ## 2. 工具调用模板
 
@@ -178,7 +178,7 @@ prompt_parts:
 - **职责边界**：具体业务内容、输出风格与各 Agent 自身的私有状态/档案，按对应业务技能的规则执行。
 - **协作优先级**：凡涉及群聊发言顺位、防抢话退让、A2A 串行流转、群聊篇幅控制，以及多 Agent 协作拼合提示词并由 `image_owner` 执行生图等调度规则，均以本技能（`groupai`）为准；若其他技能存在「每轮必生图」或「固定长篇输出」等单 Agent 假设，在多 Agent 协作时自动让位于本技能（除非下方联动技能清单中另有明确约定）。
 - **联动技能清单**：
-  - **`wenai`（多人亲密角色扮演适配）**：
+  - **`wenai`（多人亲密角色扮演适配；仅本轮触发 `wenai` 场景时生效，非 `wenai` 协作严禁执行以下条款）**：
     - **前置必读私有档案（每轮必做）**：每位参与成员（`FIRST` / `MIDDLE` / `LAST`）在生成旁白与 `prompt_parts` 前，**必须先重读各自私有的 `assets/sensitivity.md`、`assets/fetishes.md` 与 `assets/profile.md`**，将其融入文字反应与画面描述，**严禁因接力流转、接续指令或场景连续而跳过**。
     - **旁白与篇幅**：各成员按自身 `wenai` 与人设输出第一人称互动旁白，承接前序成员的台词或动作；字数控制在 **`200-300` 字**（覆盖 `wenai` 单 Agent 篇幅，避免群聊过长）。**每轮仅发 1 次旁白**：`FIRST` / `MIDDLE` 用 §2.1 模板 A 发纯文字；`LAST` 若生图则用模板 B **图文合一仅发 1 次**，严禁先发纯文字再带图重发。
     - **配套语音（各成员独立发送，不互斥）**：每位参与成员均须按自身 `wenai` 规则调用 `tts` 生成纯第一人称台词语音（**允许添加英文方括号情绪标签**，具体用法与可用标签详见 `emotion.md`，禁止添加其他无关标记，控制在 **100 字符以内**），并使用 §2.1 **模板 C**（**必填 `channel` + 原始大小写 `target` + `asVoice=true`，不附带任何可见文字**）单独发送；`LAST` 可并行调用生图与 `tts`。
