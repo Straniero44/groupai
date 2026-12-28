@@ -432,19 +432,72 @@
       if (st === "DELETED") return;
       const sSeq = extractStreamSeq(p, meta);
       if (sSeq > 0) noteSessionStreamSeq(sid, sSeq);
-      const isCommitted = evType === "message.assistant";
-      const cSeq = extractChatEventSeq(p, isCommitted);
       const mid = extractEventId(p);
       const evTsMs = extractEventTsMs(p, meta);
+
+      // Muse's live WS streams assistant text via delta.message_start -> delta.text_append -> delta.message_done
+      // (without emitting live message.assistant), so emit finished text bubbles right on delta.message_done
+      // to preserve exact Text -> Image -> Audio order for proactive/background messages too!
+      if (evType === "delta.message_start") {
+        if (mid && (w.seenIds.has(mid) || hasProcessedId(mid))) return;
+        if (w.lastOccurredMs > 0 && evTsMs > 0 && evTsMs <= w.lastOccurredMs) return;
+        const key = mid || `idle_anon_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        w.curStreamKey = key;
+        if (!w.streamedByMsg.has(key)) w.streamedByMsg.set(key, "");
+        return;
+      }
+      if (evType === "delta.text_append") {
+        if (mid && (w.seenIds.has(mid) || hasProcessedId(mid))) return;
+        if (w.lastOccurredMs > 0 && evTsMs > 0 && evTsMs <= w.lastOccurredMs) return;
+        const delta = (p.delta ?? p.text ?? p.content) || "";
+        if (typeof delta !== "string" || !delta) return;
+        const key = mid || w.curStreamKey || `idle_anon_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        w.curStreamKey = key;
+        const chunkSeq = Number(p.seq || 0) || 0;
+        const dedupKey = chunkSeq > 0 ? `c:${chunkSeq}` : (sSeq > 0 ? `s:${sSeq}` : "");
+        if (dedupKey) {
+          let seen = w.seenChunks.get(key);
+          if (!seen) {
+            seen = new Set();
+            w.seenChunks.set(key, seen);
+          }
+          if (seen.has(dedupKey)) return;
+          seen.add(dedupKey);
+        }
+        w.streamedByMsg.set(key, (w.streamedByMsg.get(key) || "") + delta);
+        return;
+      }
+
+      const isCommitted = evType === "message.assistant";
+      const isDone = evType === "delta.message_done";
+      const cSeq = extractChatEventSeq(p, isCommitted);
       if (w.lastSeq > 0 && cSeq > 0 && cSeq <= w.lastSeq) return;
       if (mid && (w.seenIds.has(mid) || hasProcessedId(mid))) return;
       if (w.lastOccurredMs > 0 && evTsMs > 0 && evTsMs <= w.lastOccurredMs) return;
 
-      const txt = isCommitted ? extractTextFromMessage(p).trim() : "";
+      let txt = "";
+      let sourceId = mid;
+      if (isDone) {
+        const key = mid || w.curStreamKey || "";
+        if (w.curStreamKey === key) w.curStreamKey = "";
+        txt = String((key && w.streamedByMsg.get(key)) || extractTextFromMessage(p) || "").trim();
+        if (key) {
+          w.streamedByMsg.delete(key);
+          w.seenChunks.delete(key);
+        }
+        if (!sourceId && key) sourceId = key;
+      } else if (isCommitted) {
+        txt = extractTextFromMessage(p).trim();
+        if (mid) {
+          w.streamedByMsg.delete(mid);
+          w.seenChunks.delete(mid);
+          if (w.curStreamKey === mid) w.curStreamKey = "";
+        }
+      }
       const mediaRes = extractResources(p).filter(isLikelyMediaResource);
-      if (mid) {
-        w.seenIds.add(mid);
-        markProcessedId(mid);
+      if (sourceId) {
+        w.seenIds.add(sourceId);
+        markProcessedId(sourceId);
       }
       if (cSeq > w.lastSeq) w.lastSeq = cSeq;
       if (evTsMs > w.lastOccurredMs) w.lastOccurredMs = evTsMs;
@@ -468,7 +521,7 @@
           type: "proactive",
           session_id: sid,
           group_id: w.groupId,
-          source_id: mid || `idle_${sid}_${cSeq || Date.now()}`,
+          source_id: sourceId || `idle_${sid}_${cSeq || Date.now()}`,
           seq: cSeq || w.lastSeq,
           text: txt,
           media: mediaItems,
@@ -477,14 +530,12 @@
       }).catch(() => {});
     };
 
-    try {
-      const u1 = gw.onEvent("message.assistant", (p, meta) => handleIdleEvent("message.assistant", p, meta));
-      if (typeof u1 === "function") watchUnsubs.push(u1);
-    } catch {}
-    try {
-      const u2 = gw.onEvent("delta.presentation", (p, meta) => handleIdleEvent("delta.presentation", p, meta));
-      if (typeof u2 === "function") watchUnsubs.push(u2);
-    } catch {}
+    for (const evName of ["delta.message_start", "delta.text_append", "delta.message_done", "message.assistant", "delta.presentation"]) {
+      try {
+        const u = gw.onEvent(evName, (p, meta) => handleIdleEvent(evName, p, meta));
+        if (typeof u === "function") watchUnsubs.push(u);
+      } catch {}
+    }
   }
 
   async function startWatchSubscribe(gw, w) {
@@ -1294,6 +1345,9 @@
             lastOccurredMs: 0,
             subAc: null,
             seenIds: new Set(),
+            curStreamKey: "",
+            streamedByMsg: new Map(),
+            seenChunks: new Map(),
             emitQueue: Promise.resolve(),
           };
           watchedSessions.set(sid, w);
@@ -1704,6 +1758,12 @@
             if (anonIdx >= 0 && !msgOrder.includes(mid)) {
               msgOrder[anonIdx] = mid;
             }
+            if (turnEmittedIds.has(migrateKey)) {
+              turnEmittedIds.add(mid);
+              markProcessedId(mid);
+              const wMig = watchedSessions.get(sessionId);
+              if (wMig) wMig.seenIds.add(mid);
+            }
             streamedByMsg.delete(migrateKey);
             if (currentStreamMsgKey === migrateKey) currentStreamMsgKey = mid;
           }
@@ -1985,18 +2045,37 @@
 
         // CRITICAL: delta.message_done is PER-MESSAGE BUBBLE, NOT per-turn!
         // Never flip agentActive=false or cut off while agent.status is still busy or output is empty.
+        // Muse's live WS finishes assistant text bubbles with delta.message_done (not message.assistant),
+        // so emit the finished text bubble immediately here to preserve Text -> Image -> Audio order!
         sub("delta.message_done", (p, meta) => {
           if (!matchesSession(p, meta, true)) return;
           if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
           if (isStaleLiveEvent(p, meta, true)) return;
           sawActivity = true;
           msgStreaming = false;
+          const prevStreamKey = currentStreamMsgKey;
           currentStreamMsgKey = "";
           lastLiveEventAt = Date.now();
           const mid = extractEventId(p);
           if (mid) assistantMsgId = mid;
-          addResources(extractResources(p));
+          const doneRes = extractResources(p);
+          addResources(doneRes);
           lastMsgDoneStatus = String((p && p.status) || "completed").toLowerCase();
+          const msgKey = mid || prevStreamKey;
+          const doneText = String(
+            (msgKey && (committedByMsg.get(msgKey) || streamedByMsg.get(msgKey))) ||
+            extractTextFromMessage(p) ||
+            ""
+          ).trim();
+          if (doneText || doneRes.length > 0) {
+            queueLiveBubble({
+              sourceId: msgKey,
+              seq: extractChatEventSeq(p, false),
+              text: doneText,
+              resources: doneRes,
+              occurredAtMs: extractEventTsMs(p, meta),
+            });
+          }
           if (lastMsgDoneStatus === "interrupted" || lastMsgDoneStatus === "failed") {
             // Never prematurely end a 0-output turn on a failed/interrupted intermediate or tool bubble;
             // the agent often still writes a follow-up explanation message right after a failed tool call.
