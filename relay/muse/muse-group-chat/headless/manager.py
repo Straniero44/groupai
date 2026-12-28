@@ -108,6 +108,7 @@ class MuseRpcWorker(threading.Thread):
             sid = str(ev.get("session_id") or "").strip()
             txt = str(ev.get("text") or "")
             med = ev.get("media") if isinstance(ev.get("media"), list) else []
+            opts = ev.get("options") if isinstance(ev.get("options"), list) else []
             src = str(ev.get("source_id") or "").strip()
             seq = ev.get("seq") or 0
             oms = ev.get("occurred_at_ms") or 0
@@ -116,6 +117,7 @@ class MuseRpcWorker(threading.Thread):
                     tid,
                     text=txt,
                     media=med,
+                    options=opts,
                     source_id=src,
                     seq=seq,
                     account_id=self.account_id,
@@ -132,6 +134,7 @@ class MuseRpcWorker(threading.Thread):
                 return
             txt = str(ev.get("text") or "")
             med = ev.get("media") if isinstance(ev.get("media"), list) else []
+            opts = ev.get("options") if isinstance(ev.get("options"), list) else []
             src = str(ev.get("source_id") or "").strip()
             seq = ev.get("seq") or 0
             oms = ev.get("occurred_at_ms") or 0
@@ -141,6 +144,7 @@ class MuseRpcWorker(threading.Thread):
                     gid,
                     text=txt,
                     media=med,
+                    options=opts,
                     source_id=src,
                     seq=seq,
                     account_id=self.account_id,
@@ -562,10 +566,11 @@ class MuseRpcWorker(threading.Thread):
                 self.manager._clear_pending_rename(self.account_id, session_id)
             text = str(res.get("text") or "")
             media = res.get("media") or []
+            options = res.get("options") if isinstance(res.get("options"), list) else []
             dbg = res.get("debug") if isinstance(res.get("debug"), dict) else {}
             total_media = len(media) + int(dbg.get("emittedMediaCount") or 0)
             emitted_bubbles = int(dbg.get("emittedBubbleCount") or 0)
-            self.room.deliver_reply(task_id, text=text, media=media)
+            self.room.deliver_reply(task_id, text=text, media=media, options=options)
             b_tag = f"，实时 {emitted_bubbles} 气泡" if emitted_bubbles else ""
             self._log(f"完成任务 {task_id}（{len(text)} 字，{total_media} 附件{b_tag}）")
             # Refresh sessions in background if this was a brand-new session

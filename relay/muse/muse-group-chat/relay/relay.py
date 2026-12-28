@@ -982,7 +982,22 @@ class Room:
         self._spawn_turn_thread(tid, cev, picked["text"], gid)
         return {"ok": True, "dispatched": True, "interrupted_turns": interrupted_count}
 
-    def emit(self, who, text, media=None, group_id="default", ts=None):
+    @staticmethod
+    def _clean_options(options):
+        if not isinstance(options, list):
+            return []
+        out = []
+        seen = set()
+        for item in options:
+            s = str(item or "").strip()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s[:240])
+                if len(out) >= 20:
+                    break
+        return out
+
+    def emit(self, who, text, media=None, group_id="default", ts=None, options=None):
         gid = str(group_id or "default").strip() or "default"
         kind = "user" if who == CONFIG["user"] else \
             "system" if who == "系统" else "agent"
@@ -993,6 +1008,9 @@ class Room:
         ev = {"id": uuid.uuid4().hex[:8], "group_id": gid, "who": who, "kind": kind,
               "text": text,
               "media": media or [], "ts": ts_val}
+        clean_opts = self._clean_options(options)
+        if clean_opts:
+            ev["options"] = clean_opts
         with self.lock:
             tl = self.timelines.setdefault(gid, [])
             tl.append(ev)
@@ -1606,7 +1624,7 @@ class Room:
             )
         return task
 
-    def deliver_bubble(self, task_id, text="", media=None, source_id="", seq=0,
+    def deliver_bubble(self, task_id, text="", media=None, options=None, source_id="", seq=0,
                        account_id="", session_id="", occurred_at_ms=0):
         """Emit an individual committed bubble/media in real time while a task is still running."""
         tid = str(task_id or "").strip()
@@ -1639,7 +1657,8 @@ class Room:
         else:
             visible_text = split_handoff(raw_text)[0]
         saved_media = save_media(media or []) if media else []
-        if not visible_text and not saved_media:
+        clean_opts = self._clean_options(options)
+        if not visible_text and not saved_media and not clean_opts:
             return False
         ts_sec = None
         try:
@@ -1654,10 +1673,10 @@ class Room:
                 return False
             tm_now["streamed_bubbles"] += 1
             tm_now["streamed_media"] += len(saved_media)
-        self.emit(role, visible_text, saved_media, group_id=gid, ts=ts_sec)
+        self.emit(role, visible_text, saved_media, group_id=gid, ts=ts_sec, options=clean_opts)
         return True
 
-    def deliver_proactive_message(self, role, group_id, text="", media=None, source_id="",
+    def deliver_proactive_message(self, role, group_id, text="", media=None, options=None, source_id="",
                                   seq=0, account_id="", session_id="", occurred_at_ms=0):
         """Emit an unsolicited / background / offline catch-up message from a watched Muse session."""
         canon_role = self.canonical(role)
@@ -1683,7 +1702,8 @@ class Room:
             self.advance_session_cursor(account_id, sid, seq_val, group_id=gid)
         visible_text = split_handoff(str(text or ""))[0]
         saved_media = save_media(media or []) if media else []
-        if not visible_text and not saved_media:
+        clean_opts = self._clean_options(options)
+        if not visible_text and not saved_media and not clean_opts:
             return False
         ts_sec = None
         try:
@@ -1692,10 +1712,10 @@ class Room:
                 ts_sec = int(oms // 1000)
         except (TypeError, ValueError):
             ts_sec = None
-        self.emit(canon_role, visible_text, saved_media, group_id=gid, ts=ts_sec)
+        self.emit(canon_role, visible_text, saved_media, group_id=gid, ts=ts_sec, options=clean_opts)
         return True
 
-    def deliver_reply(self, task_id, text="", media=None, error=None):
+    def deliver_reply(self, task_id, text="", media=None, error=None, options=None):
         with self.lock:
             q = self.replies.get(task_id)
             tm = self.task_meta.get(task_id)
@@ -1708,11 +1728,13 @@ class Room:
                 "error": str(error),
                 "text": text or "",
                 "media": [],
+                "options": [],
                 "streamed_bubbles": streamed_bubbles,
                 "streamed_media": streamed_media,
             })
             return True
         saved_media = save_media(media or [])
+        clean_opts = self._clean_options(options)
         with self.lock:
             q_now = self.replies.get(task_id)
             tm_now = self.task_meta.get(task_id)
@@ -1723,6 +1745,7 @@ class Room:
         q_now.put({
             "text": text or "",
             "media": saved_media,
+            "options": clean_opts,
             "streamed_bubbles": streamed_bubbles,
             "streamed_media": streamed_media,
         })
@@ -2093,12 +2116,13 @@ def _emit_reply_fallback(role, visible_text, reply, group_id):
     """Emit reply to timeline only if individual bubbles weren't already streamed live."""
     streamed = int((reply or {}).get("streamed_bubbles") or 0)
     leftover_media = (reply or {}).get("media") or []
+    opts = (reply or {}).get("options") or []
     if streamed > 0:
         if leftover_media:
             ROOM.emit(role, "", leftover_media, group_id=group_id)
         return
-    if visible_text or leftover_media:
-        ROOM.emit(role, visible_text, leftover_media, group_id=group_id)
+    if visible_text or leftover_media or opts:
+        ROOM.emit(role, visible_text, leftover_media, group_id=group_id, options=opts)
 
 
 def _assign_backup_roles(backup_nodes, candidates):

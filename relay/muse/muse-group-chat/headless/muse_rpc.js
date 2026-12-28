@@ -7,6 +7,7 @@
 
   const MEDIA_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|mp3|wav|ogg|m4a|opus|aac|flac|mp4|webm|mov)(\?|$)/i;
   const NON_MEDIA_EXT_RE = /\.(md|txt|json|jsonl|yaml|yml|toml|ini|cfg|csv|tsv|py|js|ts|jsx|tsx|html|htm|css|xml|svg|sh|bat|log|pdf|docx?|xlsx?|pptx?|zip|tar|gz)(\?|$)/i;
+  const HATCH_WIDGET_RE = /\[\[hatch_widget:([A-Za-z0-9._:-]+)\]\]/g;
   const MEDIA_CAP = 25 * 1024 * 1024;
   const HANDOFF_BLOCK_RE =
     /(?:^|\n)[ \t]*(?:```[a-zA-Z]*[ \t]*\n[ \t]*)?(?:#{1,6}[ \t]+)?(?:\*{1,3}|_{1,2})?\[\s*GROUPAI_HANDOFF\s*\](?:\*{1,3}|_{1,2})?(?=[ \t]*(?:\n|$|\*{0,2}(?:participants|queue|user_msg|task_plan|prev_turns|handoff|prompt_parts|shared_snapshot)\*{0,2}\s*[:：]))/i;
@@ -284,17 +285,36 @@
   const activeSessionCounts = new Map(); // sessionId -> active runTurn count
   const idleSubAbortMap = new Map();
   const watchedSessions = new Map(); // sessionId -> { sessionId, groupId, lastSeq, lastOccurredMs, subAc, seenIds, emitQueue }
-  const sessionHighStreamSeq = new Map(); // sessionId -> highest meta.seq seen
+  const sessionHighStreamSeq = new Map(); // sessionId -> { wsId, seq }
   const processedBubbleIds = new Set();
   const processedBubbleIdOrder = [];
   let watchGw = null;
   let watchUnsubs = [];
 
-  function noteSessionStreamSeq(sessionId, seq) {
+  function extractWsId(meta) {
+    if (!meta || typeof meta !== "object") return "";
+    return String(meta.websocketConnectionID || meta.websocket_connection_id || meta.wsId || "").trim();
+  }
+
+  function noteSessionStreamSeq(sessionId, seq, meta = null) {
     const n = Number(seq || 0) || 0;
     if (!sessionId || n <= 0) return;
-    const prev = sessionHighStreamSeq.get(sessionId) || 0;
-    if (n > prev) sessionHighStreamSeq.set(sessionId, n);
+    const wsId = extractWsId(meta);
+    const prev = sessionHighStreamSeq.get(sessionId);
+    if (!prev || (wsId && prev.wsId && prev.wsId !== wsId)) {
+      sessionHighStreamSeq.set(sessionId, { wsId, seq: n });
+      return;
+    }
+    if (n > prev.seq || (wsId && !prev.wsId)) {
+      sessionHighStreamSeq.set(sessionId, { wsId: wsId || prev.wsId, seq: Math.max(prev.seq, n) });
+    }
+  }
+
+  function getSessionStreamSeq(sessionId, expectedWsId = "") {
+    const rec = sessionHighStreamSeq.get(sessionId);
+    if (!rec) return 0;
+    if (expectedWsId && rec.wsId && rec.wsId !== expectedWsId) return 0;
+    return Number(rec.seq || 0) || 0;
   }
 
   function markProcessedId(id) {
@@ -431,7 +451,7 @@
       const st = String(p.state || "ACTIVE").toUpperCase();
       if (st === "DELETED") return;
       const sSeq = extractStreamSeq(p, meta);
-      if (sSeq > 0) noteSessionStreamSeq(sid, sSeq);
+      if (sSeq > 0) noteSessionStreamSeq(sid, sSeq, meta);
       const mid = extractEventId(p);
       const evTsMs = extractEventTsMs(p, meta);
 
@@ -473,9 +493,10 @@
       if (evType === "delta.message_start") {
         if (mid && (w.seenIds.has(mid) || hasProcessedId(mid))) return;
         if (w.lastOccurredMs > 0 && evTsMs > 0 && evTsMs <= w.lastOccurredMs) return;
-        if (w.pendingPresentations.length > 0) flushIdlePresentations();
+        if (w.pendingPresentations.length > 0 && w.activeStreamIds.size === 0) flushIdlePresentations();
         const key = mid || `idle_anon_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         w.curStreamKey = key;
+        w.activeStreamIds.add(key);
         w.msgStreaming = true;
         if (!w.streamedByMsg.has(key)) w.streamedByMsg.set(key, "");
         if (evTsMs > 0 && !w.msgStartTs.has(key)) w.msgStartTs.set(key, evTsMs);
@@ -484,10 +505,12 @@
       if (evType === "delta.text_append") {
         if (mid && (w.seenIds.has(mid) || hasProcessedId(mid))) return;
         if (w.lastOccurredMs > 0 && evTsMs > 0 && evTsMs <= w.lastOccurredMs) return;
+        indexWidgets(w.widgetMap, p);
         const delta = (p.delta ?? p.text ?? p.content) || "";
         if (typeof delta !== "string" || !delta) return;
         const key = mid || w.curStreamKey || `idle_anon_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         w.curStreamKey = key;
+        w.activeStreamIds.add(key);
         w.msgStreaming = true;
         if (evTsMs > 0 && !w.msgStartTs.has(key)) w.msgStartTs.set(key, evTsMs);
         const chunkSeq = Number(p.seq || 0) || 0;
@@ -513,13 +536,15 @@
       if (mid && (w.seenIds.has(mid) || hasProcessedId(mid))) return;
       if (w.lastOccurredMs > 0 && evTsMs > 0 && evTsMs <= w.lastOccurredMs) return;
 
+      indexWidgets(w.widgetMap, p);
       let txt = "";
       let sourceId = mid;
       let bubbleTsMs = evTsMs;
       if (isDone) {
         const key = mid || w.curStreamKey || "";
+        if (key) w.activeStreamIds.delete(key);
         if (w.curStreamKey === key) w.curStreamKey = "";
-        w.msgStreaming = false;
+        w.msgStreaming = w.activeStreamIds.size > 0;
         txt = String((key && w.streamedByMsg.get(key)) || extractTextFromMessage(p) || "").trim();
         if (key && w.msgStartTs.has(key)) {
           bubbleTsMs = w.msgStartTs.get(key);
@@ -531,7 +556,8 @@
         }
         if (!sourceId && key) sourceId = key;
       } else if (isCommitted) {
-        w.msgStreaming = false;
+        if (mid) w.activeStreamIds.delete(mid);
+        w.msgStreaming = w.activeStreamIds.size > 0;
         txt = extractTextFromMessage(p).trim();
         if (mid) {
           if (w.msgStartTs.has(mid)) {
@@ -571,11 +597,15 @@
         if (cSeq > 0) {
           emitHost({ type: "cursor", session_id: sid, group_id: w.groupId, seq: w.lastSeq });
         }
-        if (isDone || isCommitted) flushIdlePresentations();
+        if ((isDone || isCommitted) && !w.msgStreaming) flushIdlePresentations();
         return;
       }
       w.emitQueue = w.emitQueue.then(async () => {
         const curGw = findGateway() || gw;
+        if (txt && txt.includes("[[hatch_widget:")) {
+          await ensureWidgetsLoaded(curGw, sid, txt, w.widgetMap, null);
+        }
+        const resolved = resolveWidgetsInText(txt, w.widgetMap, false);
         const mediaItems = [];
         for (const res of mediaRes.slice(0, 10)) {
           try {
@@ -583,19 +613,20 @@
             if (item) mediaItems.push(item);
           } catch {}
         }
-        if (!txt && !mediaItems.length) return;
+        if (!resolved.text && !mediaItems.length && !resolved.options.length) return;
         emitHost({
           type: "proactive",
           session_id: sid,
           group_id: w.groupId,
           source_id: sourceId || `idle_${sid}_${cSeq || Date.now()}`,
           seq: cSeq || w.lastSeq,
-          text: txt,
+          text: resolved.text,
           media: mediaItems,
+          options: resolved.options,
           occurred_at_ms: bubbleTsMs,
         });
       }).catch(() => {});
-      if (isDone || isCommitted) flushIdlePresentations();
+      if ((isDone || isCommitted) && !w.msgStreaming) flushIdlePresentations();
     };
 
     for (const evName of ["delta.message_start", "delta.text_append", "delta.message_done", "message.assistant", "delta.presentation"]) {
@@ -621,7 +652,7 @@
     const subAc = new AbortController();
     w.subAc = subAc;
     const afterChatSeq = w.lastSeq || 0;
-    const afterStreamSeq = Math.max(afterChatSeq, sessionHighStreamSeq.get(w.sessionId) || 0);
+    const afterStreamSeq = afterChatSeq;
     try {
       await Promise.race([
         gw.sendRequest(
@@ -680,6 +711,7 @@
       return { caughtUp: 0, cursor: w.lastSeq };
     }
     let caughtUp = 0;
+    let hasUnreadyEvent = false;
     const prevCursor = w.lastSeq;
     for (const ev of evs) {
       if ((activeSessionCounts.get(w.sessionId) || 0) > 0) break;
@@ -696,11 +728,19 @@
         Boolean(ev.payload && ev.payload.data && (ev.payload.data.audio || ev.payload.data.images || ev.payload.data.image || ev.payload.data.video));
       const isAssistant = evName.includes("assistant") || Boolean(ev.author && ev.author.kind === "own_agent");
       if (!isPres && !isAssistant) continue;
+      // NEVER capture a mid-stream assistant message from chat.history (display_text_ready: false)
+      // or one actively streaming on the live WS — wait until it completes!
+      if (isAssistant && (!isEventTextReady(ev) || (mid && w.activeStreamIds && w.activeStreamIds.has(mid)))) {
+        hasUnreadyEvent = true;
+        continue;
+      }
       if (mid) {
         w.seenIds.add(mid);
         markProcessedId(mid);
       }
+      indexWidgets(w.widgetMap, ev);
       const txt = isAssistant ? extractTextFromMessage(ev).trim() : "";
+      const resolved = resolveWidgetsInText(txt, w.widgetMap, false);
       const mediaRes = extractResources(ev).filter(isLikelyMediaResource);
       const tsMs = extractEventTsMs(ev);
       const mediaItems = [];
@@ -712,7 +752,7 @@
       }
       if (sq > w.lastSeq) w.lastSeq = sq;
       if (tsMs > w.lastOccurredMs) w.lastOccurredMs = tsMs;
-      if (txt || mediaItems.length > 0) {
+      if (resolved.text || mediaItems.length > 0 || resolved.options.length > 0) {
         caughtUp++;
         emitHost({
           type: "proactive",
@@ -720,14 +760,15 @@
           group_id: w.groupId,
           source_id: mid || `hist_${w.sessionId}_${sq}`,
           seq: sq,
-          text: txt,
+          text: resolved.text,
           media: mediaItems,
+          options: resolved.options,
           occurred_at_ms: tsMs,
           catchup: true,
         });
       }
     }
-    if (maxSeq > w.lastSeq) {
+    if (!hasUnreadyEvent && maxSeq > w.lastSeq) {
       w.lastSeq = maxSeq;
       emitHost({ type: "cursor", session_id: w.sessionId, group_id: w.groupId, seq: w.lastSeq });
     }
@@ -975,6 +1016,122 @@
       fr.onerror = () => reject(fr.error || new Error("FileReader failed"));
       fr.readAsDataURL(blob);
     });
+  }
+
+  function extractWidgets(obj) {
+    if (!obj || typeof obj !== "object") return [];
+    const rawLists = [];
+    if (Array.isArray(obj.widgets)) rawLists.push(obj.widgets);
+    if (obj.payload && typeof obj.payload === "object" && Array.isArray(obj.payload.widgets)) {
+      rawLists.push(obj.payload.widgets);
+    }
+    const out = [];
+    for (const list of rawLists) {
+      for (const w of list) {
+        if (!w || typeof w !== "object") continue;
+        const wid = String(w.widget_id || w.widgetId || w.id || "").trim();
+        if (!wid) continue;
+        const kind = String(w.kind || w.type || "").trim().toLowerCase();
+        const data = (w.data && typeof w.data === "object") ? w.data : {};
+        const opts = [];
+        if (Array.isArray(data.options)) {
+          for (const o of data.options) {
+            if (typeof o === "string" && o.trim()) {
+              opts.push(o.trim());
+            } else if (o && typeof o === "object") {
+              const lbl = String(o.label || o.text || o.title || o.value || "").trim();
+              if (lbl) opts.push(lbl);
+            }
+          }
+        }
+        out.push({
+          widget_id: wid,
+          kind,
+          options: opts,
+          fallback_text: String(w.fallback_text || w.fallbackText || "").trim(),
+          display_text: String(w.display_text || w.displayText || "").trim(),
+        });
+      }
+    }
+    return out;
+  }
+
+  function indexWidgets(widgetMap, obj) {
+    if (!widgetMap) return;
+    for (const w of extractWidgets(obj)) {
+      widgetMap.set(w.widget_id, w);
+    }
+  }
+
+  function findMissingWidgetIds(rawText, widgetMap) {
+    const s = String(rawText || "");
+    if (!s.includes("[[hatch_widget:")) return [];
+    const missing = [];
+    HATCH_WIDGET_RE.lastIndex = 0;
+    let m;
+    while ((m = HATCH_WIDGET_RE.exec(s)) !== null) {
+      const wid = String(m[1] || "").trim();
+      if (wid && (!widgetMap || !widgetMap.has(wid)) && !missing.includes(wid)) {
+        missing.push(wid);
+      }
+    }
+    return missing;
+  }
+
+  async function ensureWidgetsLoaded(gw, sessionId, rawText, widgetMap, signal = null) {
+    const missing = findMissingWidgetIds(rawText, widgetMap);
+    if (!missing.length || !gw || !gw.isReady || !sessionId) return;
+    try {
+      const hist = await withTimeout(
+        gw.sendRequest("chat.history", { limit: 10, session_id: sessionId }),
+        5000,
+        signal
+      );
+      for (const ev of extractHistoryEvents(hist)) {
+        indexWidgets(widgetMap, ev);
+      }
+    } catch {}
+  }
+
+  function resolveWidgetsInText(rawText, widgetMap, inlineOptions = false) {
+    const s = String(rawText || "");
+    if (!s.includes("[[hatch_widget:")) {
+      return { text: s.trim(), options: [] };
+    }
+    const options = [];
+    const seenOpt = new Set();
+    const replaced = s.replace(HATCH_WIDGET_RE, (_, rawId) => {
+      const wid = String(rawId || "").trim();
+      const w = widgetMap ? widgetMap.get(wid) : null;
+      if (!w) return "";
+      if (w.options && w.options.length > 0) {
+        for (const opt of w.options) {
+          if (!seenOpt.has(opt)) {
+            seenOpt.add(opt);
+            options.push(opt);
+          }
+        }
+        if (inlineOptions) {
+          return w.fallback_text || w.options.map((o) => `- ${o}`).join("\n");
+        }
+        return "";
+      }
+      return w.fallback_text || w.display_text || "";
+    });
+    const cleaned = replaced
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    return { text: cleaned, options };
+  }
+
+  function isEventTextReady(ev) {
+    if (!ev || typeof ev !== "object") return true;
+    if (ev.display_text_ready === false) return false;
+    if (ev.payload && typeof ev.payload === "object" && ev.payload.display_text_ready === false) return false;
+    const st = String(ev.status || (ev.payload && ev.payload.status) || "").trim().toLowerCase();
+    if (st === "streaming" || st === "in_progress" || st === "running" || st === "pending") return false;
+    return true;
   }
 
   function extractTextFromMessage(msg) {
@@ -1360,7 +1517,7 @@
           }
         }
       } catch {}
-      const afterStreamSeq = Math.max(afterChatSeq, sessionHighStreamSeq.get(sessionId) || 0);
+      const afterStreamSeq = afterChatSeq;
       try {
         await Promise.race([
           gw.sendRequest(
@@ -1418,10 +1575,12 @@
             subAc: null,
             seenIds: new Set(),
             curStreamKey: "",
+            activeStreamIds: new Set(),
             msgStreaming: false,
             msgStartTs: new Map(),
             streamedByMsg: new Map(),
             seenChunks: new Map(),
+            widgetMap: new Map(),
             pendingPresentations: [],
             presFlushTimer: null,
             emitQueue: Promise.resolve(),
@@ -1617,10 +1776,13 @@
         watchedEntry.subAc = null;
       }
 
-      // Snapshot latest chat_event_seq, stream_seq, occurred_at_ms, event IDs, AND existing media resource keys
-      // before sending so neither chat.subscribe replay nor chat.history scans can EVER leak previous-turn media or text.
+      // Snapshot latest chat_event_seq, stream_seq (scoped to websocketConnectionID!), occurred_at_ms, event IDs,
+      // AND existing media resource keys before sending so neither chat.subscribe replay nor chat.history scans
+      // can leak previous-turn media, while a WS reconnect (meta.seq rollback) NEVER drops live events!
       let beforeMaxChatSeq = 0;
-      let beforeMaxStreamSeq = sessionHighStreamSeq.get(sessionId) || 0;
+      const prevStreamRec = sessionHighStreamSeq.get(sessionId);
+      let beforeMaxStreamSeq = prevStreamRec ? (Number(prevStreamRec.seq || 0) || 0) : 0;
+      let baselineWsId = prevStreamRec ? String(prevStreamRec.wsId || "") : "";
       let beforeMaxOccurredMs = 0;
       let latestSeenChatSeq = 0;
       let lastTurnOccurredMs = 0;
@@ -1629,15 +1791,31 @@
       const beforeEventIds = new Set();
       const beforeResourceKeys = new Set();
 
+      const syncWsEpoch = (meta) => {
+        const wsId = extractWsId(meta);
+        if (!wsId) return "";
+        if (baselineWsId && wsId !== baselineWsId) {
+          // WebSocket reconnected to a new connection ID whose meta.seq counter may be lower than the old WS!
+          baselineWsId = wsId;
+          beforeMaxStreamSeq = 0;
+        } else if (!baselineWsId) {
+          baselineWsId = wsId;
+        }
+        return wsId;
+      };
+
       const recordBaselineEvent = (ev, meta = null, isHistoryOrCommitted = true, recordOccurredTs = true) => {
         if (!ev || typeof ev !== "object") return;
         const cSeq = extractChatEventSeq(ev, isHistoryOrCommitted);
         if (cSeq > beforeMaxChatSeq) beforeMaxChatSeq = cSeq;
         if (cSeq > latestSeenChatSeq) latestSeenChatSeq = cSeq;
+        const wsId = syncWsEpoch(meta);
         const sSeq = extractStreamSeq(ev, meta);
         if (sSeq > 0) {
-          noteSessionStreamSeq(sessionId, sSeq);
-          if (sSeq > beforeMaxStreamSeq) beforeMaxStreamSeq = sSeq;
+          noteSessionStreamSeq(sessionId, sSeq, meta);
+          if (!wsId || !baselineWsId || wsId === baselineWsId) {
+            if (sSeq > beforeMaxStreamSeq) beforeMaxStreamSeq = sSeq;
+          }
         }
         if (recordOccurredTs) {
           const tsMs = extractEventTsMs(ev, meta);
@@ -1678,6 +1856,8 @@
       const committedByMsg = new Map();
       const turnEmittedIds = new Set();
       const turnEmittedMediaKeys = new Set();
+      const turnWidgets = new Map();
+      const activeStreamIds = new Set();
       const pendingPresentations = [];
       let bubbleQueue = Promise.resolve();
       let emittedBubbleCount = 0;
@@ -1731,6 +1911,10 @@
         bubbleQueue = bubbleQueue.then(async () => {
           if (cancelled) return;
           const curGw = findGateway() || gw;
+          if (cleanText && cleanText.includes("[[hatch_widget:")) {
+            await ensureWidgetsLoaded(curGw, sessionId, cleanText, turnWidgets, ac.signal);
+          }
+          const resolved = resolveWidgetsInText(cleanText, turnWidgets, false);
           const fetchedMedia = [];
           if (freshRes.length > 0) {
             emitProgress("capturing_media", true, false);
@@ -1742,7 +1926,7 @@
               } catch {}
             }
           }
-          if (cancelled || (!cleanText && !fetchedMedia.length)) return;
+          if (cancelled || (!resolved.text && !fetchedMedia.length && !resolved.options.length)) return;
           emittedBubbleCount++;
           emittedMediaCount += fetchedMedia.length;
           emitHost({
@@ -1751,8 +1935,9 @@
             session_id: sessionId,
             source_id: finalSrc,
             seq: seqVal,
-            text: cleanText,
+            text: resolved.text,
             media: fetchedMedia,
+            options: resolved.options,
             occurred_at_ms: oms,
           });
         }).catch(() => {});
@@ -1770,8 +1955,9 @@
       };
 
       const isStaleLiveEvent = (ev, meta, isDelta = true) => {
+        const wsId = syncWsEpoch(meta);
         const sSeq = extractStreamSeq(ev, meta);
-        if (sSeq > 0) noteSessionStreamSeq(sessionId, sSeq);
+        if (sSeq > 0) noteSessionStreamSeq(sessionId, sSeq, meta);
         const cSeq = extractChatEventSeq(ev, !isDelta);
         if (cSeq > latestSeenChatSeq) latestSeenChatSeq = cSeq;
         if (beforeMaxChatSeq > 0 && cSeq > 0 && cSeq <= beforeMaxChatSeq) {
@@ -1783,11 +1969,21 @@
           staleEventsDropped++;
           return true;
         }
-        if (beforeMaxStreamSeq > 0 && sSeq > 0 && sSeq <= beforeMaxStreamSeq) {
+        const evTsMs = extractEventTsMs(ev, meta);
+        const clearlyFreshByTs =
+          evTsMs > 0 &&
+          evTsMs >= turnStartedAtMs - 5000 &&
+          (beforeMaxOccurredMs === 0 || evTsMs > beforeMaxOccurredMs);
+        if (
+          !clearlyFreshByTs &&
+          beforeMaxStreamSeq > 0 &&
+          sSeq > 0 &&
+          sSeq <= beforeMaxStreamSeq &&
+          (!wsId || !baselineWsId || wsId === baselineWsId)
+        ) {
           staleEventsDropped++;
           return true;
         }
-        const evTsMs = extractEventTsMs(ev, meta);
         if (evTsMs > 0) {
           if (beforeMaxOccurredMs > 0 && evTsMs <= beforeMaxOccurredMs) {
             staleEventsDropped++;
@@ -2051,22 +2247,24 @@
           if (!matchesSession(p, meta, true)) return;
           if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
           if (isStaleLiveEvent(p, meta, true)) return;
-          if (pendingPresentations.length > 0) flushPendingPresentations();
+          if (pendingPresentations.length > 0 && activeStreamIds.size === 0) flushPendingPresentations();
           sawActivity = true;
-          msgStreaming = true;
           lastLiveEventAt = Date.now();
           const mid = extractEventId(p);
           const evTsMs = extractEventTsMs(p, meta);
           if (mid) {
             assistantMsgId = mid;
             currentStreamMsgKey = mid;
+            activeStreamIds.add(mid);
             ensureMsgKey(mid);
             if (evTsMs > 0 && !msgStartTs.has(mid)) msgStartTs.set(mid, evTsMs);
           } else {
             currentStreamMsgKey = `anon_${++syntheticMsgSeq}`;
+            activeStreamIds.add(currentStreamMsgKey);
             msgOrder.push(currentStreamMsgKey);
             if (evTsMs > 0) msgStartTs.set(currentStreamMsgKey, evTsMs);
           }
+          msgStreaming = activeStreamIds.size > 0;
           cancelFinishTimer();
           lastMsgDoneStatus = "";
           emitProgress("generating", true, true);
@@ -2076,8 +2274,8 @@
           if (!matchesSession(p, meta, true)) return;
           if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
           if (isStaleLiveEvent(p, meta, true)) return;
+          indexWidgets(turnWidgets, p);
           sawActivity = true;
-          msgStreaming = true;
           lastLiveEventAt = Date.now();
           const mid = extractEventId(p);
           if (mid) assistantMsgId = mid;
@@ -2087,6 +2285,8 @@
             const chunkSeq = Number((p && p.seq) || 0) || 0;
             const sSeq = extractStreamSeq(p, meta);
             appendStreamed(mid, delta, chunkSeq, sSeq);
+            if (currentStreamMsgKey) activeStreamIds.add(currentStreamMsgKey);
+            msgStreaming = activeStreamIds.size > 0;
             const evTsMs = extractEventTsMs(p, meta);
             if (evTsMs > 0 && currentStreamMsgKey && !msgStartTs.has(currentStreamMsgKey)) {
               msgStartTs.set(currentStreamMsgKey, evTsMs);
@@ -2162,17 +2362,18 @@
           if (!matchesSession(p, meta, true)) return;
           if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
           if (isStaleLiveEvent(p, meta, true)) return;
+          indexWidgets(turnWidgets, p);
           sawActivity = true;
-          msgStreaming = false;
-          const prevStreamKey = currentStreamMsgKey;
-          currentStreamMsgKey = "";
           lastLiveEventAt = Date.now();
           const mid = extractEventId(p);
           if (mid) assistantMsgId = mid;
+          const msgKey = mid || currentStreamMsgKey;
+          if (msgKey) activeStreamIds.delete(msgKey);
+          if (currentStreamMsgKey === msgKey) currentStreamMsgKey = "";
+          msgStreaming = activeStreamIds.size > 0;
           const doneRes = extractResources(p);
           addResources(doneRes);
           lastMsgDoneStatus = String((p && p.status) || "completed").toLowerCase();
-          const msgKey = mid || prevStreamKey;
           const doneText = String(
             (msgKey && (committedByMsg.get(msgKey) || streamedByMsg.get(msgKey))) ||
             extractTextFromMessage(p) ||
@@ -2188,7 +2389,7 @@
               occurredAtMs: startTs,
             });
           }
-          flushPendingPresentations();
+          if (!msgStreaming) flushPendingPresentations();
           if (lastMsgDoneStatus === "interrupted" || lastMsgDoneStatus === "failed") {
             // Never prematurely end a 0-output turn on a failed/interrupted intermediate or tool bubble;
             // the agent often still writes a follow-up explanation message right after a failed tool call.
@@ -2211,11 +2412,15 @@
           const st = String((p && p.state) || "ACTIVE").toUpperCase();
           if (st === "DELETED") return;
           if (isStaleLiveEvent(p, meta, false)) return;
+          indexWidgets(turnWidgets, p);
           sawActivity = true;
-          msgStreaming = false;
           lastLiveEventAt = Date.now();
           const mid = extractEventId(p);
           if (mid) assistantMsgId = mid;
+          if (!isEventTextReady(p)) return;
+          if (mid) activeStreamIds.delete(mid);
+          if (mid && currentStreamMsgKey === mid) currentStreamMsgKey = "";
+          msgStreaming = activeStreamIds.size > 0;
           const txt = extractTextFromMessage(p);
           if (txt) setCommitted(mid, txt);
           const msgRes = extractResources(p);
@@ -2230,7 +2435,7 @@
               occurredAtMs: extractEventTsMs(p, meta) || (mid && msgStartTs.get(mid)) || 0,
             });
           }
-          flushPendingPresentations();
+          if (!msgStreaming) flushPendingPresentations();
           emitProgress(isTurnBusy() ? "generating" : "streaming", isTurnBusy(), true);
           maybeScheduleMessageFallback();
         });
@@ -2240,13 +2445,20 @@
         // "needs_approval" pauses the turn while waiting on user approval (must NOT prematurely finish!).
         sub("agent.status", (p, meta) => {
           if (!matchesAgentStatus(p, meta)) return;
+          const wsId = syncWsEpoch(meta);
           const sSeq = extractStreamSeq(p, meta);
-          if (sSeq > 0) noteSessionStreamSeq(sessionId, sSeq);
+          if (sSeq > 0) noteSessionStreamSeq(sessionId, sSeq, meta);
           if (!streamSent) {
-            if (sSeq > beforeMaxStreamSeq) beforeMaxStreamSeq = sSeq;
+            if ((!wsId || !baselineWsId || wsId === baselineWsId) && sSeq > beforeMaxStreamSeq) {
+              beforeMaxStreamSeq = sSeq;
+            }
             return;
           }
-          if (beforeMaxStreamSeq > 0 && sSeq > 0 && sSeq <= beforeMaxStreamSeq) return;
+          const evTsMs = extractEventTsMs(p, meta);
+          const freshTs = evTsMs > 0 && evTsMs >= turnStartedAtMs - 5000;
+          if (!freshTs && beforeMaxStreamSeq > 0 && sSeq > 0 && sSeq <= beforeMaxStreamSeq && (!wsId || !baselineWsId || wsId === baselineWsId)) {
+            return;
+          }
           sawAgentStatus = true;
           const inner = (p.payload && typeof p.payload === "object") ? p.payload : null;
           const rawCode = ("activity_code" in p)
@@ -2291,13 +2503,20 @@
         });
 
         sub("task.status", (p, meta) => {
+          const wsId = syncWsEpoch(meta);
           const sSeq = extractStreamSeq(p, meta);
-          if (sSeq > 0) noteSessionStreamSeq(sessionId, sSeq);
+          if (sSeq > 0) noteSessionStreamSeq(sessionId, sSeq, meta);
           if (!streamSent) {
-            if (sSeq > beforeMaxStreamSeq) beforeMaxStreamSeq = sSeq;
+            if ((!wsId || !baselineWsId || wsId === baselineWsId) && sSeq > beforeMaxStreamSeq) {
+              beforeMaxStreamSeq = sSeq;
+            }
             return;
           }
-          if (beforeMaxStreamSeq > 0 && sSeq > 0 && sSeq <= beforeMaxStreamSeq) return;
+          const evTsMs = extractEventTsMs(p, meta);
+          const freshTs = evTsMs > 0 && evTsMs >= turnStartedAtMs - 5000;
+          if (!freshTs && beforeMaxStreamSeq > 0 && sSeq > 0 && sSeq <= beforeMaxStreamSeq && (!wsId || !baselineWsId || wsId === baselineWsId)) {
+            return;
+          }
           const inner = (p && p.payload && typeof p.payload === "object") ? p.payload : null;
           const tid = String((p && p.task_id) || (inner && inner.task_id) || "").trim();
           // Always ignore subagent / tool sub-task status events when rootTaskId is known and differs
@@ -2361,7 +2580,7 @@
         });
       };
 
-      const scanHistorySnapshot = (hist) => {
+      const scanHistorySnapshot = (hist, isFinal = false) => {
         if (hist && typeof hist === "object") {
           const rev = Number(hist.transcript_revision || hist.latest_seq || hist.last_seq || hist.max_seq || 0) || 0;
           if (rev > latestSeenChatSeq) latestSeenChatSeq = rev;
@@ -2448,17 +2667,28 @@
               foundNewPresentation = true;
             }
             if (pRes.length > 0) {
-              queueLiveBubble({
+              const presItem = {
                 sourceId: mid || `hist_pres_${sq}`,
                 seq: sq,
                 text: "",
                 resources: pRes,
                 occurredAtMs: tsMs,
-              });
+              };
+              if (!isFinal && msgStreaming) {
+                pendingPresentations.push(presItem);
+              } else {
+                queueLiveBubble(presItem);
+              }
             }
           } else if (evName.includes("assistant") || (ev.author && ev.author.kind === "own_agent")) {
-            const ht = extractTextFromMessage(ev).trim();
+            indexWidgets(turnWidgets, ev);
             const key = mid || `hist_seq_${sq || msgOrder.length}`;
+            // CRITICAL: NEVER capture a mid-stream message (display_text_ready: false or currently in activeStreamIds)
+            // during an in-flight reconcileFromHistory poll, otherwise partial 1-char text ("嗯") locks turnEmittedIds!
+            if (!isEventTextReady(ev) || (!isFinal && activeStreamIds.has(key))) {
+              continue;
+            }
+            const ht = extractTextFromMessage(ev).trim();
             if (ht) {
               const prevCommitted = (committedByMsg.get(key) || "").trim();
               setCommitted(key, ht);
@@ -2489,7 +2719,9 @@
         try { subAc.abort(); } catch {}
         subAc = new AbortController();
         const afterChatSeq = useLatestSeq ? Math.max(beforeMaxChatSeq, latestSeenChatSeq) : beforeMaxChatSeq;
-        const afterStreamSeq = Math.max(afterChatSeq, beforeMaxStreamSeq, sessionHighStreamSeq.get(sessionId) || 0);
+        // Use chat_event_seq (transcript_revision) as after_stream_seq instead of a potentially stale
+        // meta.seq from an older websocketConnectionID whose counter may be higher than the reconnected WS!
+        const afterStreamSeq = afterChatSeq;
         try {
           const subAck = await Promise.race([
             targetGw.sendRequest(
@@ -2685,7 +2917,7 @@
           12000,
           ac.signal
         );
-        scanHistorySnapshot(hist);
+        scanHistorySnapshot(hist, true);
       } catch {}
 
       if (pendingTitle && !cancelled) {
@@ -2718,7 +2950,13 @@
         return { cancelled: true, text: "", media: [] };
       }
 
-      const finalText = getCombinedText().trim();
+      const rawFinalText = getCombinedText().trim();
+      if (rawFinalText && rawFinalText.includes("[[hatch_widget:")) {
+        await ensureWidgetsLoaded(gw, sessionId, rawFinalText, turnWidgets, ac.signal);
+      }
+      const finalResolved = resolveWidgetsInText(rawFinalText, turnWidgets, false);
+      const finalText = finalResolved.text;
+      const finalOptions = finalResolved.options;
       const mediaResources = [...resourceMap.values()].filter((r) => {
         if (!isLikelyMediaResource(r)) return false;
         const ck = canonicalResourceKey(r);
@@ -2748,7 +2986,7 @@
 
       const finalStatus = taskTerminalStatus || lastMsgDoneStatus || (reconciledByHistory ? "reconciled" : "completed");
       const debugInfo = {
-        ver: "rpc-2.0.0",
+        ver: "rpc-2.1.0",
         sessionId,
         rootAgentId,
         assistantMsgId,
@@ -2756,6 +2994,7 @@
         emittedBubbleCount,
         emittedMediaCount,
         baselineResources: beforeResourceKeys.size,
+        baselineWsId,
         beforeMaxChatSeq,
         beforeMaxStreamSeq,
         beforeMaxOccurredMs,
@@ -2787,6 +3026,7 @@
         status: finalStatus,
         text: finalText,
         media: mediaItems,
+        options: finalOptions,
         debug: debugInfo,
       };
       } finally {

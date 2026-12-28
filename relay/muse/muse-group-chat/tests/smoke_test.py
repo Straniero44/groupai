@@ -1714,7 +1714,7 @@ def main():
                     # Stream 2 visible bubbles + 1 pure handoff bubble + 1 duplicate source_id
                     assert r29.deliver_bubble(tid29, text="第一条实时气泡", source_id="m1", seq=101, account_id="acc29", session_id="sess-29") is True
                     assert r29.deliver_bubble(tid29, text="第一条实时气泡", source_id="m1", seq=101, account_id="acc29", session_id="sess-29") is False
-                    assert r29.deliver_bubble(tid29, text="第二条实时气泡", source_id="m2", seq=102, account_id="acc29", session_id="sess-29") is True
+                    assert r29.deliver_bubble(tid29, text="第二条实时气泡", options=["选项A", "选项B"], source_id="m2", seq=102, account_id="acc29", session_id="sess-29") is True
                     assert r29.deliver_bubble(tid29, text="[GROUPAI_HANDOFF]\nparticipants: Alpha, Beta\nqueue: NONE\nhandoff: ok", source_id="m3", seq=103, account_id="acc29", session_id="sess-29") is False
                     # Complete turn with combined text
                     assert r29.deliver_reply(tid29, text="第一条实时气泡\n\n第二条实时气泡\n\n[GROUPAI_HANDOFF]\nparticipants: Alpha, Beta\nqueue: NONE\nhandoff: ok", media=[]) is True
@@ -1723,6 +1723,7 @@ def main():
                     assert res29["streamed_bubbles"] == 2, res29
                     assert len(r29.timelines["g29"]) == 2, r29.timelines["g29"]
                     assert [e["text"] for e in r29.timelines["g29"]] == ["第一条实时气泡", "第二条实时气泡"]
+                    assert r29.timelines["g29"][1].get("options") == ["选项A", "选项B"], r29.timelines["g29"][1]
                     assert r29.get_session_cursor("acc29", "sess-29") == 103
                     # 2. Proactive background message after turn completes + dedup
                     assert r29.deliver_proactive_message(

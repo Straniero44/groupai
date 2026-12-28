@@ -1150,6 +1150,35 @@
   .media-file { color: #93c5fd; font-size: 13px; text-decoration: none; }
   .media-file:hover { text-decoration: underline; }
 
+  .msg-options {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    margin-top: 6px;
+    max-width: 100%;
+  }
+  .msg-opt-btn {
+    border: 1px dashed rgba(148, 163, 184, 0.45);
+    background: rgba(255, 255, 255, 0.035);
+    color: #dbeafe;
+    font-size: 13px;
+    line-height: 1.45;
+    padding: 7px 12px;
+    border-radius: 10px;
+    cursor: pointer;
+    text-align: left;
+    transition: background .12s, border-color .12s, color .12s, transform .08s;
+    max-width: 100%;
+    word-break: break-word;
+  }
+  .msg-opt-btn:hover {
+    background: rgba(59, 130, 246, 0.14);
+    border-color: rgba(96, 165, 250, 0.72);
+    color: #fff;
+  }
+  .msg-opt-btn:active { transform: translateY(1px); }
+
   /* Live Status Bar */
   #liveBar {
     display: none;
@@ -4376,6 +4405,33 @@ function buildMessageRow(ev, opts = {}) {
       }
     }
     wrap.appendChild(mList);
+  }
+
+  if (Array.isArray(ev.options) && ev.options.length) {
+    const oList = document.createElement("div");
+    oList.className = "msg-options";
+    for (const optText of ev.options) {
+      const label = String(optText || "").trim();
+      if (!label) continue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "msg-opt-btn";
+      btn.textContent = label;
+      btn.title = ev.who
+        ? `点击填入「@${ev.who} ${label}」（按住 Shift 点击直接发送）`
+        : "点击填入输入框（按住 Shift 点击直接发送）";
+      btn.onclick = (e) => {
+        if (msgSelectMode) return;
+        e.stopPropagation();
+        const filled = ev.who && kind === "agent" ? `@${ev.who} ${label}` : label;
+        text.value = filled;
+        text.focus();
+        text.selectionStart = text.selectionEnd = text.value.length;
+        if (e.shiftKey) send();
+      };
+      oList.appendChild(btn);
+    }
+    if (oList.childElementCount > 0) wrap.appendChild(oList);
   }
   row.appendChild(wrap);
   return row;
