@@ -282,6 +282,13 @@
   let cachedGw = null;
   const activeTurns = new Map(); // turnKey (taskId || sessionId) -> { taskId, sessionId, cancel }
   const idleSubAbortMap = new Map();
+  const sessionHighStreamSeq = new Map(); // sessionId -> highest meta.seq seen
+  function noteSessionStreamSeq(sessionId, seq) {
+    const n = Number(seq || 0) || 0;
+    if (!sessionId || n <= 0) return;
+    const prev = sessionHighStreamSeq.get(sessionId) || 0;
+    if (n > prev) sessionHighStreamSeq.set(sessionId, n);
+  }
   const ACTIVE_AGENT_CODES = new Set([
     "responding",
     "composing",
@@ -893,13 +900,29 @@
       }
       const subAc = new AbortController();
       idleSubAbortMap.set(sessionId, subAc);
+      let afterChatSeq = 0;
+      try {
+        const h = await withTimeout(
+          gw.sendRequest("chat.history", { limit: 1, session_id: sessionId }),
+          3000,
+          subAc.signal
+        );
+        if (h && typeof h === "object") {
+          afterChatSeq = Number(h.transcript_revision || h.latest_seq || h.last_seq || h.max_seq || 0) || 0;
+          for (const m of extractHistoryEvents(h)) {
+            const sq = Number((m && (m.chat_event_seq || m.seq || m.event_seq)) || 0) || 0;
+            if (sq > afterChatSeq) afterChatSeq = sq;
+          }
+        }
+      } catch {}
+      const afterStreamSeq = Math.max(afterChatSeq, sessionHighStreamSeq.get(sessionId) || 0);
       try {
         await Promise.race([
           gw.sendRequest(
             "chat.subscribe",
             {
-              after_stream_seq: 0,
-              after_chat_event_seq: 0,
+              after_stream_seq: afterStreamSeq,
+              after_chat_event_seq: afterChatSeq,
               capabilities: [],
               session_id: sessionId,
             },
@@ -1055,21 +1078,49 @@
       let gw = await requireReadyGateway(this, 35000);
       if (cancelled) return { cancelled: true, text: "", media: [] };
 
-      // Snapshot latest seq, existing event IDs, AND existing media resource keys before sending
-      // so neither chat.subscribe replay nor chat.history scans can EVER leak previous-turn media or text.
-      let beforeMaxSeq = 0;
+      // Abort any idle subscription on this session so live delta events are never double-delivered
+      // alongside turnSubTag/turnStreamTag.
+      const idleAc = idleSubAbortMap.get(sessionId);
+      if (idleAc) {
+        try { idleAc.abort(); } catch {}
+        idleSubAbortMap.delete(sessionId);
+      }
+
+      // Snapshot latest chat_event_seq, stream_seq, occurred_at_ms, event IDs, AND existing media resource keys
+      // before sending so neither chat.subscribe replay nor chat.history scans can EVER leak previous-turn media or text.
+      let beforeMaxChatSeq = 0;
+      let beforeMaxStreamSeq = sessionHighStreamSeq.get(sessionId) || 0;
+      let beforeMaxOccurredMs = 0;
+      let latestSeenChatSeq = 0;
+      let staleEventsDropped = 0;
       let beforeHistoryOk = false;
       const beforeEventIds = new Set();
       const beforeResourceKeys = new Set();
 
-      const extractEventSeq = (ev) => {
+      // For chat.history items or committed message.* events, ev.seq IS chat_event_seq.
+      // For live delta.* events (delta.presentation / delta.text_append / delta.message_done),
+      // ev.seq is stream_seq or a per-message chunk index (1, 2, 3...), NOT chat_event_seq!
+      const extractChatEventSeq = (ev, isHistoryOrCommitted = false) => {
         if (!ev || typeof ev !== "object") return 0;
         const inner = (ev.payload && typeof ev.payload === "object") ? ev.payload : null;
+        if (isHistoryOrCommitted) {
+          return Number(
+            ev.chat_event_seq || ev.seq || ev.event_seq ||
+            (inner && (inner.chat_event_seq || inner.seq || inner.event_seq)) ||
+            0
+          ) || 0;
+        }
         return Number(
-          ev.seq || ev.chat_event_seq || ev.event_seq || ev.stream_seq ||
-          (inner && (inner.seq || inner.chat_event_seq || inner.event_seq || inner.stream_seq)) ||
-          0
+          ev.chat_event_seq || (inner && inner.chat_event_seq) || 0
         ) || 0;
+      };
+
+      const extractStreamSeq = (ev, meta = null) => {
+        const mSeq = (meta && typeof meta === "object") ? Number(meta.seq || 0) : 0;
+        if (mSeq > 0) return mSeq;
+        if (!ev || typeof ev !== "object") return 0;
+        const inner = (ev.payload && typeof ev.payload === "object") ? ev.payload : null;
+        return Number(ev.stream_seq || (inner && inner.stream_seq) || 0) || 0;
       };
 
       const extractEventId = (ev) => {
@@ -1084,18 +1135,23 @@
         ).trim();
       };
 
-      const extractEventTsMs = (ev) => {
-        if (!ev || typeof ev !== "object") return 0;
-        const inner = (ev.payload && typeof ev.payload === "object") ? ev.payload : null;
-        const raw = ev.created_at_ms ?? ev.timestamp_ms ?? ev.ts_ms ?? ev.created_at ?? ev.timestamp ?? ev.ts ??
-          (inner && (inner.created_at_ms ?? inner.timestamp_ms ?? inner.created_at ?? inner.ts)) ?? 0;
-        if (typeof raw === "number" && raw > 0) {
-          return raw < 1e12 ? raw * 1000 : raw;
+      const extractEventTsMs = (ev, meta = null) => {
+        if (ev && typeof ev === "object") {
+          const inner = (ev.payload && typeof ev.payload === "object") ? ev.payload : null;
+          const raw =
+            ev.occurred_at_ms ?? ev.created_at_ms ?? ev.timestamp_ms ?? ev.ts_ms ?? ev.created_at ?? ev.timestamp ?? ev.ts ??
+            (inner && (inner.occurred_at_ms ?? inner.created_at_ms ?? inner.timestamp_ms ?? inner.created_at ?? inner.ts)) ??
+            0;
+          if (typeof raw === "number" && raw > 0) {
+            return raw < 1e12 ? raw * 1000 : raw;
+          }
+          if (typeof raw === "string" && raw.trim()) {
+            const parsed = Date.parse(raw);
+            if (!Number.isNaN(parsed)) return parsed;
+          }
         }
-        if (typeof raw === "string" && raw.trim()) {
-          const parsed = Date.parse(raw);
-          if (!Number.isNaN(parsed)) return parsed;
-        }
+        const mTs = (meta && typeof meta === "object") ? Number(meta.ts_ms || 0) : 0;
+        if (mTs > 0) return mTs < 1e12 ? mTs * 1000 : mTs;
         return 0;
       };
 
@@ -1112,10 +1168,20 @@
         return keys;
       };
 
-      const recordBaselineEvent = (ev) => {
+      const recordBaselineEvent = (ev, meta = null, isHistoryOrCommitted = true, recordOccurredTs = true) => {
         if (!ev || typeof ev !== "object") return;
-        const sq = extractEventSeq(ev);
-        if (sq > beforeMaxSeq) beforeMaxSeq = sq;
+        const cSeq = extractChatEventSeq(ev, isHistoryOrCommitted);
+        if (cSeq > beforeMaxChatSeq) beforeMaxChatSeq = cSeq;
+        if (cSeq > latestSeenChatSeq) latestSeenChatSeq = cSeq;
+        const sSeq = extractStreamSeq(ev, meta);
+        if (sSeq > 0) {
+          noteSessionStreamSeq(sessionId, sSeq);
+          if (sSeq > beforeMaxStreamSeq) beforeMaxStreamSeq = sSeq;
+        }
+        if (recordOccurredTs) {
+          const tsMs = extractEventTsMs(ev, meta);
+          if (tsMs > beforeMaxOccurredMs) beforeMaxOccurredMs = tsMs;
+        }
         const mid = extractEventId(ev);
         if (mid) beforeEventIds.add(mid);
         for (const r of extractResources(ev)) {
@@ -1127,11 +1193,12 @@
         const h0 = await gw.sendRequest("chat.history", { limit: 30, session_id: sessionId });
         beforeHistoryOk = true;
         if (h0 && typeof h0 === "object") {
-          const rev = Number(h0.latest_seq || h0.last_seq || h0.max_seq || 0) || 0;
-          if (rev > beforeMaxSeq) beforeMaxSeq = rev;
+          const rev = Number(h0.transcript_revision || h0.latest_seq || h0.last_seq || h0.max_seq || 0) || 0;
+          if (rev > beforeMaxChatSeq) beforeMaxChatSeq = rev;
+          if (rev > latestSeenChatSeq) latestSeenChatSeq = rev;
         }
         for (const m of extractHistoryEvents(h0)) {
-          recordBaselineEvent(m);
+          recordBaselineEvent(m, null, true, true);
         }
       } catch {}
 
@@ -1143,6 +1210,7 @@
       // run image/audio tools, and then emit follow-up messages + delta.presentation within ONE turn.
       const msgOrder = [];
       const streamedByMsg = new Map();
+      const seenTextDeltaKeys = new Map();
       const committedByMsg = new Map();
       let syntheticMsgSeq = 0;
       let currentStreamMsgKey = "";
@@ -1169,16 +1237,58 @@
       let reconciledByHistory = false;
       const resourceMap = new Map();
 
+      const isStaleLiveEvent = (ev, meta, isDelta = true) => {
+        const sSeq = extractStreamSeq(ev, meta);
+        if (sSeq > 0) noteSessionStreamSeq(sessionId, sSeq);
+        const cSeq = extractChatEventSeq(ev, !isDelta);
+        if (cSeq > latestSeenChatSeq) latestSeenChatSeq = cSeq;
+        if (beforeMaxChatSeq > 0 && cSeq > 0 && cSeq <= beforeMaxChatSeq) {
+          staleEventsDropped++;
+          return true;
+        }
+        const mid = extractEventId(ev);
+        if (mid && beforeEventIds.has(mid)) {
+          staleEventsDropped++;
+          return true;
+        }
+        if (beforeMaxStreamSeq > 0 && sSeq > 0 && sSeq <= beforeMaxStreamSeq) {
+          staleEventsDropped++;
+          return true;
+        }
+        const evTsMs = extractEventTsMs(ev, meta);
+        if (evTsMs > 0) {
+          if (beforeMaxOccurredMs > 0 && evTsMs <= beforeMaxOccurredMs) {
+            staleEventsDropped++;
+            return true;
+          }
+          if (beforeMaxOccurredMs === 0 && evTsMs < turnStartedAtMs - 60000) {
+            staleEventsDropped++;
+            return true;
+          }
+        }
+        return false;
+      };
+
       const ensureMsgKey = (mid) => {
         const key = String(mid || "").trim() || currentStreamMsgKey || `anon_${++syntheticMsgSeq}`;
         if (!msgOrder.includes(key)) msgOrder.push(key);
         return key;
       };
 
-      const appendStreamed = (mid, delta) => {
+      const appendStreamed = (mid, delta, chunkSeq = 0, streamSeq = 0) => {
         if (!delta) return;
         const key = ensureMsgKey(mid);
         currentStreamMsgKey = key;
+        const dedupId = chunkSeq > 0 ? `c:${chunkSeq}` : (streamSeq > 0 ? `s:${streamSeq}` : "");
+        if (dedupId) {
+          let seen = seenTextDeltaKeys.get(key);
+          if (!seen) {
+            seen = new Set();
+            seenTextDeltaKeys.set(key, seen);
+          }
+          if (seen.has(dedupId)) return;
+          seen.add(dedupId);
+        }
         streamedByMsg.set(key, (streamedByMsg.get(key) || "") + delta);
       };
 
@@ -1270,7 +1380,7 @@
         if (!payload || typeof payload !== "object") return false;
         const tag = extractTag(meta);
         if (tag) {
-          if (tag === turnSubTag || tag === turnStreamTag || tag === `groupai-idle-${sessionId}`) return true;
+          if (tag === turnSubTag || tag === turnStreamTag) return true;
           if (tag.startsWith("groupai-")) return false;
         }
         const inner = (payload.payload && typeof payload.payload === "object") ? payload.payload : null;
@@ -1314,7 +1424,7 @@
         if (!payload || typeof payload !== "object") return false;
         const tag = extractTag(meta);
         if (tag) {
-          if (tag === turnSubTag || tag === turnStreamTag || tag === `groupai-idle-${sessionId}`) return true;
+          if (tag === turnSubTag || tag === turnStreamTag) return true;
           if (tag.startsWith("groupai-")) return false;
         }
         const inner = (payload.payload && typeof payload.payload === "object") ? payload.payload : null;
@@ -1400,7 +1510,8 @@
 
         sub("delta.message_start", (p, meta) => {
           if (!matchesSession(p, meta, true)) return;
-          if (!streamSent) { recordBaselineEvent(p); return; }
+          if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
+          if (isStaleLiveEvent(p, meta, true)) return;
           sawActivity = true;
           msgStreaming = true;
           lastLiveEventAt = Date.now();
@@ -1420,7 +1531,8 @@
 
         sub("delta.text_append", (p, meta) => {
           if (!matchesSession(p, meta, true)) return;
-          if (!streamSent) { recordBaselineEvent(p); return; }
+          if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
+          if (isStaleLiveEvent(p, meta, true)) return;
           sawActivity = true;
           msgStreaming = true;
           lastLiveEventAt = Date.now();
@@ -1429,14 +1541,17 @@
           const delta = (p && (p.delta ?? p.text ?? p.content)) || "";
           if (typeof delta === "string" && delta) {
             cancelFinishTimer();
-            appendStreamed(mid, delta);
+            const chunkSeq = Number((p && p.seq) || 0) || 0;
+            const sSeq = extractStreamSeq(p, meta);
+            appendStreamed(mid, delta, chunkSeq, sSeq);
             emitProgress("streaming", true, false);
           }
         });
 
         sub("delta.tool_start", (p, meta) => {
           if (!matchesSession(p, meta, true)) return;
-          if (!streamSent) { recordBaselineEvent(p); return; }
+          if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
+          if (isStaleLiveEvent(p, meta, true)) return;
           sawActivity = true;
           activeTools++;
           lastLiveEventAt = Date.now();
@@ -1446,7 +1561,8 @@
 
         sub("delta.tool_done", (p, meta) => {
           if (!matchesSession(p, meta, true)) return;
-          if (!streamSent) { recordBaselineEvent(p); return; }
+          if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
+          if (isStaleLiveEvent(p, meta, true)) return;
           sawActivity = true;
           activeTools = Math.max(0, activeTools - 1);
           lastLiveEventAt = Date.now();
@@ -1457,11 +1573,8 @@
         // Audio & image attachments arrive here (hatch-chat-attachment-presentation-audio / -image)!
         sub("delta.presentation", (p, meta) => {
           if (!matchesSession(p, meta, true)) return;
-          if (!streamSent) { recordBaselineEvent(p); return; }
-          const sq = extractEventSeq(p);
-          if (beforeMaxSeq > 0 && sq > 0 && sq <= beforeMaxSeq) return;
-          const mid = extractEventId(p);
-          if (mid && beforeEventIds.has(mid)) return;
+          if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
+          if (isStaleLiveEvent(p, meta, true)) return;
           const added = addResources(extractResources(p));
           if (added <= 0) return;
           sawActivity = true;
@@ -1477,7 +1590,8 @@
         // Never flip agentActive=false or cut off while agent.status is still busy or output is empty.
         sub("delta.message_done", (p, meta) => {
           if (!matchesSession(p, meta, true)) return;
-          if (!streamSent) { recordBaselineEvent(p); return; }
+          if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
+          if (isStaleLiveEvent(p, meta, true)) return;
           sawActivity = true;
           msgStreaming = false;
           currentStreamMsgKey = "";
@@ -1504,16 +1618,14 @@
 
         sub("message.assistant", (p, meta) => {
           if (!matchesSession(p, meta, true)) return;
-          if (!streamSent) { recordBaselineEvent(p); return; }
+          if (!streamSent) { recordBaselineEvent(p, meta, true, true); return; }
           const st = String((p && p.state) || "ACTIVE").toUpperCase();
           if (st === "DELETED") return;
-          const sq = extractEventSeq(p);
-          if (beforeMaxSeq > 0 && sq > 0 && sq <= beforeMaxSeq) return;
-          const mid = extractEventId(p);
-          if (mid && beforeEventIds.has(mid)) return;
+          if (isStaleLiveEvent(p, meta, false)) return;
           sawActivity = true;
           msgStreaming = false;
           lastLiveEventAt = Date.now();
+          const mid = extractEventId(p);
           if (mid) assistantMsgId = mid;
           const txt = extractTextFromMessage(p);
           if (txt) setCommitted(mid, txt);
@@ -1528,7 +1640,13 @@
         // "needs_approval" pauses the turn while waiting on user approval (must NOT prematurely finish!).
         sub("agent.status", (p, meta) => {
           if (!matchesAgentStatus(p, meta)) return;
-          if (!streamSent) return;
+          const sSeq = extractStreamSeq(p, meta);
+          if (sSeq > 0) noteSessionStreamSeq(sessionId, sSeq);
+          if (!streamSent) {
+            if (sSeq > beforeMaxStreamSeq) beforeMaxStreamSeq = sSeq;
+            return;
+          }
+          if (beforeMaxStreamSeq > 0 && sSeq > 0 && sSeq <= beforeMaxStreamSeq) return;
           sawAgentStatus = true;
           const inner = (p.payload && typeof p.payload === "object") ? p.payload : null;
           const rawCode = ("activity_code" in p)
@@ -1573,7 +1691,13 @@
         });
 
         sub("task.status", (p, meta) => {
-          if (!streamSent) return;
+          const sSeq = extractStreamSeq(p, meta);
+          if (sSeq > 0) noteSessionStreamSeq(sessionId, sSeq);
+          if (!streamSent) {
+            if (sSeq > beforeMaxStreamSeq) beforeMaxStreamSeq = sSeq;
+            return;
+          }
+          if (beforeMaxStreamSeq > 0 && sSeq > 0 && sSeq <= beforeMaxStreamSeq) return;
           const inner = (p && p.payload && typeof p.payload === "object") ? p.payload : null;
           const tid = String((p && p.task_id) || (inner && inner.task_id) || "").trim();
           // Always ignore subagent / tool sub-task status events when rootTaskId is known and differs
@@ -1582,6 +1706,14 @@
           if (!matched) return;
           const st = String((p && p.status) || (inner && inner.status) || "").toLowerCase();
           if (!st) return;
+          if (st === "running" || st === "queued" || st === "in_progress") {
+            sawActivity = true;
+            sawBusyAgentStatus = true;
+            agentActive = true;
+            lastLiveEventAt = Date.now();
+            cancelFinishTimer();
+            return;
+          }
           if (ACTIVE_APPROVAL_TASK_STATUSES.has(st)) {
             sawActivity = true;
             sawBusyAgentStatus = true;
@@ -1630,10 +1762,14 @@
       };
 
       const scanHistorySnapshot = (hist) => {
+        if (hist && typeof hist === "object") {
+          const rev = Number(hist.transcript_revision || hist.latest_seq || hist.last_seq || hist.max_seq || 0) || 0;
+          if (rev > latestSeenChatSeq) latestSeenChatSeq = rev;
+        }
         const rawEvs = extractHistoryEvents(hist).filter((ev) => ev && typeof ev === "object");
-        const hasAnySeq = rawEvs.some((ev) => extractEventSeq(ev) > 0);
+        const hasAnySeq = rawEvs.some((ev) => extractChatEventSeq(ev, true) > 0);
         const evs = hasAnySeq
-          ? rawEvs.slice().sort((a, b) => extractEventSeq(a) - extractEventSeq(b))
+          ? rawEvs.slice().sort((a, b) => extractChatEventSeq(a, true) - extractChatEventSeq(b, true))
           : rawEvs;
 
         // Anchor strictly AFTER the current turn's message.user event whenever present in chat.history!
@@ -1645,12 +1781,14 @@
           const isUser = evName === "message.user" || evName === "user" || (ev.author && ev.author.kind === "user");
           if (!isUser) continue;
           const mid = extractEventId(ev);
-          const sq = extractEventSeq(ev);
+          const sq = extractChatEventSeq(ev, true);
           const tsMs = extractEventTsMs(ev);
           const utxt = extractTextFromMessage(ev).trim();
-          const isNewBySeq = beforeMaxSeq > 0 && sq > beforeMaxSeq;
+          const isNewBySeq = beforeMaxChatSeq > 0 && sq > beforeMaxChatSeq;
           const isNewById = Boolean(mid && !beforeEventIds.has(mid));
-          const isNewByTs = tsMs > 0 && tsMs >= turnStartedAtMs - 10000;
+          const isNewByTs = beforeMaxOccurredMs > 0
+            ? (tsMs > beforeMaxOccurredMs)
+            : (tsMs > 0 && tsMs >= turnStartedAtMs - 10000);
           if (
             (sentMsgId && mid && mid === sentMsgId) ||
             ((isNewBySeq || isNewById || isNewByTs) && (!normPromptHead || utxt.startsWith(normPromptHead) || utxt.includes(normPromptHead))) ||
@@ -1669,14 +1807,22 @@
         for (const ev of candidateEvs) {
           const st = String(ev.state || "ACTIVE").toUpperCase();
           if (st === "DELETED") continue;
-          const sq = extractEventSeq(ev);
-          if (beforeMaxSeq > 0 && sq > 0 && sq <= beforeMaxSeq) continue;
+          const sq = extractChatEventSeq(ev, true);
+          if (sq > latestSeenChatSeq) latestSeenChatSeq = sq;
+          if (beforeMaxChatSeq > 0 && sq > 0 && sq <= beforeMaxChatSeq) continue;
           const mid = extractEventId(ev);
           if (mid && beforeEventIds.has(mid)) continue;
-          // If pre-turn chat.history failed AND no message.user anchor was found, require fresh timestamp
-          if (userAnchorIdx < 0 && !beforeHistoryOk) {
-            const tsMs = extractEventTsMs(ev);
-            if (!tsMs || tsMs < turnStartedAtMs - 5000) continue;
+          const tsMs = extractEventTsMs(ev);
+          if (beforeMaxOccurredMs > 0 && tsMs > 0 && tsMs <= beforeMaxOccurredMs) continue;
+          // Without a message.user anchor in this history page, strictly require proof the event is newer than baseline
+          if (userAnchorIdx < 0) {
+            if (beforeMaxChatSeq > 0) {
+              if (!(sq > beforeMaxChatSeq)) continue;
+            } else if (beforeMaxOccurredMs > 0) {
+              if (!(tsMs > beforeMaxOccurredMs)) continue;
+            } else if (!beforeHistoryOk) {
+              if (!tsMs || tsMs < turnStartedAtMs - 5000) continue;
+            }
           }
           const evName = String(ev.event_name || ev.event || ev.role || "").toLowerCase();
           if (evName === "delta.tool_start") {
@@ -1704,27 +1850,33 @@
             const ht = extractTextFromMessage(ev).trim();
             if (ht) {
               const key = mid || `hist_seq_${sq || msgOrder.length}`;
+              const prevCommitted = (committedByMsg.get(key) || "").trim();
               setCommitted(key, ht);
+              if (ht !== prevCommitted) foundNewAssistant = true;
             }
             if (mid) assistantMsgId = mid;
-            addResources(extractResources(ev));
+            if (addResources(extractResources(ev)) > 0) {
+              sawPresentation = true;
+              foundNewPresentation = true;
+            }
             sawAssistantMsg = true;
-            foundNewAssistant = true;
           }
         }
         return { foundNewAssistant, foundNewPresentation, pendingToolCalls, lastHistoryAgentActive };
       };
 
-      const startTurnSubscribe = async (targetGw) => {
+      const startTurnSubscribe = async (targetGw, useLatestSeq = false) => {
         try { subAc.abort(); } catch {}
         subAc = new AbortController();
+        const afterChatSeq = useLatestSeq ? Math.max(beforeMaxChatSeq, latestSeenChatSeq) : beforeMaxChatSeq;
+        const afterStreamSeq = Math.max(afterChatSeq, beforeMaxStreamSeq, sessionHighStreamSeq.get(sessionId) || 0);
         try {
           const subAck = await Promise.race([
             targetGw.sendRequest(
               "chat.subscribe",
               {
-                after_stream_seq: 0,
-                after_chat_event_seq: beforeMaxSeq,
+                after_stream_seq: afterStreamSeq,
+                after_chat_event_seq: afterChatSeq,
                 capabilities: [],
                 session_id: sessionId,
               },
@@ -1739,14 +1891,18 @@
       };
 
       attachListeners(gw);
-      await startTurnSubscribe(gw);
+      await startTurnSubscribe(gw, false);
+      if (cancelled) return { cancelled: true, text: "", media: [] };
+      // Drain initial synchronous subscribe snapshot/replay frames into baseline before opening live capture
+      await new Promise((r) => setTimeout(r, 150));
       if (cancelled) return { cancelled: true, text: "", media: [] };
 
       // Self-healing heartbeat + chat.history reconciliation (recovers seamlessly from mid-turn WS drops
-      // and stale busy flags while NEVER cutting off an agent actively running tools / follow-up messages).
+      // while NEVER blindly clearing busy flags during slow image/audio/tool generation!).
       let pollBusy = false;
       let lastHistSig = "";
       let histStablePolls = 0;
+      let lastStatusProbeAt = 0;
 
       const reconcileFromHistory = async () => {
         if (cancelled || turnResolved || pollBusy) return;
@@ -1767,7 +1923,8 @@
           if (curGw !== gw) {
             gw = curGw;
             attachListeners(gw);
-            await startTurnSubscribe(gw);
+            await startTurnSubscribe(gw, true);
+            lastStatusProbeAt = Date.now();
           }
           if (cancelled || turnResolved) return;
           if (awaitingApproval) {
@@ -1785,9 +1942,9 @@
             }
             awaitingApproval = false;
           }
-          // When local busy flags are still set, only query history after 15s of live-event silence
-          const allowStaleBusyCheck = silentMs >= 15000;
-          if (isTurnBusy() && !allowStaleBusyCheck) return;
+          // When local busy flags are still set, only query history after 20s of live-event silence,
+          // and NEVER blindly clear busy flags just because chat.history omits transient tool/status events!
+          if (isTurnBusy() && silentMs < 20000) return;
           const hist = await withTimeout(
             curGw.sendRequest("chat.history", { limit: 25, session_id: sessionId }),
             12000,
@@ -1795,15 +1952,30 @@
           );
           if (cancelled || turnResolved) return;
           const scan = scanHistorySnapshot(hist);
-          // Clear stale local busy flags if history proves no pending tool calls and agent is idle
-          if (isTurnBusy() && allowStaleBusyCheck && scan.pendingToolCalls === 0 && scan.lastHistoryAgentActive !== true) {
-            agentActive = false;
-            msgStreaming = false;
-            activeTools = 0;
+          if (isTurnBusy()) {
+            // If history shows new missed output OR live stream has been completely silent >= 45s,
+            // re-subscribe to get an authoritative agent.status / task.status snapshot from Muse server.
+            const shouldProbe =
+              (scan.foundNewAssistant || scan.foundNewPresentation || silentMs >= 45000) &&
+              (Date.now() - lastStatusProbeAt >= 30000);
+            if (shouldProbe) {
+              lastStatusProbeAt = Date.now();
+              await startTurnSubscribe(curGw, true);
+              if (cancelled || turnResolved) return;
+              await new Promise((r) => setTimeout(r, 400));
+              if (cancelled || turnResolved) return;
+            }
+            if (isTurnBusy()) {
+              emitProgress(getCombinedText() ? "streaming" : "generating", true, true);
+              return;
+            }
           }
-          if (isTurnBusy()) return;
           const curText = getCombinedText();
           if (hasTurnOutput()) {
+            // Never finish a 0-char turn via history reconciliation if agent went busy and never signaled idle/terminal
+            if (!curText && sawBusyAgentStatus && !sawIdleAfterBusy && !taskTerminalStatus) {
+              return;
+            }
             sawActivity = true;
             const sig = `${curText.length}:${resourceMap.size}`;
             const stillBusy = isTurnBusy() || scan.pendingToolCalls > 0 || scan.lastHistoryAgentActive === true;
@@ -1920,12 +2092,16 @@
 
       const finalStatus = taskTerminalStatus || lastMsgDoneStatus || (reconciledByHistory ? "reconciled" : "completed");
       const debugInfo = {
-        ver: "rpc-1.8.0",
+        ver: "rpc-1.9.0",
         sessionId,
         rootAgentId,
         assistantMsgId,
         messageCount: msgOrder.length,
         baselineResources: beforeResourceKeys.size,
+        beforeMaxChatSeq,
+        beforeMaxStreamSeq,
+        beforeMaxOccurredMs,
+        staleEventsDropped,
         sawAssistantMsg,
         sawPresentation,
         sawAgentStatus,
