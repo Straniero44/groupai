@@ -435,15 +435,50 @@
       const mid = extractEventId(p);
       const evTsMs = extractEventTsMs(p, meta);
 
-      // Muse's live WS streams assistant text via delta.message_start -> delta.text_append -> delta.message_done
-      // (without emitting live message.assistant), so emit finished text bubbles right on delta.message_done
-      // to preserve exact Text -> Image -> Audio order for proactive/background messages too!
+      // Muse's live WS streams assistant text via delta.message_start -> delta.text_append -> delta.message_done,
+      // and frequently delivers delta.presentation (image/audio) BEFORE delta.message_done closes that text bubble!
+      // Hold presentations arriving during an open text stream and flush them right after delta.message_done
+      // so both live order AND timestamps strictly match Muse Web UI (Text -> Image -> Audio).
+      const flushIdlePresentations = () => {
+        if (w.presFlushTimer) {
+          clearTimeout(w.presFlushTimer);
+          w.presFlushTimer = null;
+        }
+        const pending = w.pendingPresentations.splice(0);
+        for (const item of pending) {
+          w.emitQueue = w.emitQueue.then(async () => {
+            const curGw = findGateway() || gw;
+            const mediaItems = [];
+            for (const res of item.mediaRes.slice(0, 10)) {
+              try {
+                const fetched = await fetchResourceItem(curGw, res, null);
+                if (fetched) mediaItems.push(fetched);
+              } catch {}
+            }
+            if (!mediaItems.length) return;
+            emitHost({
+              type: "proactive",
+              session_id: sid,
+              group_id: w.groupId,
+              source_id: item.sourceId,
+              seq: item.seq,
+              text: "",
+              media: mediaItems,
+              occurred_at_ms: item.evTsMs,
+            });
+          }).catch(() => {});
+        }
+      };
+
       if (evType === "delta.message_start") {
         if (mid && (w.seenIds.has(mid) || hasProcessedId(mid))) return;
         if (w.lastOccurredMs > 0 && evTsMs > 0 && evTsMs <= w.lastOccurredMs) return;
+        if (w.pendingPresentations.length > 0) flushIdlePresentations();
         const key = mid || `idle_anon_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         w.curStreamKey = key;
+        w.msgStreaming = true;
         if (!w.streamedByMsg.has(key)) w.streamedByMsg.set(key, "");
+        if (evTsMs > 0 && !w.msgStartTs.has(key)) w.msgStartTs.set(key, evTsMs);
         return;
       }
       if (evType === "delta.text_append") {
@@ -453,6 +488,8 @@
         if (typeof delta !== "string" || !delta) return;
         const key = mid || w.curStreamKey || `idle_anon_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         w.curStreamKey = key;
+        w.msgStreaming = true;
+        if (evTsMs > 0 && !w.msgStartTs.has(key)) w.msgStartTs.set(key, evTsMs);
         const chunkSeq = Number(p.seq || 0) || 0;
         const dedupKey = chunkSeq > 0 ? `c:${chunkSeq}` : (sSeq > 0 ? `s:${sSeq}` : "");
         if (dedupKey) {
@@ -470,6 +507,7 @@
 
       const isCommitted = evType === "message.assistant";
       const isDone = evType === "delta.message_done";
+      const isPres = evType === "delta.presentation";
       const cSeq = extractChatEventSeq(p, isCommitted);
       if (w.lastSeq > 0 && cSeq > 0 && cSeq <= w.lastSeq) return;
       if (mid && (w.seenIds.has(mid) || hasProcessedId(mid))) return;
@@ -477,18 +515,29 @@
 
       let txt = "";
       let sourceId = mid;
+      let bubbleTsMs = evTsMs;
       if (isDone) {
         const key = mid || w.curStreamKey || "";
         if (w.curStreamKey === key) w.curStreamKey = "";
+        w.msgStreaming = false;
         txt = String((key && w.streamedByMsg.get(key)) || extractTextFromMessage(p) || "").trim();
+        if (key && w.msgStartTs.has(key)) {
+          bubbleTsMs = w.msgStartTs.get(key);
+          w.msgStartTs.delete(key);
+        }
         if (key) {
           w.streamedByMsg.delete(key);
           w.seenChunks.delete(key);
         }
         if (!sourceId && key) sourceId = key;
       } else if (isCommitted) {
+        w.msgStreaming = false;
         txt = extractTextFromMessage(p).trim();
         if (mid) {
+          if (w.msgStartTs.has(mid)) {
+            if (!bubbleTsMs) bubbleTsMs = w.msgStartTs.get(mid);
+            w.msgStartTs.delete(mid);
+          }
           w.streamedByMsg.delete(mid);
           w.seenChunks.delete(mid);
           if (w.curStreamKey === mid) w.curStreamKey = "";
@@ -501,10 +550,28 @@
       }
       if (cSeq > w.lastSeq) w.lastSeq = cSeq;
       if (evTsMs > w.lastOccurredMs) w.lastOccurredMs = evTsMs;
+
+      if (isPres && mediaRes.length > 0 && w.msgStreaming) {
+        w.pendingPresentations.push({
+          sourceId: sourceId || `idle_${sid}_${cSeq || Date.now()}`,
+          seq: cSeq || w.lastSeq,
+          mediaRes,
+          evTsMs: bubbleTsMs,
+        });
+        if (!w.presFlushTimer) {
+          w.presFlushTimer = setTimeout(() => {
+            w.presFlushTimer = null;
+            flushIdlePresentations();
+          }, 2500);
+        }
+        return;
+      }
+
       if (!txt && !mediaRes.length) {
         if (cSeq > 0) {
           emitHost({ type: "cursor", session_id: sid, group_id: w.groupId, seq: w.lastSeq });
         }
+        if (isDone || isCommitted) flushIdlePresentations();
         return;
       }
       w.emitQueue = w.emitQueue.then(async () => {
@@ -525,9 +592,10 @@
           seq: cSeq || w.lastSeq,
           text: txt,
           media: mediaItems,
-          occurred_at_ms: evTsMs,
+          occurred_at_ms: bubbleTsMs,
         });
       }).catch(() => {});
+      if (isDone || isCommitted) flushIdlePresentations();
     };
 
     for (const evName of ["delta.message_start", "delta.text_append", "delta.message_done", "message.assistant", "delta.presentation"]) {
@@ -1328,6 +1396,10 @@
       }
       for (const [sid, w] of [...watchedSessions.entries()]) {
         if (!desired.has(sid)) {
+          if (w.presFlushTimer) {
+            clearTimeout(w.presFlushTimer);
+            w.presFlushTimer = null;
+          }
           if (w.subAc) {
             try { w.subAc.abort(); } catch {}
           }
@@ -1346,8 +1418,12 @@
             subAc: null,
             seenIds: new Set(),
             curStreamKey: "",
+            msgStreaming: false,
+            msgStartTs: new Map(),
             streamedByMsg: new Map(),
             seenChunks: new Map(),
+            pendingPresentations: [],
+            presFlushTimer: null,
             emitQueue: Promise.resolve(),
           };
           watchedSessions.set(sid, w);
@@ -1522,6 +1598,7 @@
       activeSessionCounts.set(sessionId, (activeSessionCounts.get(sessionId) || 0) + 1);
       let unsubs = [];
       let hbTimer = null;
+      let presFlushTimer = null;
 
       try {
       let gw = await requireReadyGateway(this, 35000);
@@ -1596,10 +1673,12 @@
       // while full combined text is still retained for collab handoff extraction at turn completion.
       const msgOrder = [];
       const streamedByMsg = new Map();
+      const msgStartTs = new Map();
       const seenTextDeltaKeys = new Map();
       const committedByMsg = new Map();
       const turnEmittedIds = new Set();
       const turnEmittedMediaKeys = new Set();
+      const pendingPresentations = [];
       let bubbleQueue = Promise.resolve();
       let emittedBubbleCount = 0;
       let emittedMediaCount = 0;
@@ -1677,6 +1756,17 @@
             occurred_at_ms: oms,
           });
         }).catch(() => {});
+      };
+
+      const flushPendingPresentations = () => {
+        if (presFlushTimer) {
+          clearTimeout(presFlushTimer);
+          presFlushTimer = null;
+        }
+        const items = pendingPresentations.splice(0);
+        for (const item of items) {
+          queueLiveBubble(item);
+        }
       };
 
       const isStaleLiveEvent = (ev, meta, isDelta = true) => {
@@ -1961,17 +2051,21 @@
           if (!matchesSession(p, meta, true)) return;
           if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
           if (isStaleLiveEvent(p, meta, true)) return;
+          if (pendingPresentations.length > 0) flushPendingPresentations();
           sawActivity = true;
           msgStreaming = true;
           lastLiveEventAt = Date.now();
           const mid = extractEventId(p);
+          const evTsMs = extractEventTsMs(p, meta);
           if (mid) {
             assistantMsgId = mid;
             currentStreamMsgKey = mid;
             ensureMsgKey(mid);
+            if (evTsMs > 0 && !msgStartTs.has(mid)) msgStartTs.set(mid, evTsMs);
           } else {
             currentStreamMsgKey = `anon_${++syntheticMsgSeq}`;
             msgOrder.push(currentStreamMsgKey);
+            if (evTsMs > 0) msgStartTs.set(currentStreamMsgKey, evTsMs);
           }
           cancelFinishTimer();
           lastMsgDoneStatus = "";
@@ -1993,6 +2087,10 @@
             const chunkSeq = Number((p && p.seq) || 0) || 0;
             const sSeq = extractStreamSeq(p, meta);
             appendStreamed(mid, delta, chunkSeq, sSeq);
+            const evTsMs = extractEventTsMs(p, meta);
+            if (evTsMs > 0 && currentStreamMsgKey && !msgStartTs.has(currentStreamMsgKey)) {
+              msgStartTs.set(currentStreamMsgKey, evTsMs);
+            }
             emitProgress("streaming", true, false);
           }
         });
@@ -2020,6 +2118,8 @@
         });
 
         // Audio & image attachments arrive here (hatch-chat-attachment-presentation-audio / -image)!
+        // Muse frequently emits delta.presentation BEFORE delta.message_done closes the preceding text bubble;
+        // when msgStreaming is true, hold presentations briefly so Text ALWAYS precedes Image -> Audio!
         sub("delta.presentation", (p, meta) => {
           if (!matchesSession(p, meta, true)) return;
           if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
@@ -2030,13 +2130,24 @@
           sawActivity = true;
           sawPresentation = true;
           lastLiveEventAt = Date.now();
-          queueLiveBubble({
+          const presItem = {
             sourceId: extractEventId(p),
             seq: extractChatEventSeq(p, false),
             text: "",
             resources: rawRes,
             occurredAtMs: extractEventTsMs(p, meta),
-          });
+          };
+          if (msgStreaming) {
+            pendingPresentations.push(presItem);
+            if (!presFlushTimer) {
+              presFlushTimer = setTimeout(() => {
+                presFlushTimer = null;
+                flushPendingPresentations();
+              }, 2500);
+            }
+          } else {
+            queueLiveBubble(presItem);
+          }
           emitProgress(isTurnBusy() ? "generating" : "streaming", isTurnBusy(), true);
           if (!isTurnBusy() && (sawIdleAfterBusy || taskTerminalStatus)) {
             scheduleFinish(700);
@@ -2046,7 +2157,7 @@
         // CRITICAL: delta.message_done is PER-MESSAGE BUBBLE, NOT per-turn!
         // Never flip agentActive=false or cut off while agent.status is still busy or output is empty.
         // Muse's live WS finishes assistant text bubbles with delta.message_done (not message.assistant),
-        // so emit the finished text bubble immediately here to preserve Text -> Image -> Audio order!
+        // so emit the finished text bubble immediately here and flush any held presentations right after!
         sub("delta.message_done", (p, meta) => {
           if (!matchesSession(p, meta, true)) return;
           if (!streamSent) { recordBaselineEvent(p, meta, false, true); return; }
@@ -2067,15 +2178,17 @@
             extractTextFromMessage(p) ||
             ""
           ).trim();
+          const startTs = (msgKey && msgStartTs.get(msgKey)) || extractEventTsMs(p, meta);
           if (doneText || doneRes.length > 0) {
             queueLiveBubble({
               sourceId: msgKey,
               seq: extractChatEventSeq(p, false),
               text: doneText,
               resources: doneRes,
-              occurredAtMs: extractEventTsMs(p, meta),
+              occurredAtMs: startTs,
             });
           }
+          flushPendingPresentations();
           if (lastMsgDoneStatus === "interrupted" || lastMsgDoneStatus === "failed") {
             // Never prematurely end a 0-output turn on a failed/interrupted intermediate or tool bubble;
             // the agent often still writes a follow-up explanation message right after a failed tool call.
@@ -2114,9 +2227,10 @@
               seq: extractChatEventSeq(p, true),
               text: txt,
               resources: msgRes,
-              occurredAtMs: extractEventTsMs(p, meta),
+              occurredAtMs: extractEventTsMs(p, meta) || (mid && msgStartTs.get(mid)) || 0,
             });
           }
+          flushPendingPresentations();
           emitProgress(isTurnBusy() ? "generating" : "streaming", isTurnBusy(), true);
           maybeScheduleMessageFallback();
         });
@@ -2585,17 +2699,18 @@
       }
 
       // Flush any streamed-only bubbles that never got a committed message.assistant event
-      // whenever at least one live bubble was already emitted in this turn.
-      if (emittedBubbleCount > 0 && !cancelled) {
+      // before flushing any remaining held presentations so Text always precedes Media.
+      if ((emittedBubbleCount > 0 || pendingPresentations.length > 0) && !cancelled) {
         const committedSet = new Set([...committedByMsg.values()].map((s) => String(s || "").trim()).filter(Boolean));
         for (const k of msgOrder) {
           if (turnEmittedIds.has(k)) continue;
           const txt = ((committedByMsg.get(k) || streamedByMsg.get(k)) || "").trim();
           if (!txt) continue;
           if (k.startsWith("anon_") && [...committedSet].some((ct) => ct === txt || ct.includes(txt))) continue;
-          queueLiveBubble({ sourceId: k, seq: latestSeenChatSeq, text: txt, resources: [] });
+          queueLiveBubble({ sourceId: k, seq: latestSeenChatSeq, text: txt, resources: [], occurredAtMs: msgStartTs.get(k) || 0 });
         }
       }
+      flushPendingPresentations();
 
       // Wait for all live bubble media fetches & host emissions to finish BEFORE returning turn result
       await bubbleQueue;
@@ -2676,6 +2791,7 @@
       };
       } finally {
         if (hbTimer) clearInterval(hbTimer);
+        if (presFlushTimer) { clearTimeout(presFlushTimer); presFlushTimer = null; }
         cancelFinishTimer();
         try { ac.abort(); } catch {}
         try { subAc.abort(); } catch {}
