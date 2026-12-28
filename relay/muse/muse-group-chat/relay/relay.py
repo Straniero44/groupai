@@ -130,7 +130,10 @@ class Room:
         self.pending = defaultdict(list)         # role -> [task]
         self.replies = {}                        # task_id -> queue.Queue
         self.task_liveness = {}                  # task_id -> active liveness & progress metadata
+        self.task_meta = {}                      # task_id -> {role, group_id, session_id, show_to_user, out_cfg, streamed_bubbles, streamed_media}
         self.in_flight = defaultdict(dict)       # role -> {task_id: {task_id, client_id, group_id, session_id}}
+        self.session_cursors = {}                # "account_id:session_id" -> {seq, group_id, updated_at}
+        self._seen_external_ids = defaultdict(list)  # "account_id:session_id" -> bounded list of seen message_ids
         self.online = {}                         # role -> last poll ts
         self.versions = {}                       # role -> runner version string
         self.known = {}                          # lower name -> canonical role
@@ -173,6 +176,7 @@ class Room:
             tl_default = data.get("timeline") if isinstance(data, dict) else data
             tls_map = data.get("timelines") if isinstance(data, dict) else None
             colors = data.get("colors") if isinstance(data, dict) else None
+            cursors = data.get("session_cursors") if isinstance(data, dict) else None
             with self.lock:
                 if isinstance(tls_map, dict):
                     loaded = {}
@@ -203,6 +207,23 @@ class Room:
                         str(k): str(v) for k, v in colors.items()
                         if isinstance(v, str) and re.match(r"^#[0-9a-fA-F]{6}$", v)
                     }
+                if isinstance(cursors, dict):
+                    loaded_cursors = {}
+                    for k, v in cursors.items():
+                        ks = str(k or "").strip()
+                        if not ks or not isinstance(v, dict):
+                            continue
+                        try:
+                            seq_val = int(v.get("seq") or 0)
+                        except (TypeError, ValueError):
+                            seq_val = 0
+                        if seq_val > 0:
+                            loaded_cursors[ks] = {
+                                "seq": seq_val,
+                                "group_id": str(v.get("group_id") or "").strip(),
+                                "updated_at": int(v.get("updated_at") or 0),
+                            }
+                    self.session_cursors = loaded_cursors
         except Exception:
             pass
 
@@ -214,6 +235,7 @@ class Room:
             with self.lock:
                 timelines_snapshot = {gid: list(evs) for gid, evs in self.timelines.items()}
                 colors_snapshot = dict(self.ui_colors)
+                cursors_snapshot = {k: dict(v) for k, v in self.session_cursors.items()}
             default_tl = list(timelines_snapshot.get("default", []))
             tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
             try:
@@ -225,6 +247,7 @@ class Room:
                             "timeline": default_tl,
                             "timelines": timelines_snapshot,
                             "colors": colors_snapshot,
+                            "session_cursors": cursors_snapshot,
                         },
                         f, ensure_ascii=False, indent=2,
                     )
@@ -358,6 +381,69 @@ class Room:
             self._push_sub(q, ("reset", {"group_id": gid}))
             self._push_sub(q, ("flow", flows_snap))
 
+    @staticmethod
+    def _cursor_key(account_id, session_id):
+        aid = str(account_id or "").strip()
+        sid = str(session_id or "").strip()
+        return f"{aid}:{sid}" if (aid and sid) else ""
+
+    def get_session_cursor(self, account_id, session_id):
+        key = self._cursor_key(account_id, session_id)
+        if not key:
+            return 0
+        with self.lock:
+            rec = self.session_cursors.get(key)
+            return int((rec or {}).get("seq") or 0)
+
+    def advance_session_cursor(self, account_id, session_id, seq, group_id=""):
+        key = self._cursor_key(account_id, session_id)
+        try:
+            seq_val = int(seq or 0)
+        except (TypeError, ValueError):
+            seq_val = 0
+        if not key or seq_val <= 0:
+            return False
+        changed = False
+        gid = str(group_id or "").strip()
+        with self.lock:
+            cur = self.session_cursors.get(key)
+            cur_seq = int((cur or {}).get("seq") or 0)
+            if seq_val > cur_seq or (cur and gid and cur.get("group_id") != gid):
+                self.session_cursors[key] = {
+                    "seq": max(cur_seq, seq_val),
+                    "group_id": gid or (cur or {}).get("group_id", ""),
+                    "updated_at": int(time.time()),
+                }
+                changed = True
+        if changed:
+            self._write_history()
+        return changed
+
+    def clear_session_cursor(self, account_id, session_id):
+        key = self._cursor_key(account_id, session_id)
+        if not key:
+            return
+        changed = False
+        with self.lock:
+            if key in self.session_cursors:
+                self.session_cursors.pop(key, None)
+                changed = True
+            self._seen_external_ids.pop(key, None)
+        if changed:
+            self._write_history()
+
+    def _record_seen_external_id_locked(self, key, source_id):
+        sid = str(source_id or "").strip()
+        if not key or not sid:
+            return False
+        lst = self._seen_external_ids[key]
+        if sid in lst:
+            return True
+        lst.append(sid)
+        if len(lst) > 500:
+            del lst[: len(lst) - 400]
+        return False
+
     def delete_group_history(self, group_id):
         gid = str(group_id or "").strip()
         if not gid:
@@ -365,6 +451,9 @@ class Room:
         with self.lock:
             self.timelines.pop(gid, None)
             self.group_flows.pop(gid, None)
+            for k in [ck for ck, cv in self.session_cursors.items() if (cv or {}).get("group_id") == gid]:
+                self.session_cursors.pop(k, None)
+                self._seen_external_ids.pop(k, None)
             if gid == "default":
                 self.timelines["default"] = []
                 self.timeline = self.timelines["default"]
@@ -871,6 +960,7 @@ class Room:
                 if rq is not None:
                     reply_queues.append(rq)
                 self.task_liveness.pop(task_id, None)
+                self.task_meta.pop(task_id, None)
                 self.task_status.pop(task_id, None)
 
             tid, cev = self._launch_turn_locked(
@@ -892,13 +982,17 @@ class Room:
         self._spawn_turn_thread(tid, cev, picked["text"], gid)
         return {"ok": True, "dispatched": True, "interrupted_turns": interrupted_count}
 
-    def emit(self, who, text, media=None, group_id="default"):
+    def emit(self, who, text, media=None, group_id="default", ts=None):
         gid = str(group_id or "default").strip() or "default"
         kind = "user" if who == CONFIG["user"] else \
             "system" if who == "系统" else "agent"
+        try:
+            ts_val = int(ts) if ts is not None and int(ts) > 0 else int(time.time())
+        except (TypeError, ValueError):
+            ts_val = int(time.time())
         ev = {"id": uuid.uuid4().hex[:8], "group_id": gid, "who": who, "kind": kind,
               "text": text,
-              "media": media or [], "ts": int(time.time())}
+              "media": media or [], "ts": ts_val}
         with self.lock:
             tl = self.timelines.setdefault(gid, [])
             tl.append(ev)
@@ -1171,6 +1265,16 @@ class Room:
                 return {"cancelled": True, "text": "", "media": []}
             self.replies[task_id] = q
             self.task_liveness[task_id] = lv
+            self.task_meta[task_id] = {
+                "role": role,
+                "group_id": group_id,
+                "session_id": session_id,
+                "show_to_user": bool((meta or {}).get("show_to_user", True)),
+                "out_cfg": dict((meta or {}).get("stream_output_cfg")) if isinstance((meta or {}).get("stream_output_cfg"), dict) else None,
+                "streamed_bubbles": 0,
+                "streamed_media": 0,
+                "seen_sources": set(),
+            }
             self.pending[role].append(task)
             if turn_id and turn_id in self.active_turns:
                 self.active_turns[turn_id]["task_ids"].add(task_id)
@@ -1240,6 +1344,7 @@ class Room:
             with self.lock:
                 self.replies.pop(task_id, None)
                 self.task_liveness.pop(task_id, None)
+                self.task_meta.pop(task_id, None)
                 if task in self.pending[role]:
                     self.pending[role].remove(task)
                 role_tasks = self.in_flight.get(role)
@@ -1293,6 +1398,7 @@ class Room:
                     reply_queues.append(rq)
                     cancelled_any = True
                 self.task_liveness.pop(tid, None)
+                self.task_meta.pop(tid, None)
                 self.task_status.pop(tid, None)
             for sk in list(self.task_status.keys()):
                 if (self.task_status[sk].get("group_id") or "default") == gid:
@@ -1332,6 +1438,7 @@ class Room:
                 cancelled_any = True
             self.replies.clear()
             self.task_liveness.clear()
+            self.task_meta.clear()
             # Notify all connected worker streams to abort current tasks
             all_streams = []
             for streams in self.task_streams.values():
@@ -1499,20 +1606,126 @@ class Room:
             )
         return task
 
+    def deliver_bubble(self, task_id, text="", media=None, source_id="", seq=0,
+                       account_id="", session_id="", occurred_at_ms=0):
+        """Emit an individual committed bubble/media in real time while a task is still running."""
+        tid = str(task_id or "").strip()
+        if not tid:
+            return False
+        with self.lock:
+            tm = self.task_meta.get(tid)
+            if not tm or tid not in self.replies:
+                return False
+            role = tm["role"]
+            gid = tm["group_id"]
+            sid = str(session_id or tm.get("session_id") or "").strip()
+            show_to_user = bool(tm.get("show_to_user", True))
+            out_cfg = tm.get("out_cfg")
+            src = str(source_id or "").strip()
+            if src:
+                if src in tm["seen_sources"]:
+                    return False
+                tm["seen_sources"].add(src)
+            ckey = self._cursor_key(account_id, sid)
+            if ckey and src:
+                self._record_seen_external_id_locked(ckey, src)
+        if account_id and sid and seq:
+            self.advance_session_cursor(account_id, sid, seq, group_id=gid)
+        if not show_to_user:
+            return False
+        raw_text = str(text or "")
+        if out_cfg is not None:
+            visible_text = extract_node_output(raw_text, out_cfg)["visible_text"]
+        else:
+            visible_text = split_handoff(raw_text)[0]
+        saved_media = save_media(media or []) if media else []
+        if not visible_text and not saved_media:
+            return False
+        ts_sec = None
+        try:
+            oms = int(occurred_at_ms or 0)
+            if oms > 100000000000:
+                ts_sec = int(oms // 1000)
+        except (TypeError, ValueError):
+            ts_sec = None
+        with self.lock:
+            tm_now = self.task_meta.get(tid)
+            if not tm_now or tid not in self.replies:
+                return False
+            tm_now["streamed_bubbles"] += 1
+            tm_now["streamed_media"] += len(saved_media)
+        self.emit(role, visible_text, saved_media, group_id=gid, ts=ts_sec)
+        return True
+
+    def deliver_proactive_message(self, role, group_id, text="", media=None, source_id="",
+                                  seq=0, account_id="", session_id="", occurred_at_ms=0):
+        """Emit an unsolicited / background / offline catch-up message from a watched Muse session."""
+        canon_role = self.canonical(role)
+        gid = str(group_id or "").strip()
+        if not canon_role or not gid:
+            return False
+        sid = str(session_id or "").strip()
+        src = str(source_id or "").strip()
+        try:
+            seq_val = int(seq or 0)
+        except (TypeError, ValueError):
+            seq_val = 0
+        ckey = self._cursor_key(account_id, sid)
+        with self.lock:
+            if ckey and src:
+                if self._record_seen_external_id_locked(ckey, src):
+                    return False
+            elif ckey and seq_val > 0:
+                cur_seq = int((self.session_cursors.get(ckey) or {}).get("seq") or 0)
+                if seq_val <= cur_seq:
+                    return False
+        if account_id and sid and seq_val > 0:
+            self.advance_session_cursor(account_id, sid, seq_val, group_id=gid)
+        visible_text = split_handoff(str(text or ""))[0]
+        saved_media = save_media(media or []) if media else []
+        if not visible_text and not saved_media:
+            return False
+        ts_sec = None
+        try:
+            oms = int(occurred_at_ms or 0)
+            if oms > 100000000000:
+                ts_sec = int(oms // 1000)
+        except (TypeError, ValueError):
+            ts_sec = None
+        self.emit(canon_role, visible_text, saved_media, group_id=gid, ts=ts_sec)
+        return True
+
     def deliver_reply(self, task_id, text="", media=None, error=None):
         with self.lock:
             q = self.replies.get(task_id)
+            tm = self.task_meta.get(task_id)
+            streamed_bubbles = int((tm or {}).get("streamed_bubbles") or 0)
+            streamed_media = int((tm or {}).get("streamed_media") or 0)
         if not q:
             return False
         if error:
-            q.put({"error": str(error), "text": text or "", "media": []})
+            q.put({
+                "error": str(error),
+                "text": text or "",
+                "media": [],
+                "streamed_bubbles": streamed_bubbles,
+                "streamed_media": streamed_media,
+            })
             return True
         saved_media = save_media(media or [])
         with self.lock:
             q_now = self.replies.get(task_id)
+            tm_now = self.task_meta.get(task_id)
+            streamed_bubbles = int((tm_now or {}).get("streamed_bubbles") or streamed_bubbles)
+            streamed_media = int((tm_now or {}).get("streamed_media") or streamed_media)
         if not q_now:
             return False
-        q_now.put({"text": text or "", "media": saved_media})
+        q_now.put({
+            "text": text or "",
+            "media": saved_media,
+            "streamed_bubbles": streamed_bubbles,
+            "streamed_media": streamed_media,
+        })
         return True
 
 
@@ -1866,9 +2079,26 @@ def _reply_failure_reason(reply):
         return "超时未回复"
     if reply.get("error"):
         return f"执行出错（{reply['error']}）"
-    if not (reply.get("text") or "").strip() and not (reply.get("media") or []):
+    if (
+        not (reply.get("text") or "").strip()
+        and not (reply.get("media") or [])
+        and not int(reply.get("streamed_bubbles") or 0)
+        and not int(reply.get("streamed_media") or 0)
+    ):
         return "返回内容为空（未捕获到有效正文或媒体）"
     return ""
+
+
+def _emit_reply_fallback(role, visible_text, reply, group_id):
+    """Emit reply to timeline only if individual bubbles weren't already streamed live."""
+    streamed = int((reply or {}).get("streamed_bubbles") or 0)
+    leftover_media = (reply or {}).get("media") or []
+    if streamed > 0:
+        if leftover_media:
+            ROOM.emit(role, "", leftover_media, group_id=group_id)
+        return
+    if visible_text or leftover_media:
+        ROOM.emit(role, visible_text, leftover_media, group_id=group_id)
 
 
 def _assign_backup_roles(backup_nodes, candidates):
@@ -2186,6 +2416,8 @@ def execute_dag_collab(
                     "block_end_tag": end_tag_cfg if needs_block_wait else "",
                     "node_id": nid,
                     "node_name": nname,
+                    "show_to_user": bool(out_cfg.get("show_to_user", True)),
+                    "stream_output_cfg": out_cfg,
                 })
                 reply = ROOM.ask(
                     role, prompt, meta,
@@ -2213,8 +2445,10 @@ def execute_dag_collab(
                                 f"你上一条回复缺少约定的输出区块标记（{tag_desc}）。"
                                 "请仅按原定格式补充输出该区块内容，无需重复之前的正文。"
                             )
+                            repair_meta = dict(meta)
+                            repair_meta["show_to_user"] = False
                             rep2 = ROOM.ask(
-                                role, repair_prompt, meta,
+                                role, repair_prompt, repair_meta,
                                 expected_cancel_gen=turn_cancel_gen,
                                 turn_id=turn_id,
                                 cancel_event=combined_cancel_ev,
@@ -2306,6 +2540,8 @@ def execute_dag_collab(
                                 "block_end_tag": tk_end_tag if tk_needs_block else "",
                                 "node_id": tk_id,
                                 "node_name": f"{nname}（接管）",
+                                "show_to_user": bool(out_cfg.get("show_to_user", True)),
+                                "stream_output_cfg": out_cfg,
                             }),
                             expected_cancel_gen=turn_cancel_gen,
                             turn_id=turn_id,
@@ -2325,12 +2561,12 @@ def execute_dag_collab(
                             ROOM.emit("系统", f"{fallback_role} 接管「{nname}」失败（{tk_err}）。", group_id=gid)
                         else:
                             tk_parsed = extract_node_output(tk_reply["text"], out_cfg)
-                            if out_cfg.get("show_to_user", True) and (tk_parsed["visible_text"] or tk_reply.get("media")):
-                                ROOM.emit(fallback_role, tk_parsed["visible_text"], tk_reply.get("media") or [], group_id=gid)
+                            if out_cfg.get("show_to_user", True):
+                                _emit_reply_fallback(fallback_role, tk_parsed["visible_text"], tk_reply, gid)
                             with flow_lock:
                                 tk_fn["state"] = "done"
                                 tk_fn["elapsed_s"] = tk_elapsed
-                                tk_fn["media_count"] = len(tk_reply.get("media") or [])
+                                tk_fn["media_count"] = len(tk_reply.get("media") or []) + int(tk_reply.get("streamed_media") or 0)
                                 tk_fn["note"] = "接管完成"
                                 failed_records.pop(nid, None)
                                 succeeded_order.append((nid, fallback_role))
@@ -2349,8 +2585,8 @@ def execute_dag_collab(
                 return
 
             # Node succeeded
-            if out_cfg.get("show_to_user", True) and (parsed["visible_text"] or reply.get("media")):
-                ROOM.emit(role, parsed["visible_text"], reply.get("media") or [], group_id=gid)
+            if out_cfg.get("show_to_user", True):
+                _emit_reply_fallback(role, parsed["visible_text"], reply, gid)
             with flow_lock:
                 completed_records[nid] = {
                     "node_name": nname,
@@ -2365,7 +2601,7 @@ def execute_dag_collab(
                 fn["state"] = "done"
                 fn["elapsed_s"] = step_elapsed
                 fn["has_handoff"] = bool(parsed["matched_block"] and out_cfg.get("mode") == "extract_block")
-                fn["media_count"] = len(reply.get("media") or [])
+                fn["media_count"] = len(reply.get("media") or []) + int(reply.get("streamed_media") or 0)
                 if parsed["degraded"]:
                     fn["note"] = "未匹配区块，已降级全文传递"
                 elif out_cfg.get("mode") == "final_only":
@@ -2508,7 +2744,14 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
                 )
                 reply = ROOM.ask(
                     role, p_prompt,
-                    _base_meta(role, {"bot_list": targets, "initiator": targets[0], "parallel": True, "needs_handoff": False}),
+                    _base_meta(role, {
+                        "bot_list": targets,
+                        "initiator": targets[0],
+                        "parallel": True,
+                        "needs_handoff": False,
+                        "show_to_user": bool(p_out.get("show_to_user", True)),
+                        "stream_output_cfg": p_out,
+                    }),
                     expected_cancel_gen=turn_cancel_gen,
                     turn_id=turn_id,
                     cancel_event=cancel_event,
@@ -2521,8 +2764,8 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
                     ROOM.emit("系统", f"{role} {err}。", group_id=gid)
                 else:
                     parsed_p = extract_node_output(reply["text"], p_out)
-                    if p_out.get("show_to_user", True) and (parsed_p["visible_text"] or reply.get("media")):
-                        ROOM.emit(role, parsed_p["visible_text"], reply["media"], group_id=gid)
+                    if p_out.get("show_to_user", True):
+                        _emit_reply_fallback(role, parsed_p["visible_text"], reply, gid)
 
             threads = [threading.Thread(target=run_p, args=(r,), daemon=True) for r in targets]
             for t in threads:
@@ -2558,7 +2801,7 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
             if err:
                 ROOM.emit("系统", f"{role} {err}（请检查旁路会话登录状态）。", group_id=gid)
             else:
-                ROOM.emit(role, split_handoff(reply["text"])[0], reply["media"], group_id=gid)
+                _emit_reply_fallback(role, split_handoff(reply["text"])[0], reply, gid)
             return
 
         # 3) No-@ -> Rule 6 & 7: Main Collab only
@@ -2679,8 +2922,7 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
             if err:
                 ROOM.emit("系统", f"{role} {err}。", group_id=gid)
             else:
-                ROOM.emit(role, split_handoff(reply["text"])[0],
-                          reply["media"], group_id=gid)
+                _emit_reply_fallback(role, split_handoff(reply["text"])[0], reply, gid)
 
         threads = [threading.Thread(target=run, args=(r,), daemon=True)
                    for r in targets]
@@ -2713,7 +2955,7 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
         if err:
             ROOM.emit("系统", f"{role} {err}（请检查旁路会话登录状态或选择器设置）。", group_id=gid)
         else:
-            ROOM.emit(role, split_handoff(reply["text"])[0], reply["media"], group_id=gid)
+            _emit_reply_fallback(role, split_handoff(reply["text"])[0], reply, gid)
         return
 
     bot_list = list(targets)
@@ -2892,9 +3134,9 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
                     else:
                         visible, _ = split_handoff(tk_reply["text"])
                         tk_node["state"] = "done"
-                        tk_node["media_count"] = len(tk_reply.get("media") or [])
+                        tk_node["media_count"] = len(tk_reply.get("media") or []) + int(tk_reply.get("streamed_media") or 0)
                         tk_node["note"] = "接管收口完成"
-                        ROOM.emit(fallback_role, visible, tk_reply["media"], group_id=gid)
+                        _emit_reply_fallback(fallback_role, visible, tk_reply, gid)
                     _push_flow()
                 else:
                     ROOM.emit("系统", f"末位成员 {role} 未响应且无在线成员可接管，本轮无成员接管生图。", group_id=gid)
@@ -2903,13 +3145,13 @@ def orchestrate(user_text, group_id="default", turn_id="", cancel_event=None, tu
             continue
 
         visible, handoff = split_handoff(reply["text"])
-        ROOM.emit(role, visible, reply["media"], group_id=gid)
+        _emit_reply_fallback(role, visible, reply, gid)
         previous.append((role, visible, handoff))
         if cur_node is not None:
             cur_node["state"] = "done"
             cur_node["elapsed_s"] = step_elapsed
             cur_node["has_handoff"] = bool(handoff)
-            cur_node["media_count"] = len(reply.get("media") or [])
+            cur_node["media_count"] = len(reply.get("media") or []) + int(reply.get("streamed_media") or 0)
             cur_node["note"] = ("已传递接力" if remaining else "收口完成")
             _push_flow()
         node_idx += 1

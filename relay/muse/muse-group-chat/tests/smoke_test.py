@@ -1681,6 +1681,71 @@ def main():
                 assert all(not fp.exists() for fp in target_media_files), f"orphan media not cleaned: {target_media_files}"
                 tl_main_after = req("GET", "/state")["timeline"]
                 assert all(e["id"] != target_media_ev["id"] for e in tl_main_after)
+
+                # Suite 29: Real-time per-bubble streaming, proactive background messages, and session cursor persistence
+                import relay as relay_mod
+                with tempfile.TemporaryDirectory() as td29:
+                    hist29 = Path(td29) / "history.json"
+                    r29 = relay_mod.Room()
+                    r29.configure_history(str(hist29))
+                    # 1. Active turn live bubble streaming (strips handoff, suppresses pure-handoff bubble, no duplicate fallback)
+                    r29.register("Alpha", version="test")
+                    reply_box = {}
+                    def _run_ask_29():
+                        reply_box["res"] = r29.ask(
+                            "Alpha", "hello",
+                            {
+                                "group_id": "g29",
+                                "session_id": "sess-29",
+                                "show_to_user": True,
+                            },
+                        )
+                    t29 = threading.Thread(target=_run_ask_29, daemon=True)
+                    t29.start()
+                    # Claim the task
+                    task29 = None
+                    for _ in range(30):
+                        task29 = r29.next_task("Alpha", client_id="c29")
+                        if task29:
+                            break
+                        time.sleep(0.02)
+                    assert task29 is not None
+                    tid29 = task29["task_id"]
+                    # Stream 2 visible bubbles + 1 pure handoff bubble + 1 duplicate source_id
+                    assert r29.deliver_bubble(tid29, text="第一条实时气泡", source_id="m1", seq=101, account_id="acc29", session_id="sess-29") is True
+                    assert r29.deliver_bubble(tid29, text="第一条实时气泡", source_id="m1", seq=101, account_id="acc29", session_id="sess-29") is False
+                    assert r29.deliver_bubble(tid29, text="第二条实时气泡", source_id="m2", seq=102, account_id="acc29", session_id="sess-29") is True
+                    assert r29.deliver_bubble(tid29, text="[GROUPAI_HANDOFF]\nparticipants: Alpha, Beta\nqueue: NONE\nhandoff: ok", source_id="m3", seq=103, account_id="acc29", session_id="sess-29") is False
+                    # Complete turn with combined text
+                    assert r29.deliver_reply(tid29, text="第一条实时气泡\n\n第二条实时气泡\n\n[GROUPAI_HANDOFF]\nparticipants: Alpha, Beta\nqueue: NONE\nhandoff: ok", media=[]) is True
+                    t29.join(timeout=3.0)
+                    res29 = reply_box["res"]
+                    assert res29["streamed_bubbles"] == 2, res29
+                    assert len(r29.timelines["g29"]) == 2, r29.timelines["g29"]
+                    assert [e["text"] for e in r29.timelines["g29"]] == ["第一条实时气泡", "第二条实时气泡"]
+                    assert r29.get_session_cursor("acc29", "sess-29") == 103
+                    # 2. Proactive background message after turn completes + dedup
+                    assert r29.deliver_proactive_message(
+                        "Alpha", "g29", text="后台任务完成了！", source_id="m4-bg", seq=104,
+                        account_id="acc29", session_id="sess-29", occurred_at_ms=1798426000000
+                    ) is True
+                    # Duplicate source_id rejected
+                    assert r29.deliver_proactive_message(
+                        "Alpha", "g29", text="后台任务完成了！", source_id="m4-bg", seq=104,
+                        account_id="acc29", session_id="sess-29"
+                    ) is False
+                    assert len(r29.timelines["g29"]) == 3
+                    assert r29.timelines["g29"][-1]["text"] == "后台任务完成了！"
+                    assert r29.timelines["g29"][-1]["ts"] == 1798426000
+                    assert r29.get_session_cursor("acc29", "sess-29") == 104
+                    # 3. Clear history MUST preserve session cursor so cleared messages never resurrect on restart
+                    r29.clear_history(clear_media=False, group_id="g29")
+                    assert r29.timelines["g29"] == []
+                    assert r29.get_session_cursor("acc29", "sess-29") == 104
+                    # 4. Reload history.json into fresh Room instance -> cursor persists!
+                    r29_reloaded = relay_mod.Room()
+                    r29_reloaded.configure_history(str(hist29))
+                    assert r29_reloaded.get_session_cursor("acc29", "sess-29") == 104
             finally:
                 for b in bots27.values():
                     b["stop"] = True
@@ -1690,7 +1755,7 @@ def main():
                 except Exception:
                     p27.kill()
 
-        print("ALL 28 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
+        print("ALL 29 REGRESSION SUITES PASSED: single-@, multi-line handoff, 4 bots, "
               "parallel, media, offline fast-fail, error fault-skip/takeover, FIFO turns, CORS, "
               "refresh/disconnect abort, persistent history+reset, manual /cancel, glued/raw handoff, "
               "lite state + video/mp4 mime, active-liveness watchdog + targeted cancel, "
@@ -1701,7 +1766,8 @@ def main():
               "Queued-request tray (auto-drain, /queue/cancel, targeted /queue/send-now), "
               "Audit Hardening (retired /relay-templates 404, Host/port Origin, HEAD /media, single-pass render & KV/fence edge cases), "
               "Collaboration Management (Main DAG stage-barrier, Backup serial M>N, Parallel, Rules 4-9, non-member 400, takeover re-render, generic block extract), "
-              "Selective Message Deletion (POST /messages/delete, SSE messages_deleted, history persistence, 400 validation)")
+              "Selective Message Deletion (POST /messages/delete, SSE messages_deleted, history persistence, 400 validation), "
+              "Live Per-Bubble Streaming, Proactive Background Messages & Persistent Session Sync Cursors")
     finally:
         for b in bots.values():
             b.stop_flag = True

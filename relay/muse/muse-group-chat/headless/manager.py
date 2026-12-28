@@ -62,6 +62,7 @@ class MuseRpcWorker(threading.Thread):
         self._recover_lock = threading.Lock()
         self._recovering = threading.Event()
         self._keepalive_busy = False
+        self._watch_poll_busy = False
         self._idle_fail_streak = 0
         self._ready_event = threading.Event()
 
@@ -87,12 +88,70 @@ class MuseRpcWorker(threading.Thread):
         if not acc:
             return
         role = acc.get("role") or ""
-        if ev.get("type") == "approvals":
+        ev_type = ev.get("type")
+        if ev_type == "approvals":
             pending = ev.get("pending")
             if isinstance(pending, list):
                 self._publish_approvals(pending, role=role)
             return
-        if ev.get("type") != "progress":
+        if ev_type == "cursor":
+            sid = str(ev.get("session_id") or "").strip()
+            gid = str(ev.get("group_id") or "").strip() or self.manager.find_group_for_session(self.account_id, sid)
+            seq = ev.get("seq") or 0
+            if sid and seq and hasattr(self.room, "advance_session_cursor"):
+                self.room.advance_session_cursor(self.account_id, sid, seq, group_id=gid)
+            return
+        if ev_type == "bubble":
+            if not role:
+                return
+            tid = str(ev.get("task_id") or "").strip()
+            sid = str(ev.get("session_id") or "").strip()
+            txt = str(ev.get("text") or "")
+            med = ev.get("media") if isinstance(ev.get("media"), list) else []
+            src = str(ev.get("source_id") or "").strip()
+            seq = ev.get("seq") or 0
+            oms = ev.get("occurred_at_ms") or 0
+            if hasattr(self.room, "deliver_bubble"):
+                self.room.deliver_bubble(
+                    tid,
+                    text=txt,
+                    media=med,
+                    source_id=src,
+                    seq=seq,
+                    account_id=self.account_id,
+                    session_id=sid,
+                    occurred_at_ms=oms,
+                )
+            return
+        if ev_type == "proactive":
+            if not role:
+                return
+            sid = str(ev.get("session_id") or "").strip()
+            gid = self.manager.find_group_for_session(self.account_id, sid)
+            if not gid:
+                return
+            txt = str(ev.get("text") or "")
+            med = ev.get("media") if isinstance(ev.get("media"), list) else []
+            src = str(ev.get("source_id") or "").strip()
+            seq = ev.get("seq") or 0
+            oms = ev.get("occurred_at_ms") or 0
+            if hasattr(self.room, "deliver_proactive_message"):
+                delivered = self.room.deliver_proactive_message(
+                    role,
+                    gid,
+                    text=txt,
+                    media=med,
+                    source_id=src,
+                    seq=seq,
+                    account_id=self.account_id,
+                    session_id=sid,
+                    occurred_at_ms=oms,
+                )
+                if delivered:
+                    tag = "离线补拉" if ev.get("catchup") else "主动消息"
+                    self._log(f"收到{tag}（session={sid[:8]}, seq={seq}, {len(txt)} 字, {len(med)} 附件）")
+            return
+        if ev_type != "progress":
             return
         if not role:
             return
@@ -288,6 +347,7 @@ class MuseRpcWorker(threading.Thread):
                 sid = expected_session_id or (self.manager.get_account_copy(self.account_id) or {}).get("session_id", "")
                 if sid:
                     self.ensure_subscribed(sid)
+                self.sync_watched_sessions()
                 self._idle_fail_streak = 0
                 self._log("页面重载完成，内部 RPC 网关已恢复就绪")
                 return True
@@ -357,6 +417,35 @@ class MuseRpcWorker(threading.Thread):
             self.eval_rpc("ensureSubscribed", session_id, timeout=25.0)
         except Exception:
             pass
+
+    def sync_watched_sessions(self):
+        if self.stop_event.is_set() or not self._ready_event.is_set():
+            return
+        try:
+            bound = self.manager.get_account_group_sessions(self.account_id)
+            entries = []
+            for item in bound:
+                sid = item["session_id"]
+                gid = item["group_id"]
+                last_seq = (
+                    self.room.get_session_cursor(self.account_id, sid)
+                    if hasattr(self.room, "get_session_cursor")
+                    else 0
+                )
+                entries.append({"session_id": sid, "group_id": gid, "last_seq": last_seq})
+            self.eval_rpc("syncWatchedSessions", entries, timeout=45.0)
+        except Exception:
+            pass
+
+    def _run_watch_poll(self):
+        try:
+            if self.stop_event.is_set() or not self._ready_event.is_set() or self._recovering.is_set():
+                return
+            self.eval_rpc("pollWatchedSessions", timeout=25.0)
+        except Exception:
+            pass
+        finally:
+            self._watch_poll_busy = False
 
     def cancel_active_turn(self, target_task_id="", timeout=10.0):
         with self._task_lock:
@@ -473,8 +562,12 @@ class MuseRpcWorker(threading.Thread):
                 self.manager._clear_pending_rename(self.account_id, session_id)
             text = str(res.get("text") or "")
             media = res.get("media") or []
+            dbg = res.get("debug") if isinstance(res.get("debug"), dict) else {}
+            total_media = len(media) + int(dbg.get("emittedMediaCount") or 0)
+            emitted_bubbles = int(dbg.get("emittedBubbleCount") or 0)
             self.room.deliver_reply(task_id, text=text, media=media)
-            self._log(f"完成任务 {task_id}（{len(text)} 字，{len(media)} 附件）")
+            b_tag = f"，实时 {emitted_bubbles} 气泡" if emitted_bubbles else ""
+            self._log(f"完成任务 {task_id}（{len(text)} 字，{total_media} 附件{b_tag}）")
             # Refresh sessions in background if this was a brand-new session
             if pending_title:
                 threading.Thread(target=self._safe_refresh_sessions, daemon=True).start()
@@ -580,6 +673,7 @@ class MuseRpcWorker(threading.Thread):
             acc_now = self.manager.get_account_copy(self.account_id) or {}
             if acc_now.get("session_id"):
                 self.ensure_subscribed(acc_now["session_id"])
+            self.sync_watched_sessions()
             self.sync_approvals(refresh=True)
 
             self._log(f"内部 RPC 通道就绪（共 {len(sessions)} 个会话）")
@@ -588,6 +682,7 @@ class MuseRpcWorker(threading.Thread):
             last_hb = time.time()
             last_ka = time.time()
             last_ap_sync = time.time()
+            last_watch_poll = time.time()
             while not self.stop_event.is_set():
                 if not br.is_alive():
                     reattached = False
@@ -635,6 +730,10 @@ class MuseRpcWorker(threading.Thread):
                         threading.Thread(
                             target=self.sync_approvals, kwargs={"refresh": False}, daemon=True
                         ).start()
+                    if now - last_watch_poll >= 15.0 and not self._watch_poll_busy and not self._recovering.is_set():
+                        last_watch_poll = now
+                        self._watch_poll_busy = True
+                        threading.Thread(target=self._run_watch_poll, daemon=True).start()
                     if now - last_ka >= 60.0 and not self._keepalive_busy:
                         with self._task_lock:
                             busy_task = bool(self._active_tasks)
@@ -1720,13 +1819,47 @@ class AccountManager:
                 self._group_order.remove(gid)
         if not grp:
             return {"ok": False, "error": "群聊不存在"}
+        affected_workers = []
+        with self._lock:
+            for m in grp.get("members") or []:
+                aid = m.get("account_id")
+                if aid and aid in self._workers:
+                    affected_workers.append(self._workers[aid])
         if hasattr(self.room, "cancel_group"):
             self.room.cancel_group(gid)
         if hasattr(self.room, "delete_group_history"):
             self.room.delete_group_history(gid)
         self._save_config()
+        for w in affected_workers:
+            threading.Thread(target=w.sync_watched_sessions, daemon=True).start()
         self._broadcast()
         return {"ok": True}
+
+    def get_account_group_sessions(self, account_id):
+        """Return list of {group_id, session_id} currently bound to groups for this account."""
+        aid = str(account_id or "").strip()
+        if not aid:
+            return []
+        out = []
+        with self._lock:
+            for gid in self._group_order:
+                grp = self._groups.get(gid)
+                if not grp:
+                    continue
+                for m in grp.get("members") or []:
+                    if m.get("account_id") == aid and m.get("session_id"):
+                        out.append({"group_id": gid, "session_id": str(m["session_id"]).strip()})
+        return out
+
+    def find_group_for_session(self, account_id, session_id):
+        """Return the group_id owning (account_id, session_id), or '' if unbound."""
+        aid = str(account_id or "").strip()
+        sid = str(session_id or "").strip()
+        if not aid or not sid:
+            return ""
+        with self._lock:
+            grp = self._find_session_owner_group_locked(aid, sid)
+            return str(grp.get("id") or "") if grp else ""
 
     def _find_session_owner_group_locked(self, account_id, session_id, exclude_group_id=""):
         for gid, grp in self._groups.items():
@@ -1808,7 +1941,7 @@ class AccountManager:
             worker = self._workers.get(aid)
         self._save_config()
         if worker is not None:
-            threading.Thread(target=worker.ensure_subscribed, args=(sid,), daemon=True).start()
+            threading.Thread(target=worker.sync_watched_sessions, daemon=True).start()
             worker.sync_room_registration()
         self._broadcast()
         return {"ok": True, "group": grp_copy}
@@ -1819,6 +1952,7 @@ class AccountManager:
         sid = str(session_id or "").strip()
         if not gid or not aid or not sid:
             return {"ok": False, "error": "group_id、account_id 与 session_id 不能为空"}
+        old_sid = ""
         with self._lock:
             grp = self._groups.get(gid)
             if not grp:
@@ -1844,13 +1978,16 @@ class AccountManager:
                     if not found_title:
                         found_title = s.get("title") or s.get("snippet") or sid[:8]
                     break
+            old_sid = str(target.get("session_id") or "").strip()
             target["session_id"] = sid
             target["session_title"] = found_title or sid[:8]
             grp_copy = self._enrich_group_locked(grp)
             worker = self._workers.get(aid)
+        if old_sid and old_sid != sid and hasattr(self.room, "clear_session_cursor"):
+            self.room.clear_session_cursor(aid, old_sid)
         self._save_config()
         if worker is not None:
-            threading.Thread(target=worker.ensure_subscribed, args=(sid,), daemon=True).start()
+            threading.Thread(target=worker.sync_watched_sessions, daemon=True).start()
         self._broadcast()
         return {"ok": True, "group": grp_copy}
 
@@ -1859,11 +1996,15 @@ class AccountManager:
         aid = str(account_id or "").strip()
         if not gid or not aid:
             return {"ok": False, "error": "group_id 与 account_id 不能为空"}
+        removed_sids = []
         with self._lock:
             grp = self._groups.get(gid)
             if not grp:
                 return {"ok": False, "error": "群聊不存在"}
             before = len(grp.get("members", []))
+            for m in grp.get("members", []):
+                if m.get("account_id") == aid and m.get("session_id"):
+                    removed_sids.append(str(m["session_id"]).strip())
             grp["members"] = [m for m in grp.get("members", []) if m.get("account_id") != aid]
             if len(grp["members"]) == before:
                 return {"ok": False, "error": "该账号不在当前群聊中"}
@@ -1872,7 +2013,13 @@ class AccountManager:
                 for nid in [k for k, v in nb.items() if v == aid]:
                     nb.pop(nid, None)
             grp_copy = self._enrich_group_locked(grp)
+            worker = self._workers.get(aid)
+        if hasattr(self.room, "clear_session_cursor"):
+            for rsid in removed_sids:
+                self.room.clear_session_cursor(aid, rsid)
         self._save_config()
+        if worker is not None:
+            threading.Thread(target=worker.sync_watched_sessions, daemon=True).start()
         self._broadcast()
         return {"ok": True, "group": grp_copy}
 

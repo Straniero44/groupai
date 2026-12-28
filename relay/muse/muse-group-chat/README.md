@@ -18,7 +18,8 @@
    - **同一群聊禁止添加同一账号的不同会话，且已被某群聊绑定的会话禁止重复加入其他群聊**（前后端双重强制拦截，已入群账号可在成员行内直接下拉更换未占用的会话或移出）；
    - **同一账号可在不同群聊中绑定不同会话并真并发收发**，后台仍仅需 1 个无头实例按任务 `session_id` 多路并发路由（不同会话同时收发、互不阻塞，同一会话内自动保序，按群聊精准中断互不影响）；账号与群聊配置自动持久化到 `headless/accounts.json`（兼容自动迁移旧版 `accounts.json` 与 `agents.json`）。
 3. **直走 Muse 内部 RPC，彻底根治 DOM 抓取、丢消息与多气泡截断问题。**
-   - 文字与整轮生命周期同步监听 `delta.text_append`（按分片序号去重防叠字）/ `delta.message_done` / `message.assistant` / `delta.tool_*` / `agent.status` / `task.status`（对齐 Muse 停止按钮的活跃态判定），单轮内多条连续消息与工具调用后的延迟回复会按序完整拼接，不再被中途过渡消息或 0 字工具气泡提前截断；
+   - 文字与整轮生命周期同步监听 `delta.text_append`（按分片序号去重防叠字）/ `delta.message_done` / `message.assistant` / `delta.tool_*` / `agent.status` / `task.status`（对齐 Muse 停止按钮的活跃态判定），**单轮内每条已落盘的文字气泡与图片/语音会按序实时分条显示**（不再憋到整轮结束才合并，同时自动剥离/隐藏内部协议区块，协作接力仍保留完整输出传给下游）；
+   - **空闲期常驻监听与重启离线补拉**：所有已加入群聊的会话在非 `runTurn` 期间维持长连接订阅并每 15 秒轻量对账 `chat.history`，Agent 结单后通过后台任务二次补发或定时任务主动发出的文字与媒体会实时推送进群；同时在 `history.json` 持久化各会话同步游标（`session_cursors`），关闭中继期间 Muse 主动发出的消息在下次重开上线时自动按原时间顺序补拉（首次加群仅锚定当前最新 `seq` 不倒灌旧历史，手动清空或删消息不会复活）；
    - 图片与语音同时监听 `delta.presentation` 与 `message.assistant` 附件列表，结合 `transcript_revision` / `chat_event_seq` / `stream_seq` / `occurred_at_ms` 四重基线过滤旧回合回放，并在慢生图或 WS 丢包时通过 `chat.subscribe` 拉取服务端权威状态对账，通过 `fs.raw`（兜底 `fs.read`）拉取原生 `Blob`，**天然与本轮消息绑定**，绝不会混入旧回合回放图片、3D 文件图标或旧语音波形；
    - 每轮独立 `AbortController` + `subscriptionTag` 订阅 `chat.subscribe`（隔离同会话空闲订阅）并在结束后自动释放，配合云端 VM 休眠自动唤醒与断线重订，避免并行或连续 `@` 时漏接回复；
    - **Muse 审批实时转发与决策**：实时监听网关 `approvals.snapshot` 与 `egress.approvals`，当 Agent 触发人工确认（`needs_approval` / `pending_user_confirmation`）时自动保活防超时，并在中继聊天窗口与侧栏弹出审批卡片，支持直接调用 `egress.approval.decide` 完成「仅本次允许 / 本会话允许 / 始终允许 / 拒绝」（支付与凭证类审批自动提示前往 Muse 网页允许并保留拒绝）；
@@ -47,7 +48,7 @@ muse-group-chat/
 │   ├── relay.py            # 本地中继（阶段栅栏 DAG 编排器 + /collabs/* & /accounts/* & /groups/* API + 安全媒体服务）
 │   └── chat.html           # 暗色独立聊天窗口（号池/Bot/协作管理、DAG 节点编排器、群聊协作绑定与实时 DAG 流程图）
 └── tests/
-    └── smoke_test.py       # 28 项回归自测（无需真实 Muse 账号与浏览器）
+    └── smoke_test.py       # 29 项回归自测（无需真实 Muse 账号与浏览器）
 ```
 
 ## 快速开始
@@ -81,7 +82,7 @@ python3 headless/runner.py --user <你的称呼>
 python3 tests/smoke_test.py
 ```
 
-运行 **28 项回归测试**，分模块覆盖以下场景：
+运行 **29 项回归测试**，分模块覆盖以下场景：
 
 - **基础消息路由与接力协议**
   - 单 `@` 单聊、4 人串行接力、`#并行` / `【并行】` / `#parallel` 并行豁免、角色名大小写规范化、邮箱 `@` 与正文关键词误匹配防护；
@@ -95,6 +96,7 @@ python3 tests/smoke_test.py
   - 待发送队列悬浮条（多轮 FIFO 排队、解锁自动续发、`/queue/cancel` 撤销与 `/queue/send-now` 定向插队）。
 - **容错、生命周期、媒体、消息删除与审批**
   - 离线 `@` 快失败、故障跳过与末位接管、主动探活心跳、断连/刷新即时中止、手动 `/cancel`、历史持久化与 `/reset`；
+  - 单轮实时分条气泡推送（`deliver_bubble`）、空闲期后台主动消息捕获（`deliver_proactive_message`）与 `session_cursors` 重启游标持久化（`/reset` 保留游标防复活）；
   - 选择性消息删除（`POST /messages/delete`、SSE `messages_deleted` 推送、关联未引用媒体即时清理、`400` 参数校验）；
   - 媒体保存与 `video/mp4` MIME 识别、`/media/` `HEAD` 与 HTTP `Range`（`206`/`416`）、RFC 6455 WebSocket 编解码；
   - Muse 审批接口（`GET /approvals`、`POST /approvals/decide`、群聊会话归属关联与参数校验）。
