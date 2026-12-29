@@ -1629,6 +1629,10 @@ class AccountManager:
             with self._login_lock:
                 if self._login_browser is br:
                     self._login_browser = None
+            if not is_new and not saved_account and account_id:
+                acc_chk = self.get_account_copy(account_id)
+                if acc_chk and acc_chk.get("status_detail") == "重登中…":
+                    self._set_account_status(account_id, "offline", "重登未完成，可点击刷新/重连或重登")
             if is_new and not saved_account and pdir is not None:
                 pdir_res = pdir.resolve()
                 base_res = self.base_dir.resolve()

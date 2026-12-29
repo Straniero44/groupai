@@ -392,6 +392,82 @@ def _http_get_json(url, timeout=3.0):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def cleanup_profile_locks(profile_dir):
+    """Terminate orphaned Chrome/Edge processes holding profile_dir and remove stale lock files."""
+    pdir = pathlib.Path(profile_dir).resolve()
+    target = str(pdir)
+    if not target or len(target) < 8:
+        return 0
+    killed = 0
+    if os.name == "nt":
+        target_low = target.lower().rstrip("\\/")
+        ps_script = (
+            "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" "
+            "| ForEach-Object { if ($_.CommandLine) { \"$($_.ProcessId)`t$($_.CommandLine)\" } }"
+        )
+        try:
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=8.0,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            pids = []
+            for line in (r.stdout or "").splitlines():
+                if "\t" not in line:
+                    continue
+                pid_s, cmd = line.split("\t", 1)
+                if not pid_s.strip().isdigit():
+                    continue
+                cmd_low = cmd.lower().replace("/", "\\")
+                if f"--user-data-dir={target_low}" in cmd_low or f'--user-data-dir="{target_low}"' in cmd_low:
+                    pids.append(int(pid_s.strip()))
+            for pid in pids:
+                try:
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5.0,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    killed += 1
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    else:
+        try:
+            r = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, timeout=5.0)
+            for line in (r.stdout or "").splitlines():
+                parts = line.strip().split(None, 1)
+                if len(parts) < 2 or not parts[0].isdigit():
+                    continue
+                pid, cmd = int(parts[0]), parts[1]
+                if f"--user-data-dir={target}" in cmd or f'--user-data-dir="{target}"' in cmd:
+                    try:
+                        os.kill(pid, 15)
+                        killed += 1
+                    except Exception:
+                        pass
+            if killed:
+                time.sleep(0.5)
+        except Exception:
+            pass
+
+    for lock_name in ("SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile", "DevToolsActivePort"):
+        lp = pdir / lock_name
+        if lp.exists() or lp.is_symlink():
+            try:
+                lp.unlink()
+            except OSError:
+                pass
+    if killed:
+        time.sleep(0.4)
+    return killed
+
+
 class CDPBrowser:
     """Manages an isolated Chrome/Edge subprocess (headless or visible login window) over CDP."""
 
@@ -443,26 +519,43 @@ class CDPBrowser:
         creationflags = 0
         if os.name == "nt" and self.headless:
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        self.proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=creationflags,
-        )
 
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            if self.proc.poll() is not None:
-                raise RuntimeError(f"浏览器进程提前退出（exit={self.proc.returncode}）")
-            if port_file.is_file():
+        for attempt in range(2):
+            if port_file.exists():
                 try:
-                    lines = port_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-                    if lines and lines[0].strip().isdigit():
-                        self.port = int(lines[0].strip())
-                        break
+                    port_file.unlink()
                 except OSError:
                     pass
-            time.sleep(0.1)
+            self.port = 0
+            self.proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+
+            deadline = time.time() + timeout
+            profile_in_use = False
+            while time.time() < deadline:
+                if self.proc.poll() is not None:
+                    rc = self.proc.returncode
+                    if rc == 21 and attempt == 0:
+                        profile_in_use = True
+                        break
+                    raise RuntimeError(f"浏览器进程提前退出（exit={rc}）")
+                if port_file.is_file():
+                    try:
+                        lines = port_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+                        if lines and lines[0].strip().isdigit():
+                            self.port = int(lines[0].strip())
+                            break
+                    except OSError:
+                        pass
+                time.sleep(0.1)
+            if profile_in_use:
+                cleanup_profile_locks(self.profile_dir)
+                continue
+            break
         if not self.port:
             self.close()
             raise TimeoutError(f"等待浏览器调试端口就绪超时（{timeout}s）")
@@ -566,17 +659,38 @@ class CDPBrowser:
             self.proc = None
         if page is not None:
             try:
+                page.send("Browser.close", timeout=1.5)
+            except Exception:
+                pass
+            try:
                 page.close()
             except Exception:
                 pass
         if proc is not None:
             if proc.poll() is None:
                 try:
-                    proc.terminate()
-                    proc.wait(timeout=3.0)
+                    proc.wait(timeout=1.5)
                 except Exception:
+                    pass
+            if proc.poll() is None:
+                if os.name == "nt":
                     try:
-                        proc.kill()
-                        proc.wait(timeout=2.0)
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=4.0,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
                     except Exception:
                         pass
+                if proc.poll() is None:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=2.0)
+                        except Exception:
+                            pass
